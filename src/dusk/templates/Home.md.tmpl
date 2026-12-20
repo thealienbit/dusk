@@ -1,0 +1,54 @@
+---
+type: index
+created: {{TODAY}}
+updated: {{TODAY}}
+---
+
+# {{PROJECT_NAME}} — Home
+
+Central documentation vault for **{{PROJECT_NAME}}**. The contract for how this vault is
+organized lives in [[_meta/SCHEMA|SCHEMA]] — read it before adding pages.
+
+## Zones
+
+- **[[systems/overview|Systems]]** — how things are today, per area + cross-cutting
+- **Work** — in-progress epics, one folder each (`work/`; local, never pushed)
+- **Decisions** — how we got here, append-only (`decisions/`)
+- **Archive** — completed epics (`archive/`)
+- **[[reference/overview|Reference]]** — evergreen how-tos and lookups
+
+## Active work
+
+```dataview
+TABLE status, priority, owner, epic FROM "work"
+WHERE type = "task" AND status = "active"
+SORT priority ASC
+```
+
+```dataview
+TABLE status, owner FROM "work"
+WHERE type = "epic" AND status = "active"
+```
+
+## Freshness — oldest validation first
+
+```dataview
+TABLE source_repo, last_validated_commit, ttl_days, updated
+FROM "systems" OR "reference"
+WHERE type = "system" OR type = "reference"
+SORT updated ASC
+```
+
+## Recent handovers
+
+```dataview
+LIST FROM "work" WHERE type = "handover" SORT created DESC LIMIT 10
+```
+
+## Recent decisions
+
+```dataview
+TABLE source_repo, status FROM "decisions"
+WHERE type = "decision"
+SORT created DESC LIMIT 10
+```

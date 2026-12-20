@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@excalidraw/excalidraw@0.17.6/dist/excalidraw.production.min.js"></script>
+</head>
+<body style="margin:0;background:#fff">
+  <div id="out"></div>
+  <script src="scene.js"></script>
+  <script>
+    (async () => {
+      try {
+        const svg = await ExcalidrawLib.exportToSvg({
+          elements: SCENE.elements,
+          appState: {
+            exportBackground: true,
+            viewBackgroundColor: '#fff',
+            exportWithDarkMode: false
+          },
+          files: {}
+        });
+        document.getElementById('out').appendChild(svg);
+        document.title = 'done';
+      } catch (e) {
+        document.body.innerText = 'ERR ' + e.stack;
+        document.title = 'err';
+      }
+    })();
+  </script>
+</body>
+</html>

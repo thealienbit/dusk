@@ -1,0 +1,37 @@
+# Agent instructions — {{PROJECT_NAME}} documentation vault
+
+This vault is managed by `dusk` (`project: {{PROJECT_SLUG}}`). It is plain Markdown with
+YAML frontmatter and `[[wikilinks]]`.
+
+Read [`_meta/SCHEMA.md`](_meta/SCHEMA.md) before creating or editing a page. Its
+machine-readable contract is [`_meta/vault.json`](_meta/vault.json).
+
+## Where things go
+
+| You are writing | Put it in |
+|---|---|
+| Anything in progress — design, LLD, plan, task, bug, finding, test plan, handover | `work/<epic>/...` |
+| A task or bug that belongs to no epic | `work/_tasks/<slug>.md` |
+| A note you cannot place yet | `work/_inbox/<slug>.md` |
+| How a system works today, validated against source | `systems/<area>/<slug>.md` |
+| An evergreen how-to or lookup | `reference/<slug>.md` |
+| A decision with its written rationale | `decisions/<slug>.md` — append-only |
+
+**Never create a file in the vault root.**
+
+## Using the `dusk` MCP server
+
+1. Call `select_project(project="{{PROJECT_SLUG}}")` (or pass your repo directory as `path`).
+2. Prefer MCP tools over editing vault files directly:
+   - Read: `list`, `read`, `search`, `query`, `links`, `project_status`
+   - Write: `create`, `update`, `move` (pass `expected_hash` from `read`)
+   - Freshness: `audit`, `refresh_queue`
+   - Diagrams: `diagram_list`, `diagram_check`, `diagram_build`, `diagram_render`
+
+## Rules
+
+- File names are kebab-case with no date. Put dates in `created` / `updated`.
+- Status lives in frontmatter — never move tasks into status folders.
+- Pushed zones (`systems/`, `reference/`, `decisions/`, `archive/`, `Home.md`) must not link into `work/`.
+- `work/` is local (gitignored). `archive/` is frozen. `decisions/` is append-only.
+- Check out `main` in source repositories before validating `last_validated_commit`.

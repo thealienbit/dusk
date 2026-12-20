@@ -1,0 +1,26 @@
+# {{PROJECT_NAME}} documentation vault
+
+Documentation vault for **{{PROJECT_NAME}}**, managed by `dusk` (`project: {{PROJECT_SLUG}}`).
+
+Start at [Home](Home.md). The structural contract lives in [`_meta/SCHEMA.md`](_meta/SCHEMA.md)
+and [`_meta/vault.json`](_meta/vault.json). Agent instructions live in [`AGENTS.md`](AGENTS.md).
+
+## Zones
+
+- `systems/` + `reference/` — **how things are today** (pushed, source-validated).
+- `decisions/` + `archive/` — **how we got here** (pushed, append-only / frozen).
+- `work/` — **what we're doing about it** (local, gitignored).
+
+## Common commands
+
+```bash
+# Audit graph & source drift
+dusk audit {{PROJECT_SLUG}}
+
+# Launch localhost browser
+dusk ui
+
+# Check / build Excalidraw diagrams
+dusk diagram check {{PROJECT_SLUG}}
+dusk diagram build {{PROJECT_SLUG}}
+```
