@@ -37,7 +37,11 @@ from dusk.core.runtime import (
 )
 from dusk.core.settings import detect_neovim, load_settings, save_settings
 from dusk.core.vault import VaultError, parse_text, slugify, split_text
-from dusk.core.worktrees import discover_local_git_repos
+from dusk.core.worktrees import (
+    create_repo_worktree,
+    discover_local_git_repos,
+    list_repo_branches,
+)
 from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
 from dusk.registry import ProjectEntry, Registry, SourceSpec
 from dusk.scaffold import add_area, init_project
@@ -732,6 +736,42 @@ def create_app(
                 defaults[repo_name] = {"path": default_path, "reason": reason}
 
         return {"project": entry.slug, "repos": repos, "defaults": defaults}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/branches")
+    def api_source_branches(slug: str, repo_name: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        branches = list_repo_branches(spec.path)
+        tracked = [spec.branch, f"{spec.remote}/{spec.branch}"]
+        known = [*branches["local"], *branches["remote"]]
+        default = next((b for b in [*tracked, *known] if b in known), None)
+        return {
+            "project": entry.slug,
+            "repo": repo_name,
+            "remote_name": spec.remote,
+            "default": default,
+            **branches,
+        }
+
+    @app.post("/api/projects/{slug}/sources/{repo_name}/worktrees")
+    def api_create_worktree(
+        slug: str,
+        repo_name: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            worktree = create_repo_worktree(
+                spec.path,
+                str(payload.get("branch") or ""),
+                base=str(payload.get("base") or ""),
+                folder=str(payload.get("folder") or ""),
+                remote=spec.remote,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "repo": repo_name, "worktree": worktree}
 
     @app.get("/api/projects/{slug}/sources/{repo_name}/tree")
     def api_source_tree(

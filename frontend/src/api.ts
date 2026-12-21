@@ -115,6 +115,14 @@ export interface WorktreeDefaultInfo {
   reason: "runtime" | "tracked_branch" | "source_repo";
 }
 
+export interface SourceBranches {
+  remote_name: string;
+  /** Where a new branch starts unless told otherwise: the tracked branch. */
+  default: string | null;
+  local: string[];
+  remote: string[];
+}
+
 export interface DiscoveredGitRepo {
   name: string;
   slug: string;
@@ -629,6 +637,23 @@ export const api = {
       repos: Record<string, WorktreeInfo[]>;
       defaults?: Record<string, WorktreeDefaultInfo>;
     }>(`/api/projects/${encodeURIComponent(slug)}/worktrees`),
+  sourceBranches: (slug: string, repo: string) =>
+    fetchJson<SourceBranches>(
+      `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/branches`
+    ),
+  createWorktree: (
+    slug: string,
+    repo: string,
+    payload: { branch: string; base?: string; folder?: string }
+  ) =>
+    fetchJson<{ worktree: WorktreeInfo }>(
+      `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/worktrees`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
   sourceTree: (slug: string, repo: string, dir = "", worktree?: string) => {
     const params = new URLSearchParams({ dir });
     if (worktree) params.set("worktree", worktree);
