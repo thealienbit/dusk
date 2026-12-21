@@ -140,3 +140,130 @@ def test_vault_revision_detects_edits_and_new_files(
     new_doc.write_text("# Live Reload Updated\nWith more content.\n", encoding="utf-8")
     rev3 = vault_revision(vault_path)
     assert rev3 != rev2
+
+
+def test_agent_session_naming_persistence_worktree_filter_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import stat
+
+    monkeypatch.setenv("DUSK_HOME", str(tmp_path / "dusk-home"))
+
+    # Create a lightweight fake `claude` CLI that logs its argv and waits
+    fake_bin_dir = tmp_path / "fake-bin"
+    fake_bin_dir.mkdir()
+    argv_log = tmp_path / "claude-argv.log"
+    fake_claude = fake_bin_dir / "claude"
+    fake_claude.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{argv_log}"\n'
+        "sleep 30\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(fake_claude.stat().st_mode | stat.S_IXUSR)
+
+    from dusk.ui import terminal as term_mod
+
+    orig_resolve = term_mod._resolve_preset_command
+
+    def fake_resolve(preset):
+        if preset.id == "claude":
+            return str(fake_claude), [str(fake_claude)]
+        return orig_resolve(preset)
+
+    monkeypatch.setattr(term_mod, "_resolve_preset_command", fake_resolve)
+
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    reg = Registry()
+    init_project(
+        reg,
+        name="demo",
+        sources={"repo-a": repo_a, "repo-b": repo_b},
+        init_git=False,
+        auto_detect_source=False,
+    )
+
+    manager = TerminalManager()
+    app = create_app(registry=reg, terminal_manager=manager)
+
+    with TestClient(app) as client:
+        # 1. Start a named Claude session in repo-a
+        res = client.post(
+            "/api/projects/demo/terminals",
+            json={"preset": "claude", "cwd": "repo-a", "name": "Fix webhook"},
+        )
+        assert res.status_code == 200, res.text
+        sess = res.json()["session"]
+        assert sess["name"] == "Fix webhook"
+        assert sess["cli_session_id"]
+        assert sess["record_id"] == sess["cli_session_id"]
+        cli_sid = sess["cli_session_id"]
+        tab_id = sess["id"]
+
+        # Wait briefly for fake claude to log its launch argv
+        deadline = time.monotonic() + 3.0
+        while not argv_log.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        lines = argv_log.read_text(encoding="utf-8").splitlines()
+        assert any(f"--session-id {cli_sid}" in line and "--name Fix webhook" in line for line in lines)
+
+        # 2. History filters by worktree/cwd and annotates active_terminal_id
+        hist_a = client.get("/api/projects/demo/terminals/history", params={"cwd": str(repo_a)}).json()
+        assert len(hist_a["sessions"]) == 1
+        assert hist_a["sessions"][0]["name"] == "Fix webhook"
+        assert hist_a["sessions"][0]["cli_session_id"] == cli_sid
+        assert hist_a["sessions"][0]["active_terminal_id"] == tab_id
+
+        hist_b = client.get("/api/projects/demo/terminals/history", params={"cwd": str(repo_b)}).json()
+        assert hist_b["sessions"] == []
+
+        # 3. Rename the live tab -> updates both live tab and persisted history
+        ren = client.patch(
+            f"/api/projects/demo/terminals/{tab_id}",
+            json={"name": "Webhook retry fix"},
+        )
+        assert ren.status_code == 200
+        assert ren.json()["session"]["name"] == "Webhook retry fix"
+        hist_after_rename = client.get(
+            "/api/projects/demo/terminals/history", params={"cwd": str(repo_a)}
+        ).json()
+        assert hist_after_rename["sessions"][0]["name"] == "Webhook retry fix"
+
+        # 4. Resuming while already open returns the existing live tab (no duplicate spawn)
+        reuse_res = client.post(
+            "/api/projects/demo/terminals",
+            json={"resume_record_id": sess["record_id"]},
+        )
+        assert reuse_res.status_code == 200
+        assert reuse_res.json()["session"]["id"] == tab_id
+
+        # 5. Close live tab, then resume via resume_record_id -> launches `claude --resume <cli_sid>`
+        client.delete(f"/api/projects/demo/terminals/{tab_id}")
+        resumed = client.post(
+            "/api/projects/demo/terminals",
+            json={"resume_record_id": sess["record_id"]},
+        )
+        assert resumed.status_code == 200, resumed.text
+        resumed_sess = resumed.json()["session"]
+        assert resumed_sess["id"] != tab_id
+        assert resumed_sess["name"] == "Webhook retry fix"
+        assert resumed_sess["cli_session_id"] == cli_sid
+
+        deadline = time.monotonic() + 3.0
+        while len(argv_log.read_text(encoding="utf-8").splitlines()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        lines2 = argv_log.read_text(encoding="utf-8").splitlines()
+        assert any(f"--resume {cli_sid}" in line for line in lines2)
+
+        client.delete(f"/api/projects/demo/terminals/{resumed_sess['id']}")
+
+        # 6. Delete saved session from history
+        del_hist = client.delete(f"/api/projects/demo/terminals/history/{sess['record_id']}")
+        assert del_hist.status_code == 200
+        assert del_hist.json()["deleted"] is True
+        assert client.get("/api/projects/demo/terminals/history").json()["sessions"] == []
+

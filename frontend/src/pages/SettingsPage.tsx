@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Check,
+  Code2,
   FolderOpen,
   Moon,
   Save,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  type CodeEditorChoice,
   type DuskSettings,
   type NeovimConfigMode,
   type TerminalPreset,
@@ -73,6 +75,13 @@ export function SettingsPage() {
       ...prev,
       editor: { ...prev.editor, ...patch },
     }));
+  };
+
+  const setCodeEditor = (choice: CodeEditorChoice) => {
+    updateEditor({
+      code_editor: choice,
+      neovim_enabled: choice === "neovim",
+    });
   };
 
   const handleBrowseConfig = async () => {
@@ -145,153 +154,217 @@ export function SettingsPage() {
         </div>
 
         <form onSubmit={handleSave} className="space-y-8">
-          {/* Embedded Neovim Editor */}
+          {/* Source Code Editor Choice: CodeMirror vs Neovim */}
           <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900/50">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Terminal className="h-4 w-4 text-neutral-500" />
-                  <h2 className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
-                    Embedded Neovim Editor
-                  </h2>
-                </div>
-                <p className="mt-1 max-w-xl text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                  When enabled, adds a live <strong>Neovim</strong> tab alongside read-only{" "}
-                  <strong>File</strong> and <strong>Diff</strong> in the Source Code view — running
-                  one warm <code className="font-mono">nvim --listen</code> instance per git
-                  worktree with your LSPs, linters, and keymaps.
-                </p>
-              </div>
-
-              <label className="relative inline-flex cursor-pointer items-center gap-2.5 select-none">
-                <input
-                  type="checkbox"
-                  checked={draft.editor.neovim_enabled}
-                  onChange={(e) => updateEditor({ neovim_enabled: e.target.checked })}
-                  className="peer sr-only"
-                />
-                <div className="h-5 w-9 rounded-full bg-neutral-200 transition peer-checked:bg-neutral-900 dark:bg-neutral-700 dark:peer-checked:bg-neutral-100" />
-                <div className="pointer-events-none absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition peer-checked:translate-x-4 dark:bg-neutral-950" />
-                <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                  {draft.editor.neovim_enabled ? "Enabled" : "Disabled"}
-                </span>
-              </label>
+            <div>
+              <h2 className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
+                Source Code Editor
+              </h2>
+              <p className="mt-1 max-w-xl text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                Choose the experience shown when you switch to the <strong>Code</strong> view in a
+                project.
+              </p>
             </div>
 
-            {/* Detection badge */}
-            <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200/80 bg-neutral-50 px-3 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-950">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  neovim.available ? "bg-emerald-500" : "bg-amber-500"
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setCodeEditor("codemirror")}
+                className={`flex flex-col rounded-xl border p-4 text-left transition ${
+                  draft.editor.code_editor === "codemirror"
+                    ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-200 dark:bg-neutral-800/70 dark:ring-neutral-200"
+                    : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
                 }`}
-              />
-              {neovim.available ? (
-                <>
-                  <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
-                    {neovim.version || "nvim detected"}
-                  </span>
-                  <span className="font-mono text-[11px] text-neutral-400">{neovim.binary}</span>
-                </>
-              ) : (
-                <span className="text-amber-700 dark:text-amber-300">
-                  Neovim binary not found on PATH — install <code className="font-mono">nvim</code>{" "}
-                  or specify its path below.
-                </span>
-              )}
-            </div>
-
-            {/* Config mode selector */}
-            <div className="mt-5 space-y-2.5">
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                Neovim configuration to use
-              </label>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {CONFIG_MODES.map((m) => {
-                  const active = draft.editor.neovim_config_mode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => updateEditor({ neovim_config_mode: m.id })}
-                      className={`rounded-xl border p-3 text-left transition ${
-                        active
-                          ? "border-neutral-900 bg-neutral-50 dark:border-neutral-300 dark:bg-neutral-800/70"
-                          : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
-                      }`}
-                    >
-                      <div className="font-mono text-xs font-medium text-neutral-950 dark:text-neutral-50">
-                        {m.title}
-                      </div>
-                      <div className="mt-1 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
-                        {m.desc}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Conditional fields for appname or custom_init */}
-            {draft.editor.neovim_config_mode === "appname" && (
-              <div className="mt-4">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                  NVIM_APPNAME profile name
-                </label>
-                <input
-                  type="text"
-                  value={draft.editor.neovim_appname}
-                  onChange={(e) => updateEditor({ neovim_appname: e.target.value })}
-                  placeholder="e.g. nvim-dusk, LazyVim, AstroNvim"
-                  className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                />
-                <p className="mt-1 text-[11px] text-neutral-400">
-                  Launches Neovim with{" "}
-                  <code className="font-mono">
-                    NVIM_APPNAME={draft.editor.neovim_appname || "<name>"}
-                  </code>{" "}
-                  (resolving <code className="font-mono">~/.config/&lt;name&gt;</code>).
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Code2 className="h-4 w-4 text-neutral-700 dark:text-neutral-200" />
+                    <span className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
+                      CodeMirror
+                    </span>
+                  </div>
+                  {draft.editor.code_editor === "codemirror" && (
+                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-neutral-100 dark:text-neutral-950">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  Lightweight VS Code-style file explorer, search, git-change line highlights in the
+                  gutter, and split/inline diff viewer.
                 </p>
-              </div>
-            )}
+              </button>
 
-            {draft.editor.neovim_config_mode === "custom_init" && (
-              <div className="mt-4">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                  Custom Neovim config folder or init.lua
-                </label>
-                <div className="mt-1.5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setCodeEditor("neovim")}
+                className={`flex flex-col rounded-xl border p-4 text-left transition ${
+                  draft.editor.code_editor === "neovim"
+                    ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-200 dark:bg-neutral-800/70 dark:ring-neutral-200"
+                    : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="h-4 w-4 text-neutral-700 dark:text-neutral-200" />
+                    <span className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
+                      Neovim
+                    </span>
+                  </div>
+                  {draft.editor.code_editor === "neovim" && (
+                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-neutral-100 dark:text-neutral-950">
+                      Active
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  Full-screen embedded Neovim inside the Code view — no extra sidebar or diff pane,
+                  using your own Neovim plugins, LSPs, and git tooling.
+                </p>
+              </button>
+            </div>
+
+            {draft.editor.code_editor === "neovim" && (
+              <div className="mt-5 border-t border-neutral-200/80 pt-5 dark:border-neutral-800/80">
+                {/* Detection badge */}
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200/80 bg-neutral-50 px-3 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-950">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      neovim.available ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  />
+                  {neovim.available ? (
+                    <>
+                      <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
+                        {neovim.version || "nvim detected"}
+                      </span>
+                      <span className="font-mono text-[11px] text-neutral-400">
+                        {neovim.binary}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-amber-700 dark:text-amber-300">
+                      Neovim binary not found on PATH — install{" "}
+                      <code className="font-mono">nvim</code> or specify its path below.
+                    </span>
+                  )}
+                </div>
+
+                {/* Config mode selector */}
+                <div className="mt-4 space-y-2.5">
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                    Neovim configuration to use
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {CONFIG_MODES.map((m) => {
+                      const active = draft.editor.neovim_config_mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => updateEditor({ neovim_config_mode: m.id })}
+                          className={`rounded-xl border p-3 text-left transition ${
+                            active
+                              ? "border-neutral-900 bg-neutral-50 dark:border-neutral-300 dark:bg-neutral-800/70"
+                              : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
+                          }`}
+                        >
+                          <div className="font-mono text-xs font-medium text-neutral-950 dark:text-neutral-50">
+                            {m.title}
+                          </div>
+                          <div className="mt-1 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
+                            {m.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Conditional fields for appname or custom_init */}
+                {draft.editor.neovim_config_mode === "appname" && (
+                  <div className="mt-4">
+                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                      NVIM_APPNAME profile name
+                    </label>
+                    <input
+                      type="text"
+                      value={draft.editor.neovim_appname}
+                      onChange={(e) => updateEditor({ neovim_appname: e.target.value })}
+                      placeholder="e.g. nvim-dusk, LazyVim, AstroNvim"
+                      className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                    <p className="mt-1 text-[11px] text-neutral-400">
+                      Launches Neovim with{" "}
+                      <code className="font-mono">
+                        NVIM_APPNAME={draft.editor.neovim_appname || "<name>"}
+                      </code>{" "}
+                      (resolving <code className="font-mono">~/.config/&lt;name&gt;</code>).
+                    </p>
+                  </div>
+                )}
+
+                {draft.editor.neovim_config_mode === "custom_init" && (
+                  <div className="mt-4">
+                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                      Custom Neovim config folder or init.lua
+                    </label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        type="text"
+                        value={draft.editor.neovim_config_path}
+                        onChange={(e) => updateEditor({ neovim_config_path: e.target.value })}
+                        placeholder="/path/to/nvim-config or /path/to/init.lua"
+                        className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                      />
+                      <button
+                        type="button"
+                        disabled={picking}
+                        onClick={() => void handleBrowseConfig()}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        {picking ? "Opening…" : "Browse…"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4">
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                    Neovim binary path (optional override)
+                  </label>
                   <input
                     type="text"
-                    value={draft.editor.neovim_config_path}
-                    onChange={(e) => updateEditor({ neovim_config_path: e.target.value })}
-                    placeholder="/path/to/nvim-config or /path/to/init.lua"
-                    className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    value={draft.editor.neovim_binary}
+                    onChange={(e) => updateEditor({ neovim_binary: e.target.value })}
+                    placeholder={neovim.binary || "nvim (auto-detected from PATH)"}
+                    className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                   />
-                  <button
-                    type="button"
-                    disabled={picking}
-                    onClick={() => void handleBrowseConfig()}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    {picking ? "Opening…" : "Browse…"}
-                  </button>
                 </div>
+
+                <label className="mt-4 flex cursor-pointer items-start gap-2.5 select-none">
+                  <input
+                    type="checkbox"
+                    checked={draft.editor.neovim_restore_session ?? true}
+                    onChange={(e) =>
+                      updateEditor({ neovim_restore_session: e.target.checked })
+                    }
+                    className="mt-0.5 h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-700 dark:accent-neutral-100"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-neutral-800 dark:text-neutral-200">
+                      Auto-restore last Neovim session on open
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                      Automatically runs <code className="font-mono">persistence.load()</code>{" "}
+                      (LazyVim) or sources <code className="font-mono">Session.vim</code> for the
+                      active worktree when a saved session exists.
+                    </div>
+                  </div>
+                </label>
               </div>
             )}
-
-            <div className="mt-4">
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                Neovim binary path (optional override)
-              </label>
-              <input
-                type="text"
-                value={draft.editor.neovim_binary}
-                onChange={(e) => updateEditor({ neovim_binary: e.target.value })}
-                placeholder={neovim.binary || "nvim (auto-detected from PATH)"}
-                className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-              />
-            </div>
           </section>
 
           {/* Terminal & Font Settings */}

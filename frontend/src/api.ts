@@ -56,6 +56,9 @@ export interface TerminalSessionInfo {
   project: string;
   preset: string;
   label: string;
+  name?: string;
+  record_id?: string | null;
+  cli_session_id?: string | null;
   cwd: string;
   cwd_label: string;
   cols: number;
@@ -63,6 +66,21 @@ export interface TerminalSessionInfo {
   alive: boolean;
   exit_code: number | null;
   created_at: string;
+}
+
+export interface SavedAgentSession {
+  id: string;
+  project: string;
+  preset: string;
+  preset_label: string;
+  name: string;
+  cwd: string;
+  cwd_label: string;
+  cli_session_id: string | null;
+  resumable: boolean;
+  created_at: string;
+  last_used_at: string;
+  active_terminal_id?: string | null;
 }
 
 export interface RepoTreeEntry {
@@ -88,6 +106,13 @@ export interface WorktreeInfo {
   detached: boolean;
   bare: boolean;
   is_registered?: boolean;
+  is_runtime_active?: boolean;
+  is_default?: boolean;
+}
+
+export interface WorktreeDefaultInfo {
+  path: string;
+  reason: "runtime" | "tracked_branch" | "source_repo";
 }
 
 export interface DiscoveredGitRepo {
@@ -99,15 +124,18 @@ export interface DiscoveredGitRepo {
 }
 
 export type NeovimConfigMode = "default" | "appname" | "custom_init" | "clean";
+export type CodeEditorChoice = "codemirror" | "neovim";
 
 export interface DuskSettings {
   version: number;
   editor: {
+    code_editor: CodeEditorChoice;
     neovim_enabled: boolean;
     neovim_binary: string;
     neovim_config_mode: NeovimConfigMode;
     neovim_appname: string;
     neovim_config_path: string;
+    neovim_restore_session: boolean;
     terminal_font_family: string;
     terminal_font_size: number;
   };
@@ -178,6 +206,14 @@ export interface RuntimeStatusData {
   shared_envs: RuntimeSharedEnvRow[];
 }
 
+export interface FileLineChanges {
+  added: number[];
+  modified: number[];
+  deleted: number[];
+  base: string;
+  base_label: string;
+}
+
 export interface RepoFileData {
   project: string;
   repo: string;
@@ -188,6 +224,7 @@ export interface RepoFileData {
   line_count: number;
   binary: boolean;
   truncated: boolean;
+  line_changes?: FileLineChanges;
 }
 
 export interface RepoChangeItem {
@@ -531,9 +568,38 @@ export const api = {
     fetchJson<{ project: string; sessions: TerminalSessionInfo[] }>(
       `/api/projects/${encodeURIComponent(slug)}/terminals`
     ),
+  terminalHistory: (slug: string, cwd?: string) => {
+    const params = new URLSearchParams();
+    if (cwd) params.set("cwd", cwd);
+    const qs = params.toString();
+    return fetchJson<{ project: string; sessions: SavedAgentSession[] }>(
+      `/api/projects/${encodeURIComponent(slug)}/terminals/history${qs ? `?${qs}` : ""}`
+    );
+  },
+  renameTerminalHistory: (slug: string, recordId: string, name: string) =>
+    fetchJson<{ project: string; session: SavedAgentSession }>(
+      `/api/projects/${encodeURIComponent(slug)}/terminals/history/${encodeURIComponent(recordId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      }
+    ),
+  deleteTerminalHistory: (slug: string, recordId: string) =>
+    fetchJson<{ deleted: boolean; id: string }>(
+      `/api/projects/${encodeURIComponent(slug)}/terminals/history/${encodeURIComponent(recordId)}`,
+      { method: "DELETE" }
+    ),
   createTerminal: (
     slug: string,
-    payload: { preset: string; cwd?: string; cols?: number; rows?: number }
+    payload: {
+      preset?: string;
+      cwd?: string;
+      name?: string;
+      resume_record_id?: string;
+      cols?: number;
+      rows?: number;
+    }
   ) =>
     fetchJson<{ project: string; session: TerminalSessionInfo }>(
       `/api/projects/${encodeURIComponent(slug)}/terminals`,
@@ -543,15 +609,26 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  renameTerminal: (slug: string, sessionId: string, name: string) =>
+    fetchJson<{ project: string; session: TerminalSessionInfo }>(
+      `/api/projects/${encodeURIComponent(slug)}/terminals/${encodeURIComponent(sessionId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      }
+    ),
   deleteTerminal: (slug: string, sessionId: string) =>
     fetchJson<{ deleted: boolean; id: string }>(
       `/api/projects/${encodeURIComponent(slug)}/terminals/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" }
     ),
   projectWorktrees: (slug: string) =>
-    fetchJson<{ project: string; repos: Record<string, WorktreeInfo[]> }>(
-      `/api/projects/${encodeURIComponent(slug)}/worktrees`
-    ),
+    fetchJson<{
+      project: string;
+      repos: Record<string, WorktreeInfo[]>;
+      defaults?: Record<string, WorktreeDefaultInfo>;
+    }>(`/api/projects/${encodeURIComponent(slug)}/worktrees`),
   sourceTree: (slug: string, repo: string, dir = "", worktree?: string) => {
     const params = new URLSearchParams({ dir });
     if (worktree) params.set("worktree", worktree);
@@ -573,8 +650,14 @@ export const api = {
       files: RepoFileMatch[];
     }>(`/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/files?${params}`);
   },
-  sourceFile: (slug: string, repo: string, path: string, worktree?: string) => {
-    const params = new URLSearchParams({ path });
+  sourceFile: (
+    slug: string,
+    repo: string,
+    path: string,
+    worktree?: string,
+    base: "HEAD" | "tracked" = "HEAD"
+  ) => {
+    const params = new URLSearchParams({ path, base });
     if (worktree) params.set("worktree", worktree);
     return fetchJson<RepoFileData>(
       `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/file?${params}`

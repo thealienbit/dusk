@@ -11,24 +11,31 @@ import {
   FileText,
   FolderGit2,
   GitBranch,
+  History,
   Maximize2,
   Minimize2,
   PenTool,
+  Pencil,
+  Play,
   Plus,
   RefreshCw,
   RotateCw,
   ShieldCheck,
   Sparkles,
   Terminal as TerminalIcon,
+  Trash2,
   X,
 } from "lucide-react";
 import {
   api,
+  type SavedAgentSession,
   type TerminalPreset,
   type TerminalSessionInfo,
+  type WorktreeDefaultInfo,
   type WorktreeInfo,
 } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
+import { useSettings } from "../settings";
 import type { XtermHandle } from "./XtermPane";
 
 const XtermPane = lazy(() => import("./XtermPane"));
@@ -61,18 +68,33 @@ function loadStoredWidth(): number {
   return DEFAULT_WIDTH;
 }
 
-function loadStoredPreset(): string {
+function loadStoredPreset(fallback = "agy"): string {
   try {
-    return window.localStorage.getItem(PRESET_STORAGE_KEY) || "agy";
+    return window.localStorage.getItem(PRESET_STORAGE_KEY) || fallback;
   } catch {
-    return "agy";
+    return fallback;
   }
 }
 
 function formatWorktreeOption(wt: WorktreeInfo): string {
   const branch = wt.branch || (wt.detached ? `detached @ ${wt.head || "?"}` : wt.name);
   const tag = wt.is_main ? "main" : wt.name;
-  return `${branch} (${tag})`;
+  const running = wt.is_runtime_active ? " · running" : "";
+  return `${branch} (${tag})${running}`;
+}
+
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export function AgentTerminalDrawer({
@@ -87,13 +109,22 @@ export function AgentTerminalDrawer({
   onSessionCountChange,
   onToast,
 }: AgentTerminalDrawerProps) {
+  const { settings } = useSettings();
+  const defaultAgentPreset = settings.defaults.agent_preset || "agy";
   const [presets, setPresets] = useState<TerminalPreset[]>([]);
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [selectedPreset, setSelectedPreset] = useState<string>(loadStoredPreset);
+  const [selectedPreset, setSelectedPreset] = useState<string>(() =>
+    loadStoredPreset(defaultAgentPreset)
+  );
   const [selectedRepo, setSelectedRepo] = useState<string>("");
   const [selectedWorktree, setSelectedWorktree] = useState<string>("");
   const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
+  const [worktreeDefaults, setWorktreeDefaults] = useState<Record<string, WorktreeDefaultInfo>>({});
+  const [sessionName, setSessionName] = useState("");
+  const [savedSessions, setSavedSessions] = useState<SavedAgentSession[]>([]);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTabName, setEditingTabName] = useState("");
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +148,10 @@ export function AgentTerminalDrawer({
     if (!slug) return;
     api
       .projectWorktrees(slug)
-      .then((res) => setWorktreesByRepo(res.repos || {}))
+      .then((res) => {
+        setWorktreesByRepo(res.repos || {});
+        setWorktreeDefaults(res.defaults || {});
+      })
       .catch(() => {
         // ignore
       });
@@ -147,15 +181,34 @@ export function AgentTerminalDrawer({
       setSelectedWorktree("");
       return;
     }
+    const preferred =
+      worktreeDefaults[selectedRepo]?.path ||
+      activeRepoWorktrees.find((w) => w.is_default)?.path ||
+      activeRepoWorktrees[0].path;
     if (!selectedWorktree || !activeRepoWorktrees.some((w) => w.path === selectedWorktree)) {
-      setSelectedWorktree(activeRepoWorktrees[0].path);
+      setSelectedWorktree(preferred);
     }
-  }, [selectedRepo, activeRepoWorktrees, selectedWorktree]);
+  }, [selectedRepo, activeRepoWorktrees, worktreeDefaults, selectedWorktree]);
 
   const resolvedLaunchCwd = useMemo(() => {
     if (selectedRepo === "vault") return "vault";
     return selectedWorktree || selectedRepo || undefined;
   }, [selectedRepo, selectedWorktree]);
+
+  const refreshHistory = useCallback(() => {
+    if (!slug || !resolvedLaunchCwd) {
+      setSavedSessions([]);
+      return;
+    }
+    api
+      .terminalHistory(slug, resolvedLaunchCwd)
+      .then((res) => setSavedSessions(res.sessions || []))
+      .catch(() => setSavedSessions([]));
+  }, [slug, resolvedLaunchCwd]);
+
+  useEffect(() => {
+    refreshHistory();
+  }, [refreshHistory, sessions.length, launcherOpen]);
 
   useEffect(() => {
     onSessionCountChange?.(sessions.filter((s) => s.alive).length);
@@ -167,7 +220,7 @@ export function AgentTerminalDrawer({
       .then(([presetRes, listRes]) => {
         if (!active) return;
         setPresets(presetRes.presets);
-        const preferred = loadStoredPreset();
+        const preferred = loadStoredPreset(defaultAgentPreset);
         const found = presetRes.presets.find((p) => p.id === preferred && p.available);
         const fallback = presetRes.presets.find((p) => p.available);
         if (found) setSelectedPreset(found.id);
@@ -233,7 +286,7 @@ export function AgentTerminalDrawer({
   );
 
   const launchTerminal = useCallback(
-    async (presetId: string, cwdOverride?: string) => {
+    async (presetId: string, cwdOverride?: string, nameOverride?: string) => {
       setLaunching(true);
       setError(null);
       try {
@@ -241,22 +294,87 @@ export function AgentTerminalDrawer({
       } catch {
         // ignore
       }
+      const chosenName = (nameOverride !== undefined ? nameOverride : sessionName).trim();
       try {
         const res = await api.createTerminal(slug, {
           preset: presetId,
           cwd: cwdOverride || resolvedLaunchCwd || undefined,
+          name: chosenName || undefined,
         });
-        setSessions((prev) => [...prev, res.session]);
+        setSessions((prev) =>
+          prev.some((s) => s.id === res.session.id)
+            ? prev.map((s) => (s.id === res.session.id ? res.session : s))
+            : [...prev, res.session]
+        );
         setActiveId(res.session.id);
         setSelectedPreset(presetId);
+        setSessionName("");
         setLauncherOpen(false);
+        refreshHistory();
       } catch (err) {
         setError((err as Error).message);
       } finally {
         setLaunching(false);
       }
     },
-    [slug, resolvedLaunchCwd]
+    [slug, resolvedLaunchCwd, sessionName, refreshHistory]
+  );
+
+  const resumeSavedSession = useCallback(
+    async (record: SavedAgentSession) => {
+      if (record.active_terminal_id && sessions.some((s) => s.id === record.active_terminal_id)) {
+        setActiveId(record.active_terminal_id);
+        setLauncherOpen(false);
+        return;
+      }
+      setLaunching(true);
+      setError(null);
+      try {
+        const res = await api.createTerminal(slug, {
+          resume_record_id: record.id,
+        });
+        setSessions((prev) =>
+          prev.some((s) => s.id === res.session.id)
+            ? prev.map((s) => (s.id === res.session.id ? res.session : s))
+            : [...prev, res.session]
+        );
+        setActiveId(res.session.id);
+        setLauncherOpen(false);
+        refreshHistory();
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setLaunching(false);
+      }
+    },
+    [slug, sessions, refreshHistory]
+  );
+
+  const handleDeleteSavedSession = useCallback(
+    async (recordId: string) => {
+      try {
+        await api.deleteTerminalHistory(slug, recordId);
+        setSavedSessions((prev) => prev.filter((r) => r.id !== recordId));
+      } catch {
+        // ignore
+      }
+    },
+    [slug]
+  );
+
+  const commitTabRename = useCallback(
+    async (sessionId: string) => {
+      const nextName = editingTabName.trim();
+      setEditingTabId(null);
+      try {
+        const res = await api.renameTerminal(slug, sessionId, nextName);
+        setSessions((prev) => prev.map((s) => (s.id === sessionId ? res.session : s)));
+        refreshHistory();
+      } catch {
+        // ignore
+      }
+    },
+    [slug, editingTabName, refreshHistory]
   );
 
   const closeSession = useCallback(
@@ -280,9 +398,26 @@ export function AgentTerminalDrawer({
   const restartSession = useCallback(
     async (session: TerminalSessionInfo) => {
       await closeSession(session.id);
-      await launchTerminal(session.preset, session.cwd);
+      if (session.record_id) {
+        setLaunching(true);
+        setError(null);
+        try {
+          const res = await api.createTerminal(slug, {
+            resume_record_id: session.record_id,
+          });
+          setSessions((prev) => [...prev, res.session]);
+          setActiveId(res.session.id);
+          refreshHistory();
+          return;
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setLaunching(false);
+        }
+      }
+      await launchTerminal(session.preset, session.cwd, session.name || "");
     },
-    [closeSession, launchTerminal]
+    [closeSession, launchTerminal, slug, refreshHistory]
   );
 
   const handleExit = useCallback((sessionId: string, exitCode: number | null) => {
@@ -413,12 +548,23 @@ export function AgentTerminalDrawer({
           ) : (
             sessions.map((s) => {
               const isActive = s.id === activeId;
+              const isEditing = editingTabId === s.id;
+              const primaryTitle = s.name?.trim() || s.label.split(" ")[0];
+              const subtitle = s.name?.trim()
+                ? `${s.preset} · ${s.cwd_label}`
+                : s.cwd_label;
               return (
                 <div
                   key={s.id}
                   onClick={() => setActiveId(s.id)}
-                  title={`${s.label} — ${s.cwd}`}
-                  className={`group flex max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
+                  onDoubleClick={() => {
+                    setEditingTabId(s.id);
+                    setEditingTabName(s.name || "");
+                  }}
+                  title={`${primaryTitle} (${s.label} — ${s.cwd})${
+                    s.cli_session_id ? `\nSession ID: ${s.cli_session_id}` : ""
+                  }\nDouble-click to rename`}
+                  className={`group flex max-w-[240px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
                     isActive
                       ? "border-neutral-300 bg-white font-medium text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
                       : "border-transparent text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
@@ -429,10 +575,46 @@ export function AgentTerminalDrawer({
                       s.alive ? "bg-emerald-500" : "bg-neutral-400 dark:bg-neutral-600"
                     }`}
                   />
-                  <span className="truncate">{s.label.split(" ")[0]}</span>
-                  <span className="truncate font-mono text-[10px] text-neutral-400">
-                    {s.cwd_label}
-                  </span>
+                  {isEditing ? (
+                    <input
+                      autoFocus
+                      type="text"
+                      value={editingTabName}
+                      onChange={(e) => setEditingTabName(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={() => void commitTabRename(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitTabRename(s.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingTabId(null);
+                        }
+                      }}
+                      placeholder={s.label.split(" ")[0]}
+                      className="w-28 rounded border border-neutral-300 bg-white px-1 py-0 text-xs text-neutral-900 focus:outline-none dark:border-neutral-600 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                  ) : (
+                    <>
+                      <span className="truncate">{primaryTitle}</span>
+                      <span className="truncate font-mono text-[10px] text-neutral-400">
+                        {subtitle}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTabId(s.id);
+                          setEditingTabName(s.name || "");
+                        }}
+                        title="Rename session"
+                        className="rounded p-0.5 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-200 hover:text-neutral-900 hover:!opacity-100 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -489,7 +671,34 @@ export function AgentTerminalDrawer({
 
       {/* Inline launcher popover when "+ New" is clicked */}
       {launcherOpen && (
-        <div className="space-y-2 border-b border-neutral-200 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/80">
+        <div className="space-y-2.5 border-b border-neutral-200 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/80">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={sessionName}
+              onChange={(e) => setSessionName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !launching) {
+                  e.preventDefault();
+                  void launchTerminal(selectedPreset, resolvedLaunchCwd);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setLauncherOpen(false);
+                }
+              }}
+              placeholder="Session name (optional, e.g. Fix auth bug)"
+              className="min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+            />
+            <button
+              type="button"
+              disabled={launching}
+              onClick={() => void launchTerminal(selectedPreset, resolvedLaunchCwd)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+            >
+              {launching ? "Starting…" : "Launch"}
+            </button>
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedPreset}
@@ -528,7 +737,7 @@ export function AgentTerminalDrawer({
                   value={selectedWorktree}
                   onChange={(e) => setSelectedWorktree(e.target.value)}
                   aria-label="Git worktree"
-                  className="max-w-[190px] rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-700 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300"
+                  className="max-w-[200px] rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-700 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300"
                 >
                   {activeRepoWorktrees.map((wt) => (
                     <option key={wt.path} value={wt.path}>
@@ -541,22 +750,82 @@ export function AgentTerminalDrawer({
 
             <button
               type="button"
-              onClick={refreshWorktrees}
-              title="Refresh worktrees"
+              onClick={() => {
+                refreshWorktrees();
+                refreshHistory();
+              }}
+              title="Refresh worktrees & saved sessions"
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
             >
               <RefreshCw className="h-3 w-3" />
             </button>
-
-            <button
-              type="button"
-              disabled={launching}
-              onClick={() => launchTerminal(selectedPreset, resolvedLaunchCwd)}
-              className="ml-auto inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
-            >
-              {launching ? "Starting…" : "Launch"}
-            </button>
           </div>
+
+          {savedSessions.length > 0 && (
+            <div className="border-t border-neutral-200/80 pt-2 dark:border-neutral-800/80">
+              <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium tracking-wider text-neutral-400 uppercase">
+                <span className="inline-flex items-center gap-1">
+                  <History className="h-3 w-3" />
+                  Previous sessions in this worktree
+                </span>
+                <span className="font-mono">{savedSessions.length}</span>
+              </div>
+              <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+                {savedSessions.map((rec) => {
+                  const isRunning = Boolean(rec.active_terminal_id);
+                  return (
+                    <div
+                      key={rec.id}
+                      className="group flex items-center gap-2 rounded-md border border-neutral-200/80 bg-white px-2 py-1.5 text-xs transition hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950 dark:hover:border-neutral-700"
+                    >
+                      <button
+                        type="button"
+                        disabled={launching}
+                        onClick={() => void resumeSavedSession(rec)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        title={
+                          rec.cli_session_id
+                            ? `Resume ${rec.preset_label} session ${rec.cli_session_id}`
+                            : `Continue ${rec.preset_label} session in ${rec.cwd}`
+                        }
+                      >
+                        <Play className="h-3 w-3 shrink-0 text-neutral-400 group-hover:text-neutral-900 dark:group-hover:text-neutral-100" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-neutral-900 dark:text-neutral-100">
+                              {rec.name || rec.preset_label}
+                            </span>
+                            <span className="shrink-0 rounded bg-neutral-100 px-1 py-0.2 font-mono text-[9.5px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                              {rec.preset}
+                            </span>
+                            {isRunning && (
+                              <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-300">
+                                open
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-[10px] text-neutral-400">
+                            {rec.cli_session_id && (
+                              <span>{rec.cli_session_id.slice(0, 8)}</span>
+                            )}
+                            <span>{formatRelativeTime(rec.last_used_at)}</span>
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteSavedSession(rec.id)}
+                        title="Remove from saved history"
+                        className="rounded p-1 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-100 hover:text-rose-600 hover:!opacity-100 dark:hover:bg-neutral-800 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -629,8 +898,8 @@ export function AgentTerminalDrawer({
             />
           </Suspense>
         ) : (
-          <div className="flex h-full flex-col justify-center px-6 py-8">
-            <div className="mx-auto w-full max-w-sm space-y-5">
+          <div className="flex h-full flex-col overflow-y-auto px-6 py-8">
+            <div className="mx-auto my-auto w-full max-w-sm space-y-5">
               <div>
                 <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200">
                   <TerminalIcon className="h-4 w-4" />
@@ -693,7 +962,71 @@ export function AgentTerminalDrawer({
                     </select>
                   </div>
                 )}
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
+                    Session Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={sessionName}
+                    onChange={(e) => setSessionName(e.target.value)}
+                    placeholder="e.g. Fix webhook retry, Docs audit…"
+                    className="w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+                  />
+                </div>
               </div>
+
+              {savedSessions.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
+                    <span className="inline-flex items-center gap-1">
+                      <History className="h-3 w-3" />
+                      Resume Previous Session
+                    </span>
+                    <span className="font-mono text-[10px]">{savedSessions.length}</span>
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+                    {savedSessions.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="group flex items-center gap-2 rounded-lg border border-neutral-200 bg-white px-2.5 py-2 transition hover:border-neutral-400 dark:border-neutral-800 dark:bg-neutral-900/70 dark:hover:border-neutral-600"
+                      >
+                        <button
+                          type="button"
+                          disabled={launching}
+                          onClick={() => void resumeSavedSession(rec)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <Play className="h-3.5 w-3.5 shrink-0 text-neutral-400 group-hover:text-neutral-900 dark:group-hover:text-neutral-100" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                                {rec.name || rec.preset_label}
+                              </span>
+                              <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.2 font-mono text-[10px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                                {rec.preset}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-neutral-400">
+                              {rec.cli_session_id && <span>{rec.cli_session_id.slice(0, 8)}</span>}
+                              <span>{formatRelativeTime(rec.last_used_at)}</span>
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSavedSession(rec.id)}
+                          title="Remove from saved history"
+                          className="rounded p-1 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-100 hover:text-rose-600 hover:!opacity-100 dark:hover:bg-neutral-800 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium tracking-wider text-neutral-400 uppercase">

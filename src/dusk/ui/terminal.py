@@ -7,6 +7,7 @@ import datetime as dt
 import errno
 import fcntl
 import hashlib
+import json
 import os
 import pty
 import shutil
@@ -21,14 +22,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from dusk.constants import get_home
 from dusk.core.parser import IGNORED_PARTS
 from dusk.core.settings import build_neovim_launch, resolve_neovim_binary
-from dusk.core.vault import VaultError
+from dusk.core.vault import VaultError, write_atomic
 from dusk.core.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 
 
 MAX_BUFFER_BYTES = 256 * 1024  # 256 KB replay buffer per terminal tab
+MAX_SAVED_SESSIONS = 200
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,169 @@ def _set_winsize(fd: int, cols: int, rows: int) -> None:
         pass
 
 
+def _agent_sessions_file(project: str) -> Path:
+    return get_home() / "sessions" / f"{project}.json"
+
+
+def load_session_history(project: str) -> list[dict[str, Any]]:
+    """Load persisted agent session records for a project, newest first."""
+    path = _agent_sessions_file(project)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = raw.get("sessions") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    valid = [item for item in items if isinstance(item, dict) and item.get("id")]
+    valid.sort(key=lambda r: str(r.get("last_used_at") or r.get("created_at") or ""), reverse=True)
+    return valid
+
+
+def save_session_history(project: str, records: list[dict[str, Any]]) -> None:
+    path = _agent_sessions_file(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(
+        records,
+        key=lambda r: str(r.get("last_used_at") or r.get("created_at") or ""),
+        reverse=True,
+    )[:MAX_SAVED_SESSIONS]
+    payload = {"version": 1, "project": project, "sessions": ordered}
+    write_atomic(path, json.dumps(payload, indent=2) + "\n")
+
+
+def record_agent_session(
+    project: str,
+    *,
+    record_id: str,
+    preset: str,
+    preset_label: str,
+    name: str,
+    cwd: str,
+    cwd_label: str,
+    cli_session_id: str | None,
+    resumable: bool,
+) -> dict[str, Any]:
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    records = load_session_history(project)
+    existing = next((r for r in records if r.get("id") == record_id), None)
+    if existing is not None:
+        if name.strip():
+            existing["name"] = name.strip()
+        existing["last_used_at"] = now
+        existing["cwd"] = cwd
+        existing["cwd_label"] = cwd_label
+        if cli_session_id:
+            existing["cli_session_id"] = cli_session_id
+            existing["resumable"] = resumable
+        record = existing
+    else:
+        record = {
+            "id": record_id,
+            "project": project,
+            "preset": preset,
+            "preset_label": preset_label,
+            "name": name.strip(),
+            "cwd": cwd,
+            "cwd_label": cwd_label,
+            "cli_session_id": cli_session_id,
+            "resumable": bool(resumable and cli_session_id),
+            "created_at": now,
+            "last_used_at": now,
+        }
+        records.insert(0, record)
+    save_session_history(project, records)
+    return record
+
+
+def rename_agent_session_record(project: str, record_id: str, new_name: str) -> dict[str, Any] | None:
+    records = load_session_history(project)
+    target = next((r for r in records if r.get("id") == record_id), None)
+    if target is None:
+        return None
+    target["name"] = new_name.strip()
+    save_session_history(project, records)
+    return target
+
+
+def delete_agent_session_record(project: str, record_id: str) -> bool:
+    records = load_session_history(project)
+    remaining = [r for r in records if r.get("id") != record_id]
+    if len(remaining) == len(records):
+        return False
+    save_session_history(project, remaining)
+    return True
+
+
+def _build_agent_command(
+    preset: TerminalPreset,
+    binary: str,
+    base_cmd: list[str],
+    *,
+    cwd_path: Path,
+    name: str,
+    cli_session_id: str | None = None,
+    is_resume: bool = False,
+) -> tuple[list[str], str | None, bool]:
+    """Build native CLI argv for creating or resuming an agent session.
+
+    Returns (argv, resolved_cli_session_id, resumable).
+    """
+    if preset.is_shell:
+        return list(base_cmd), None, False
+
+    if preset.id == "claude":
+        if is_resume and cli_session_id:
+            return [binary, "--resume", cli_session_id], cli_session_id, True
+        sid = cli_session_id or str(uuid.uuid4())
+        cmd = [binary, "--session-id", sid]
+        if name.strip():
+            cmd.extend(["--name", name.strip()])
+        return cmd, sid, True
+
+    if preset.id == "cursor":
+        if is_resume and cli_session_id:
+            return [binary, "--resume", cli_session_id], cli_session_id, True
+        try:
+            proc = subprocess.run(
+                [binary, "create-chat"],
+                cwd=str(cwd_path),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=4,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                chat_id = proc.stdout.strip().splitlines()[-1].strip()
+                if chat_id and " " not in chat_id:
+                    return [binary, "--resume", chat_id], chat_id, True
+        except Exception:
+            pass
+        return list(base_cmd), None, False
+
+    if preset.id == "opencode":
+        sid = cli_session_id or f"ses_{uuid.uuid4().hex[:24]}"
+        return [binary, "--session", sid], sid, True
+
+    if preset.id == "agy":
+        if is_resume:
+            if cli_session_id:
+                return [binary, "--resume", cli_session_id], cli_session_id, True
+            return [binary, "--continue"], None, False
+        return list(base_cmd), None, False
+
+    if preset.id == "codex":
+        if is_resume:
+            if cli_session_id:
+                return [binary, "resume", cli_session_id], cli_session_id, True
+            return [binary, "resume", "--last"], None, False
+        return list(base_cmd), None, False
+
+    return list(base_cmd), None, False
+
+
 @dataclass
 class TerminalSession:
     id: str
@@ -194,6 +360,9 @@ class TerminalSession:
     master_fd: int
     proc: subprocess.Popen[bytes]
     loop: asyncio.AbstractEventLoop
+    name: str = ""
+    record_id: str | None = None
+    cli_session_id: str | None = None
     socket_path: str | None = None
     alive: bool = True
     exit_code: int | None = None
@@ -343,6 +512,9 @@ class TerminalSession:
             "project": self.project,
             "preset": self.preset,
             "label": self.label,
+            "name": self.name,
+            "record_id": self.record_id,
+            "cli_session_id": self.cli_session_id,
             "cwd": self.cwd,
             "cwd_label": self.cwd_label,
             "cols": self.cols,
@@ -372,6 +544,40 @@ class TerminalManager:
             return None
         return session
 
+    def list_session_history(
+        self,
+        entry: ProjectEntry,
+        *,
+        cwd: str | None = None,
+    ) -> list[dict[str, Any]]:
+        records = load_session_history(entry.slug)
+        if cwd and cwd.strip():
+            cwd_path, _ = resolve_project_cwd(entry, cwd)
+            target = str(cwd_path.resolve())
+            records = [
+                r for r in records if str(Path(str(r.get("cwd") or "")).resolve()) == target
+            ]
+        active_by_record: dict[str, str] = {}
+        for s in self._sessions.values():
+            if s.project == entry.slug and s.alive and s.record_id:
+                active_by_record[s.record_id] = s.id
+        out: list[dict[str, Any]] = []
+        for r in records:
+            item = dict(r)
+            item["active_terminal_id"] = active_by_record.get(str(r.get("id") or ""))
+            out.append(item)
+        return out
+
+    def rename_session(self, project: str, session_id: str, new_name: str) -> TerminalSession | None:
+        session = self.get(project, session_id)
+        if session is None:
+            return None
+        cleaned = new_name.strip()
+        session.name = cleaned
+        if session.record_id:
+            rename_agent_session_record(project, session.record_id, cleaned)
+        return session
+
     def create_session(
         self,
         entry: ProjectEntry,
@@ -380,26 +586,83 @@ class TerminalManager:
         cwd: str | None = None,
         cols: int = 100,
         rows: int = 30,
+        name: str | None = None,
+        resume_record_id: str | None = None,
         command_override: list[str] | None = None,
         label_override: str | None = None,
         extra_env: dict[str, str] | None = None,
         socket_path: str | None = None,
     ) -> TerminalSession:
+        clean_name = (name or "").strip()
+        record_id: str | None = None
+        cli_session_id: str | None = None
+        resumable = False
+        is_resume = False
+
+        if resume_record_id:
+            history = load_session_history(entry.slug)
+            saved = next((r for r in history if r.get("id") == resume_record_id), None)
+            if saved is None:
+                raise VaultError(f"Saved agent session not found: {resume_record_id}")
+
+            # If this saved session is already running in an open tab, reuse it directly
+            for existing in self._sessions.values():
+                if (
+                    existing.project == entry.slug
+                    and existing.record_id == resume_record_id
+                    and existing.alive
+                ):
+                    if clean_name:
+                        existing.name = clean_name
+                    record_agent_session(
+                        entry.slug,
+                        record_id=resume_record_id,
+                        preset=existing.preset,
+                        preset_label=existing.label,
+                        name=existing.name,
+                        cwd=existing.cwd,
+                        cwd_label=existing.cwd_label,
+                        cli_session_id=existing.cli_session_id,
+                        resumable=bool(existing.cli_session_id),
+                    )
+                    return existing
+
+            preset_id = str(saved.get("preset") or preset_id)
+            cwd = str(saved.get("cwd") or cwd or "")
+            if not clean_name:
+                clean_name = str(saved.get("name") or "").strip()
+            record_id = str(saved["id"])
+            cli_session_id = saved.get("cli_session_id")
+            is_resume = True
+
+        cwd_path, cwd_label = resolve_project_cwd(entry, cwd)
+
         if command_override:
             cmd = list(command_override)
             label = label_override or preset_id
             effective_preset = preset_id
+            persist_history = False
         else:
             preset = PRESETS_BY_ID.get(preset_id)
             if preset is None:
                 raise VaultError(f"Unknown terminal preset: {preset_id}")
-            binary, cmd = _resolve_preset_command(preset)
-            if not binary or not cmd:
+            binary, base_cmd = _resolve_preset_command(preset)
+            if not binary or not base_cmd:
                 raise VaultError(f"CLI for '{preset.label}' is not installed on PATH")
             label = label_override or preset.label
             effective_preset = preset.id
-
-        cwd_path, cwd_label = resolve_project_cwd(entry, cwd)
+            cmd, cli_session_id, resumable = _build_agent_command(
+                preset,
+                binary,
+                base_cmd,
+                cwd_path=cwd_path,
+                name=clean_name,
+                cli_session_id=cli_session_id,
+                is_resume=is_resume,
+            )
+            persist_history = not preset.is_shell
+            if persist_history and not record_id:
+                record_id = cli_session_id or str(uuid.uuid4())
 
         master_fd, slave_fd = pty.openpty()
         _set_winsize(slave_fd, cols, rows)
@@ -464,6 +727,9 @@ class TerminalManager:
             project=entry.slug,
             preset=effective_preset,
             label=label,
+            name=clean_name,
+            record_id=record_id,
+            cli_session_id=cli_session_id,
             cwd=str(cwd_path),
             cwd_label=cwd_label,
             command=cmd,
@@ -477,6 +743,20 @@ class TerminalManager:
         )
         session.start_reader()
         self._sessions[session.id] = session
+
+        if persist_history and record_id:
+            record_agent_session(
+                entry.slug,
+                record_id=record_id,
+                preset=effective_preset,
+                preset_label=label,
+                name=clean_name,
+                cwd=str(cwd_path),
+                cwd_label=cwd_label,
+                cli_session_id=cli_session_id,
+                resumable=resumable,
+            )
+
         return session
 
     def open_neovim_session(

@@ -799,6 +799,30 @@ def _service_state(entry: ProjectEntry, svc: ServiceSpec) -> tuple[str, int | No
     return "DOWN", None
 
 
+def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
+    """Return {repo_name: resolved_worktree_path} for repos with a currently running runtime service."""
+    manifest = load_manifest(entry.vault_path)
+    if manifest is None:
+        return {}
+    managed_active: dict[str, str] = {}
+    external_active: dict[str, str] = {}
+    for svc in manifest.services.values():
+        if svc.source not in entry.source_configs:
+            continue
+        if not entry.source_configs[svc.source].path.is_dir():
+            continue
+        state, _ = _service_state(entry, svc)
+        if state == "up" and svc.source not in managed_active:
+            wt = _saved_worktree(entry, entry.slug, svc)
+            managed_active[svc.source] = str(wt.resolve())
+        elif state == "external" and svc.source not in external_active:
+            wt = _saved_worktree(entry, entry.slug, svc)
+            external_active[svc.source] = str(wt.resolve())
+    merged = dict(external_active)
+    merged.update(managed_active)
+    return merged
+
+
 def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
     """Full live status of infra, services, worktrees, shared envs, and group warnings."""
     manifest = load_manifest(entry.vault_path)

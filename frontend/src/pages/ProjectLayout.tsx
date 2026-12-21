@@ -17,9 +17,12 @@ import {
   Keyboard,
   LayoutDashboard,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenTool,
   Search,
   Server,
+  Settings,
   ShieldCheck,
   Sun,
   Terminal,
@@ -47,6 +50,32 @@ const HIDDEN_ROOT_NAMES = new Set([
   "CLAUDE.md",
   "README.md",
 ]);
+
+const DOCS_SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
+const DOCS_SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
+const DOCS_SIDEBAR_DEFAULT_WIDTH = 256;
+const DOCS_SIDEBAR_MIN_WIDTH = 200;
+const DOCS_SIDEBAR_MAX_WIDTH = 520;
+
+function loadDocsSidebarWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(DOCS_SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= DOCS_SIDEBAR_MIN_WIDTH && raw <= DOCS_SIDEBAR_MAX_WIDTH) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return DOCS_SIDEBAR_DEFAULT_WIDTH;
+}
+
+function loadDocsSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(DOCS_SIDEBAR_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 function isVaultMetaNode(node: TreeNode): boolean {
   return HIDDEN_ROOT_NAMES.has(node.name);
@@ -99,6 +128,9 @@ export function ProjectLayout() {
   const [sources, setSources] = useState<Record<string, string>>({});
   const [searchText, setSearchText] = useState("");
   const [showHidden, setShowHidden] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadDocsSidebarCollapsed);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadDocsSidebarWidth);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [runningTerminals, setRunningTerminals] = useState(0);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -272,6 +304,45 @@ export function ProjectLayout() {
 
   const hiddenCount = useMemo(() => tree.filter(isVaultMetaNode).length, [tree]);
 
+  // Persist Docs sidebar collapsed state & width
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DOCS_SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    if (resizingSidebar) return;
+    try {
+      window.localStorage.setItem(DOCS_SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
+    } catch {
+      // ignore
+    }
+  }, [sidebarWidth, resizingSidebar]);
+
+  // Drag-to-resize Docs sidebar on its right border
+  useEffect(() => {
+    if (!resizingSidebar) return;
+    const onMove = (e: MouseEvent) => {
+      const maxAllowed = Math.min(DOCS_SIDEBAR_MAX_WIDTH, Math.max(DOCS_SIDEBAR_MIN_WIDTH + 60, window.innerWidth - 360));
+      const next = Math.min(maxAllowed, Math.max(DOCS_SIDEBAR_MIN_WIDTH, e.clientX));
+      setSidebarWidth(next);
+    };
+    const onUp = () => setResizingSidebar(false);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [resizingSidebar]);
+
   // Focus pane helper (blurs xterm cleanly when leaving terminal, focuses xterm when entering)
   const focusPane = useCallback(
     (target: ActivePane) => {
@@ -281,13 +352,26 @@ export function ProjectLayout() {
         window.setTimeout(() => dispatchDuskCommand({ type: "terminal:focus" }), 40);
         return;
       }
+      if (target === "sidebar" && !isCodeView && sidebarCollapsed) {
+        setSidebarCollapsed(false);
+      }
       if (document.activeElement instanceof HTMLElement && isInsideTerminal(document.activeElement)) {
         document.activeElement.blur();
       }
       setActivePane(target);
     },
-    []
+    [isCodeView, sidebarCollapsed]
   );
+
+  const toggleDocsSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      if (next && activePane === "sidebar") {
+        setActivePane("main");
+      }
+      return next;
+    });
+  }, [activePane]);
 
   const movePane = useCallback(
     (dir: "left" | "right") => {
@@ -456,6 +540,9 @@ export function ProjectLayout() {
         case "pane:focus":
           focusPane(cmd.pane);
           break;
+        case "sidebar:toggle":
+          if (!isCodeView) toggleDocsSidebar();
+          break;
         case "mode:docs":
           navigate(docsTargetHref);
           break;
@@ -465,14 +552,18 @@ export function ProjectLayout() {
         case "nav:back":
           goToPreviousPage();
           break;
+        case "nav:settings":
+          navigate("/settings");
+          break;
         case "nav:vault":
           navigate(`/projects/${encodeURIComponent(slug)}/${cmd.view}`);
           setActivePane("main");
           break;
         case "nav:search":
           if (!isCodeView) {
+            if (sidebarCollapsed) setSidebarCollapsed(false);
             setActivePane("sidebar");
-            searchInputRef.current?.focus();
+            window.setTimeout(() => searchInputRef.current?.focus(), 20);
           }
           break;
         case "palette:open":
@@ -546,6 +637,8 @@ export function ProjectLayout() {
     showToast,
     terminalOpen,
     activePane,
+    toggleDocsSidebar,
+    sidebarCollapsed,
   ]);
 
   // Global keyboard listener (Neovim Space leader + tmux Ctrl+b prefix + Alt escape hatches)
@@ -569,6 +662,14 @@ export function ProjectLayout() {
         e.preventDefault();
         clearPrefix();
         dispatchDuskCommand({ type: "terminal:toggle" });
+        return;
+      }
+
+      // Cmd/Ctrl+\ toggles Docs side panel
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "\\" && !isCodeView) {
+        e.preventDefault();
+        clearPrefix();
+        dispatchDuskCommand({ type: "sidebar:toggle" });
         return;
       }
 
@@ -625,8 +726,10 @@ export function ProjectLayout() {
           if (k === "d") dispatchDuskCommand({ type: "mode:docs" });
           else if (k === "c") dispatchDuskCommand({ type: "mode:code" });
           else if (k === "e") dispatchDuskCommand({ type: "pane:focus", pane: "sidebar" });
+          else if (k === "b") dispatchDuskCommand({ type: "sidebar:toggle" });
           else if (k === "t") dispatchDuskCommand({ type: "terminal:toggle" });
           else if (k === "p") dispatchDuskCommand({ type: "palette:open", kind: "projects" });
+          else if (k === ",") dispatchDuskCommand({ type: "nav:settings" });
           return;
         }
 
@@ -987,6 +1090,106 @@ export function ProjectLayout() {
               )}
             </button>
 
+            <Link
+              to="/settings"
+              title="Settings (Space ,)"
+              aria-label="Settings"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <Settings className="h-4 w-4" />
+            </Link>
+
+            <button
+              type="button"
+              onClick={toggle}
+              title="Toggle theme"
+              aria-label="Toggle theme"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </button>
+          </div>
+        </aside>
+      ) : sidebarCollapsed ? (
+        <aside className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-neutral-200 bg-neutral-50/70 py-3 dark:border-neutral-800/80 dark:bg-neutral-950">
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleDocsSidebar}
+              title="Expand sidebar (Cmd/Ctrl+\ or Space b)"
+              aria-label="Expand sidebar"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+
+            <Link
+              to="/"
+              title="All Projects"
+              aria-label="All Projects"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+
+            <div className="my-1 h-px w-5 bg-neutral-200 dark:bg-neutral-800" />
+
+            <Link
+              to={docsTargetHref}
+              title="Documentation view (Space d)"
+              aria-label="Documentation view"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-neutral-900 text-white shadow-2xs dark:bg-neutral-100 dark:text-neutral-950"
+            >
+              <BookOpen className="h-4 w-4" />
+            </Link>
+
+            <Link
+              to={codeTargetHref}
+              title="Source Code view (Space c)"
+              aria-label="Source Code view"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <Code2 className="h-4 w-4" />
+            </Link>
+          </div>
+
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <Keyboard className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => dispatchDuskCommand({ type: "terminal:toggle" })}
+              title="Toggle Agent Terminal (Cmd/Ctrl+J or Space t)"
+              aria-label="Toggle Agent Terminal"
+              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                terminalOpen
+                  ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
+                  : "text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              }`}
+            >
+              <Terminal className="h-4 w-4" />
+              {runningTerminals > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
+
+            <Link
+              to="/settings"
+              title="Settings (Space ,)"
+              aria-label="Settings"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            >
+              <Settings className="h-4 w-4" />
+            </Link>
+
             <button
               type="button"
               onClick={toggle}
@@ -1000,13 +1203,30 @@ export function ProjectLayout() {
         </aside>
       ) : (
         <aside
+          style={{ width: `${sidebarWidth}px` }}
           onMouseDownCapture={() => setActivePane("sidebar")}
-          className={`flex w-64 shrink-0 flex-col bg-neutral-50/70 dark:bg-neutral-950 ${
+          className={`relative flex shrink-0 flex-col bg-neutral-50/70 dark:bg-neutral-950 ${
             activePane === "sidebar"
               ? "border-r-2 border-r-[#ff9e64] shadow-[inset_0_2px_0_0_#ff9e64]"
               : "border-r border-neutral-200 dark:border-neutral-800/80"
           }`}
         >
+          {/* Drag-to-resize handle on right border */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setResizingSidebar(true);
+            }}
+            className={`group absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize ${
+              resizingSidebar ? "bg-neutral-400/40 dark:bg-neutral-500/40" : ""
+            }`}
+          >
+            <div className="mx-auto h-full w-px bg-transparent transition group-hover:bg-neutral-400 dark:group-hover:bg-neutral-500" />
+          </div>
+
           <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-3 dark:border-neutral-800/80">
             <Link
               to="/"
@@ -1046,6 +1266,14 @@ export function ProjectLayout() {
               >
                 <Keyboard className="h-3.5 w-3.5" />
               </button>
+              <Link
+                to="/settings"
+                title="Settings (Space ,)"
+                aria-label="Settings"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </Link>
               <button
                 type="button"
                 onClick={toggle}
@@ -1053,6 +1281,15 @@ export function ProjectLayout() {
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
               >
                 {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={toggleDocsSidebar}
+                title="Collapse sidebar (Cmd/Ctrl+\ or Space b)"
+                aria-label="Collapse sidebar"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>

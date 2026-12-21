@@ -14,20 +14,23 @@ from dusk.core.vault import VaultError, write_atomic
 
 
 DEFAULT_FONT_FAMILY = (
-    '"IntoneMono Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF", '
-    '"SF Mono", Menlo, Monaco, "Cascadia Code", Consolas, monospace'
+    '"JetBrains Mono", "JetBrainsMono Nerd Font", "AdwaitaMono Nerd Font", '
+    '"Symbols Nerd Font Mono", "MesloLGS NF", "SF Mono", Menlo, Monaco, Consolas, monospace'
 )
 
 VALID_NVIM_CONFIG_MODES = ("default", "appname", "custom_init", "clean")
+VALID_CODE_EDITORS = ("codemirror", "neovim")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "version": 1,
     "editor": {
+        "code_editor": "codemirror",
         "neovim_enabled": False,
         "neovim_binary": "",
         "neovim_config_mode": "default",
         "neovim_appname": "",
         "neovim_config_path": "",
+        "neovim_restore_session": True,
         "terminal_font_family": DEFAULT_FONT_FAMILY,
         "terminal_font_size": 13,
     },
@@ -48,8 +51,15 @@ def _merge_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
 
     ed = raw.get("editor")
     if isinstance(ed, dict):
-        if "neovim_enabled" in ed:
-            merged["editor"]["neovim_enabled"] = bool(ed["neovim_enabled"])
+        if "code_editor" in ed:
+            choice = str(ed["code_editor"] or "codemirror").strip().lower()
+            if choice in VALID_CODE_EDITORS:
+                merged["editor"]["code_editor"] = choice
+                merged["editor"]["neovim_enabled"] = choice == "neovim"
+        elif "neovim_enabled" in ed:
+            enabled = bool(ed["neovim_enabled"])
+            merged["editor"]["neovim_enabled"] = enabled
+            merged["editor"]["code_editor"] = "neovim" if enabled else "codemirror"
         if "neovim_binary" in ed:
             merged["editor"]["neovim_binary"] = str(ed["neovim_binary"] or "").strip()
         if "neovim_config_mode" in ed:
@@ -60,6 +70,8 @@ def _merge_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
             merged["editor"]["neovim_appname"] = str(ed["neovim_appname"] or "").strip()
         if "neovim_config_path" in ed:
             merged["editor"]["neovim_config_path"] = str(ed["neovim_config_path"] or "").strip()
+        if "neovim_restore_session" in ed:
+            merged["editor"]["neovim_restore_session"] = bool(ed["neovim_restore_session"])
         if "terminal_font_family" in ed and str(ed["terminal_font_family"]).strip():
             merged["editor"]["terminal_font_family"] = str(ed["terminal_font_family"]).strip()
         if "terminal_font_size" in ed:
@@ -92,7 +104,13 @@ def save_settings(updates: dict[str, Any], path: Path | None = None) -> dict[str
     target = (path or get_settings_path()).expanduser().resolve()
     current = load_settings(target)
     if isinstance(updates.get("editor"), dict):
-        current["editor"].update(updates["editor"])
+        ed_updates = dict(updates["editor"])
+        # Keep code_editor and neovim_enabled synchronized if only one was sent
+        if "code_editor" in ed_updates and "neovim_enabled" not in ed_updates:
+            ed_updates["neovim_enabled"] = str(ed_updates["code_editor"]).strip().lower() == "neovim"
+        elif "neovim_enabled" in ed_updates and "code_editor" not in ed_updates:
+            ed_updates["code_editor"] = "neovim" if bool(ed_updates["neovim_enabled"]) else "codemirror"
+        current["editor"].update(ed_updates)
     if isinstance(updates.get("defaults"), dict):
         current["defaults"].update(updates["defaults"])
     normalized = _merge_defaults(current)
@@ -135,6 +153,15 @@ def detect_neovim(binary_override: str = "") -> dict[str, Any]:
     return {"available": True, "binary": binary, "version": version}
 
 
+_NVIM_RESTORE_SESSION_CMD = (
+    "lua vim.schedule(function() "
+    "local ok, p = pcall(require, 'persistence'); "
+    "if ok and type(p.load) == 'function' then p.load(); return end; "
+    "if vim.fn.filereadable('Session.vim') == 1 then vim.cmd('silent! source Session.vim') end "
+    "end)"
+)
+
+
 def build_neovim_launch(
     settings: dict[str, Any],
     *,
@@ -148,6 +175,7 @@ def build_neovim_launch(
         raise VaultError("Neovim (`nvim`) is not installed or not found on PATH")
 
     mode = str(ed.get("neovim_config_mode") or "default")
+    restore_session = bool(ed.get("neovim_restore_session", True))
     cmd: list[str] = [binary, "--listen", str(socket_path)]
     extra_env: dict[str, str] = {}
 
@@ -182,5 +210,7 @@ def build_neovim_launch(
 
     if file_path is not None:
         cmd.append(str(file_path))
+    elif restore_session and mode != "clean":
+        cmd.extend(["-c", _NVIM_RESTORE_SESSION_CMD])
 
     return cmd, extra_env

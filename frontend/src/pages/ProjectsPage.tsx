@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   Sun,
   Trash2,
   X,
@@ -263,6 +264,14 @@ export function ProjectsPage() {
               <Plus className="h-3.5 w-3.5" />
               <span>New Project</span>
             </button>
+            <Link
+              to="/settings"
+              title="Settings"
+              aria-label="Settings"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-900 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-100"
+            >
+              <Settings className="h-4 w-4" />
+            </Link>
             <button
               type="button"
               onClick={toggle}

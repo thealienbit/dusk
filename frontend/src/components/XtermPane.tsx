@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { dispatchDuskCommand, matchTerminalEscapeKey } from "../keybindings";
+import { useSettings } from "../settings";
 
 export interface XtermHandle {
   sendText: (text: string) => void;
@@ -21,50 +22,50 @@ interface XtermPaneProps {
 
 const DARK_THEME: ITheme = {
   background: "#0a0a0a",
-  foreground: "#e5e5e5",
-  cursor: "#f5f5f5",
+  foreground: "#b8bcc6",
+  cursor: "#c8ccd4",
   cursorAccent: "#0a0a0a",
-  selectionBackground: "rgba(255, 255, 255, 0.22)",
-  black: "#171717",
-  red: "#f87171",
-  green: "#4ade80",
-  yellow: "#facc15",
-  blue: "#60a5fa",
-  magenta: "#c084fc",
-  cyan: "#22d3ee",
-  white: "#e5e5e5",
-  brightBlack: "#737373",
-  brightRed: "#fca5a5",
-  brightGreen: "#86efac",
-  brightYellow: "#fde047",
-  brightBlue: "#93c5fd",
-  brightMagenta: "#d8b4fe",
-  brightCyan: "#67e8f9",
-  brightWhite: "#ffffff",
+  selectionBackground: "rgba(255, 255, 255, 0.16)",
+  black: "#1a1b1e",
+  red: "#e06c75",
+  green: "#7ec699",
+  yellow: "#d9b574",
+  blue: "#7aa2f7",
+  magenta: "#b894e8",
+  cyan: "#6bc5d2",
+  white: "#b8bcc6",
+  brightBlack: "#636875",
+  brightRed: "#ea8a92",
+  brightGreen: "#98d4ae",
+  brightYellow: "#e5c890",
+  brightBlue: "#94b5f9",
+  brightMagenta: "#c9acef",
+  brightCyan: "#89d3de",
+  brightWhite: "#d4d7df",
 };
 
 const LIGHT_THEME: ITheme = {
   background: "#ffffff",
-  foreground: "#171717",
-  cursor: "#171717",
+  foreground: "#32363e",
+  cursor: "#32363e",
   cursorAccent: "#ffffff",
-  selectionBackground: "rgba(23, 23, 23, 0.16)",
-  black: "#171717",
-  red: "#dc2626",
-  green: "#16a34a",
-  yellow: "#ca8a04",
-  blue: "#2563eb",
-  magenta: "#9333ea",
-  cyan: "#0891b2",
-  white: "#e5e5e5",
-  brightBlack: "#737373",
-  brightRed: "#ef4444",
-  brightGreen: "#22c55e",
-  brightYellow: "#eab308",
-  brightBlue: "#3b82f6",
-  brightMagenta: "#a855f7",
-  brightCyan: "#06b6d4",
-  brightWhite: "#fafafa",
+  selectionBackground: "rgba(23, 23, 23, 0.14)",
+  black: "#2e3138",
+  red: "#c93b47",
+  green: "#257a4a",
+  yellow: "#a37316",
+  blue: "#2e5ec9",
+  magenta: "#7e3ec2",
+  cyan: "#197c8c",
+  white: "#d4d4d8",
+  brightBlack: "#717682",
+  brightRed: "#dc4c58",
+  brightGreen: "#2f945b",
+  brightYellow: "#bd8820",
+  brightBlue: "#3f70db",
+  brightMagenta: "#9352d6",
+  brightCyan: "#2492a3",
+  brightWhite: "#f4f4f5",
 };
 
 export function XtermPane({
@@ -74,12 +75,21 @@ export function XtermPane({
   onExit,
   onReady,
 }: XtermPaneProps) {
+  const { settings } = useSettings();
+  const fontFamily = settings.editor.terminal_font_family;
+  const fontSize = settings.editor.terminal_font_size;
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const fitFnRef = useRef<(() => void) | null>(null);
   const themeRef = useRef(theme);
+  const fontFamilyRef = useRef(fontFamily);
+  const fontSizeRef = useRef(fontSize);
   const onExitRef = useRef(onExit);
   const onReadyRef = useRef(onReady);
   themeRef.current = theme;
+  fontFamilyRef.current = fontFamily;
+  fontSizeRef.current = fontSize;
   onExitRef.current = onExit;
   onReadyRef.current = onReady;
 
@@ -89,14 +99,18 @@ export function XtermPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 13,
-      lineHeight: 1.32,
+      fontSize: fontSizeRef.current || 13,
+      lineHeight: 1.35,
+      fontWeight: "400",
+      fontWeightBold: "600",
+      drawBoldTextInBrightColors: false,
       fontFamily:
-        '"SF Mono", Menlo, Monaco, "Cascadia Code", "JetBrains Mono", Consolas, monospace',
+        fontFamilyRef.current ||
+        '"JetBrains Mono", "JetBrainsMono Nerd Font", "AdwaitaMono Nerd Font", "SF Mono", Menlo, Monaco, Consolas, monospace',
       scrollback: 5000,
       convertEol: false,
       macOptionClickForcesSelection: true,
-      theme: theme === "dark" ? DARK_THEME : LIGHT_THEME,
+      theme: themeRef.current === "dark" ? DARK_THEME : LIGHT_THEME,
     });
     const fitAddon = new FitAddon();
     const linksAddon = new WebLinksAddon();
@@ -143,7 +157,7 @@ export function XtermPane({
     // agy and opencode detect light/dark mode immediately without waiting for timeout.
     const osc10 = term.parser.registerOscHandler(10, (data) => {
       if (data === "?" && ws.readyState === WebSocket.OPEN) {
-        const rgb = themeRef.current === "dark" ? "e5e5/e5e5/e5e5" : "1717/1717/1717";
+        const rgb = themeRef.current === "dark" ? "b8b8/bcbc/c6c6" : "3232/3636/3e3e";
         ws.send(`\x1b]10;rgb:${rgb}\x1b\\`);
         return true;
       }
@@ -235,6 +249,7 @@ export function XtermPane({
       focus: () => term.focus(),
       fit: syncSize,
     };
+    fitFnRef.current = syncSize;
     onReadyRef.current?.(handle);
 
     let rafId = 0;
@@ -251,6 +266,7 @@ export function XtermPane({
       window.clearTimeout(initTimer);
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      fitFnRef.current = null;
       onReadyRef.current?.(null);
       dataDisposable.dispose();
       binaryDisposable.dispose();
@@ -271,6 +287,14 @@ export function XtermPane({
       termRef.current.options.theme = theme === "dark" ? DARK_THEME : LIGHT_THEME;
     }
   }, [theme]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (fontFamily) term.options.fontFamily = fontFamily;
+    if (fontSize) term.options.fontSize = fontSize;
+    fitFnRef.current?.();
+  }, [fontFamily, fontSize]);
 
   return (
     <div

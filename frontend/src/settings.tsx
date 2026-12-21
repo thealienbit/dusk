@@ -4,13 +4,15 @@ import { api, type DuskSettings, type NeovimStatusInfo } from "./api";
 const FALLBACK_SETTINGS: DuskSettings = {
   version: 1,
   editor: {
+    code_editor: "codemirror",
     neovim_enabled: false,
     neovim_binary: "",
     neovim_config_mode: "default",
     neovim_appname: "",
     neovim_config_path: "",
+    neovim_restore_session: true,
     terminal_font_family:
-      '"IntoneMono Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF", "SF Mono", Menlo, Monaco, "Cascadia Code", Consolas, monospace',
+      '"JetBrains Mono", "JetBrainsMono Nerd Font", "AdwaitaMono Nerd Font", "Symbols Nerd Font Mono", "MesloLGS NF", "SF Mono", Menlo, Monaco, Consolas, monospace',
     terminal_font_size: 13,
   },
   defaults: {

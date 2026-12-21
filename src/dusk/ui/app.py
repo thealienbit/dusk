@@ -22,6 +22,7 @@ from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.core.parser import IGNORED_PARTS, link_targets, load_pages, resolve_link
 from dusk.core.runtime import (
+    active_runtime_worktrees,
     init_shared_envs,
     read_service_logs,
     read_shared_env_text,
@@ -45,12 +46,19 @@ from dusk.ui.source_code import (
     list_repo_worktrees,
     read_repo_diff,
     read_repo_file,
+    repo_file_line_changes,
     repo_git_changes,
     repo_revision,
     resolve_worktree_spec,
     search_repo_files,
 )
-from dusk.ui.terminal import TerminalManager, detect_terminal_presets, vault_revision
+from dusk.ui.terminal import (
+    TerminalManager,
+    delete_agent_session_record,
+    detect_terminal_presets,
+    rename_agent_session_record,
+    vault_revision,
+)
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -688,10 +696,42 @@ def create_app(
     @app.get("/api/projects/{slug}/worktrees")
     def api_project_worktrees(slug: str) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
+        runtime_active = active_runtime_worktrees(entry)
         repos: dict[str, list[dict[str, Any]]] = {}
+        defaults: dict[str, dict[str, str]] = {}
+
         for repo_name, spec in entry.source_configs.items():
-            repos[repo_name] = list_repo_worktrees(spec.path) if spec.path.is_dir() else []
-        return {"project": entry.slug, "repos": repos}
+            wts = list_repo_worktrees(spec.path) if spec.path.is_dir() else []
+            rt_path = runtime_active.get(repo_name)
+            default_path: str | None = None
+            reason = "source_repo"
+
+            if rt_path and any(w["path"] == rt_path for w in wts):
+                default_path = rt_path
+                reason = "runtime"
+            else:
+                branch_matches = [w for w in wts if w.get("branch") == spec.branch]
+                if branch_matches:
+                    main_match = next((w for w in branch_matches if w.get("is_main")), branch_matches[0])
+                    default_path = main_match["path"]
+                    reason = "tracked_branch"
+                elif wts:
+                    main_wt = next((w for w in wts if w.get("is_main")), wts[0])
+                    default_path = main_wt["path"]
+                    reason = "source_repo"
+
+            annotated: list[dict[str, Any]] = []
+            for w in wts:
+                item = dict(w)
+                item["is_runtime_active"] = bool(rt_path and w["path"] == rt_path)
+                item["is_default"] = bool(default_path and w["path"] == default_path)
+                annotated.append(item)
+
+            repos[repo_name] = annotated
+            if default_path:
+                defaults[repo_name] = {"path": default_path, "reason": reason}
+
+        return {"project": entry.slug, "repos": repos, "defaults": defaults}
 
     @app.get("/api/projects/{slug}/sources/{repo_name}/tree")
     def api_source_tree(
@@ -733,15 +773,32 @@ def create_app(
         repo_name: str,
         path: str = Query(..., min_length=1),
         worktree: str | None = None,
+        base: str = "HEAD",
     ) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
         spec = _source_or_404(entry, repo_name)
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
             data = read_repo_file(wt_spec.path, path)
+            line_changes = (
+                {"added": [], "modified": [], "deleted": [], "base": base, "base_label": base}
+                if data.get("binary")
+                else repo_file_line_changes(
+                    wt_spec,
+                    data["path"],
+                    base=base,
+                    line_count=int(data.get("line_count") or 0),
+                )
+            )
         except VaultError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
-        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
+        return {
+            "project": entry.slug,
+            "repo": repo_name,
+            "worktree": str(wt_spec.path),
+            **data,
+            "line_changes": line_changes,
+        }
 
     @app.get("/api/projects/{slug}/sources/{repo_name}/changes")
     def api_source_changes(
@@ -1064,6 +1121,38 @@ def create_app(
         entry = _project_or_404(reg, slug)
         return {"project": entry.slug, "sessions": terminals.list_sessions(entry.slug)}
 
+    @app.get("/api/projects/{slug}/terminals/history")
+    def api_terminal_history(slug: str, cwd: str | None = None) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            records = terminals.list_session_history(entry, cwd=cwd)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "sessions": records}
+
+    @app.patch("/api/projects/{slug}/terminals/history/{record_id}")
+    def api_rename_terminal_history(
+        slug: str,
+        record_id: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        new_name = str(payload.get("name") or "").strip()
+        updated = rename_agent_session_record(entry.slug, record_id, new_name)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Saved session not found")
+        for s in terminals._sessions.values():
+            if s.project == entry.slug and s.record_id == record_id:
+                s.name = new_name
+        return {"project": entry.slug, "session": updated}
+
+    @app.delete("/api/projects/{slug}/terminals/history/{record_id}")
+    def api_delete_terminal_history(slug: str, record_id: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        if not delete_agent_session_record(entry.slug, record_id):
+            raise HTTPException(status_code=404, detail="Saved session not found")
+        return {"deleted": True, "id": record_id}
+
     @app.post("/api/projects/{slug}/terminals")
     async def api_create_terminal(
         slug: str,
@@ -1072,6 +1161,8 @@ def create_app(
         entry = _project_or_404(reg, slug)
         preset_id = str(payload.get("preset") or "agy")
         cwd = payload.get("cwd")
+        name = payload.get("name")
+        resume_record_id = payload.get("resume_record_id")
         cols = int(payload.get("cols") or 100)
         rows = int(payload.get("rows") or 30)
         try:
@@ -1079,11 +1170,26 @@ def create_app(
                 entry,
                 preset_id=preset_id,
                 cwd=str(cwd) if cwd else None,
+                name=str(name) if name is not None else None,
+                resume_record_id=str(resume_record_id) if resume_record_id else None,
                 cols=cols,
                 rows=rows,
             )
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "session": session.public_dict()}
+
+    @app.patch("/api/projects/{slug}/terminals/{session_id}")
+    def api_rename_terminal(
+        slug: str,
+        session_id: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        new_name = str(payload.get("name") or "").strip()
+        session = terminals.rename_session(entry.slug, session_id, new_name)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Terminal session not found")
         return {"project": entry.slug, "session": session.public_dict()}
 
     @app.delete("/api/projects/{slug}/terminals/{session_id}")
@@ -1100,10 +1206,11 @@ def create_app(
     ) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
         settings = load_settings()
-        if not settings.get("editor", {}).get("neovim_enabled"):
+        ed_cfg = settings.get("editor") or {}
+        if ed_cfg.get("code_editor") != "neovim" and not ed_cfg.get("neovim_enabled"):
             raise HTTPException(
                 status_code=400,
-                detail="Embedded Neovim is disabled. Enable it in Dusk Settings first.",
+                detail="Embedded Neovim is disabled. Select Neovim in Dusk Settings first.",
             )
         repo_name = str(payload.get("repo") or "").strip()
         if not repo_name:

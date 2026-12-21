@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -417,6 +418,83 @@ def repo_git_changes(spec: SourceSpec, base: str = "HEAD") -> dict[str, Any]:
         "changes": changes,
         "total_additions": total_add,
         "total_deletions": total_del,
+    }
+
+
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def repo_file_line_changes(
+    spec: SourceSpec,
+    rel_path: str,
+    base: str = "HEAD",
+    *,
+    line_count: int | None = None,
+) -> dict[str, Any]:
+    """Compute 1-based git diff line markers (added, modified, deleted) for editor gutter highlights."""
+    root = spec.path.resolve()
+    target, norm_rel = _safe_repo_path(root, rel_path)
+    base_ref, base_label = _resolve_base_ref(spec, base)
+    empty: dict[str, Any] = {
+        "added": [],
+        "modified": [],
+        "deleted": [],
+        "base": base,
+        "base_label": base_label,
+    }
+    if not _is_git_repo(root) or not target.is_file():
+        return empty
+
+    in_base = _run_git(root, ["cat-file", "-e", f"{base_ref}:{norm_rel}"]).returncode == 0
+    if not in_base:
+        if line_count is None:
+            raw = target.read_bytes()
+            content, is_binary, _ = _decode_bytes(raw)
+            if is_binary:
+                return empty
+            line_count = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+        return {
+            "added": list(range(1, max(0, line_count) + 1)),
+            "modified": [],
+            "deleted": [],
+            "base": base,
+            "base_label": base_label,
+        }
+
+    diff_proc = _run_git(root, ["diff", "--unified=0", "--no-color", base_ref, "--", norm_rel])
+    if diff_proc.returncode not in (0, 1) or not diff_proc.stdout:
+        return empty
+
+    added: set[int] = set()
+    modified: set[int] = set()
+    deleted: set[int] = set()
+
+    for line in diff_proc.stdout.splitlines():
+        m = _HUNK_HEADER_RE.match(line)
+        if not m:
+            continue
+        old_count = int(m.group(2)) if m.group(2) is not None else 1
+        new_start = int(m.group(3))
+        new_count = int(m.group(4)) if m.group(4) is not None else 1
+
+        if old_count == 0 and new_count > 0:
+            for ln in range(new_start, new_start + new_count):
+                added.add(ln)
+        elif new_count == 0 and old_count > 0:
+            deleted.add(max(1, new_start))
+        elif old_count > 0 and new_count > 0:
+            mod_count = min(old_count, new_count)
+            for ln in range(new_start, new_start + mod_count):
+                modified.add(ln)
+            for ln in range(new_start + mod_count, new_start + new_count):
+                added.add(ln)
+
+    return {
+        "added": sorted(added),
+        "modified": sorted(modified),
+        "deleted": sorted(deleted),
+        "base": base,
+        "base_label": base_label,
     }
 
 

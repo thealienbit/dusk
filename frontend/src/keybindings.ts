@@ -33,6 +33,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Alt+h / Alt+l", desc: "Move focus left / right (works inside Terminal too)" },
       { keys: "Ctrl+h / Ctrl+l", desc: "Move focus left / right (outside Terminal)" },
       { keys: "Space e", desc: "Focus left Explorer / Changes rail" },
+      { keys: "Space b  or  Cmd+\\", desc: "Collapse / expand Docs side panel" },
       { keys: "Space t  or  Cmd+J", desc: "Toggle & focus Agent Terminal" },
     ],
   },
@@ -65,6 +66,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space a d", desc: "Insert Audit & close drift prompt in Agent Terminal" },
       { keys: "Space v a / g / d / s / r", desc: "Open Audit, Git/Sync, Dashboard, Sources, or Runtime" },
       { keys: "Space p", desc: "Switch Project" },
+      { keys: "Space ,", desc: "Open Dusk Settings" },
     ],
   },
   {
@@ -92,8 +94,10 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
       { key: "d", label: "Docs view" },
       { key: "c", label: "Code view" },
       { key: "e", label: "Focus Explorer" },
+      { key: "b", label: "Toggle Sidebar" },
       { key: "t", label: "Toggle Terminal" },
       { key: "p", label: "Projects" },
+      { key: ",", label: "Settings" },
     ],
   },
   "Space f": {
@@ -161,9 +165,11 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
 export type DuskCommand =
   | { type: "pane:move"; dir: "left" | "right" }
   | { type: "pane:focus"; pane: ActivePane }
+  | { type: "sidebar:toggle" }
   | { type: "mode:docs" }
   | { type: "mode:code"; tab?: "changes" | "files" }
   | { type: "nav:back" }
+  | { type: "nav:settings" }
   | { type: "nav:vault"; view: "audit" | "git" | "dashboard" | "sources" | "diagrams" | "runtime" }
   | { type: "nav:search" }
   | { type: "palette:open"; kind: "files" | "projects" | "worktrees" | "repos" }
@@ -204,13 +210,13 @@ export function subscribeDuskCommands(fn: Listener): () => void {
   };
 }
 
-/** Check whether keyboard focus is inside an editable form field (excluding xterm/monaco). */
+/** Check whether keyboard focus is inside an editable form field (excluding xterm/codemirror). */
 export function isEditableElement(el: Element | null): boolean {
   if (!el) return false;
   if (el.closest(".xterm")) return false;
-  if (el.closest(".monaco-editor")) {
-    // Allow Monaco's Find widget input to type normally, but treat read-only Monaco textarea as non-editable
-    return Boolean(el.closest(".find-widget"));
+  if (el.closest(".cm-editor")) {
+    // Allow CodeMirror's Search panel inputs to type normally, while read-only editor content stays navigable
+    return Boolean(el.closest(".cm-panels"));
   }
   const tag = el.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;

@@ -229,3 +229,89 @@ def test_git_worktrees_discovery_code_review_and_terminal_launch(
         assert repo_item["worktree_count"] == 2
         assert repo_item["default_branch"] == "main"
 
+
+def test_file_line_changes_and_worktree_runtime_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("DUSK_HOME", str(tmp_path / "dusk-home"))
+    repo = tmp_path / "app-repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    (repo / "main.py").write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "add main.py"], check=True)
+
+    # Create a linked worktree on a feature branch
+    wt_dir = tmp_path / "app-wt-feat"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "feat/runtime-default", str(wt_dir)],
+        check=True,
+    )
+
+    # Modify main.py in linked worktree: modify line 2, delete line 4, add line 5
+    (wt_dir / "main.py").write_text("line1\nline2_edited\nline3\nline5_added\n", encoding="utf-8")
+    # Add a brand new untracked file
+    (wt_dir / "brand_new.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+
+    reg = Registry()
+    init_project(
+        reg,
+        name="demo",
+        sources={"app": repo},
+        init_git=False,
+        auto_detect_source=False,
+    )
+    entry = reg.get("demo")
+
+    # Write a minimal runtime.yaml referencing the `app` repo
+    manifest_file = entry.vault_path / "_meta" / "runtime.yaml"
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
+        "version: 1\n"
+        "services:\n"
+        "  web:\n"
+        "    source: app\n"
+        "    command: python3 -c 'import time; time.sleep(60)'\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(registry=reg)
+    with TestClient(app) as client:
+        # 1. File endpoint returns accurate git gutter line_changes
+        file_res = client.get(
+            "/api/projects/demo/sources/app/file",
+            params={"path": "main.py", "worktree": str(wt_dir.resolve())},
+        )
+        assert file_res.status_code == 200
+        lc = file_res.json()["line_changes"]
+        assert 2 in lc["modified"]
+        assert 4 in lc["modified"]
+
+        new_res = client.get(
+            "/api/projects/demo/sources/app/file",
+            params={"path": "brand_new.py", "worktree": str(wt_dir.resolve())},
+        )
+        assert new_res.status_code == 200
+        assert new_res.json()["line_changes"]["added"] == [1, 2]
+
+        # 2. When nothing is running in runtime, default worktree is the repo's tracked branch (main)
+        wt_idle = client.get("/api/projects/demo/worktrees").json()
+        assert wt_idle["defaults"]["app"]["reason"] == "tracked_branch"
+        assert Path(wt_idle["defaults"]["app"]["path"]).resolve() == repo.resolve()
+        assert all(not w["is_runtime_active"] for w in wt_idle["repos"]["app"])
+
+        # 3. Simulate a live running runtime service on the linked worktree -> default switches to it
+        from dusk.core.runtime import _record_worktree, service_pid_path
+        import os
+
+        _record_worktree("demo", "web", wt_dir.resolve())
+        service_pid_path("demo", "web").write_text(str(os.getpid()), encoding="utf-8")
+
+        wt_live = client.get("/api/projects/demo/worktrees").json()
+        assert wt_live["defaults"]["app"]["reason"] == "runtime"
+        assert Path(wt_live["defaults"]["app"]["path"]).resolve() == wt_dir.resolve()
+        active_items = [w for w in wt_live["repos"]["app"] if w["is_runtime_active"]]
+        assert len(active_items) == 1
+        assert Path(active_items[0]["path"]).resolve() == wt_dir.resolve()
+
+
