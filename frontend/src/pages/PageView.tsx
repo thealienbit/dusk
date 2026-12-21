@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, type ExcalidrawScene, type PageData } from "../api";
+import { api, ApiError, type ExcalidrawScene, type PageData } from "../api";
 import { ExcalidrawViewer } from "../components/ExcalidrawViewer";
 import { MarkdownView } from "../components/MarkdownView";
 import { PageInfo } from "../components/PageInfo";
 import { TopBarLocation } from "../components/shell/TopBar";
+import { pageCache } from "../state/pageCache";
 import { useProjectHistory } from "./ProjectLayout";
 
 function pageHref(slug: string, path: string) {
@@ -29,8 +30,12 @@ export function PageView() {
     setError(null);
     const isNewTarget = loadedExcalidrawPathRef.current !== `${slug}:${path}`;
 
-    api
-      .page(slug, path)
+    // Show the last copy at once, then replace it with the current page
+    const cached = pageCache.peek(slug, path);
+    if (cached) setPage(cached);
+
+    pageCache
+      .load(slug, path)
       .then(async (res) => {
         if (!active) return;
         setPage(res);
@@ -50,7 +55,8 @@ export function PageView() {
         }
       })
       .catch((err: Error) => {
-        if (active) setError(err.message);
+        // A failed refresh keeps the cached page on screen, unless the server refused the page
+        if (active && (!cached || err instanceof ApiError)) setError(err.message);
       });
 
     return () => {

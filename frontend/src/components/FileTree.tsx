@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { TreeNode } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
+import { usePagePreload } from "../state/pagePreload";
 import { TREE_INDENT, treeRow } from "./panels/panelStyles";
 
 interface FileTreeProps {
@@ -76,6 +77,7 @@ export function FileTree({
   onFocus,
 }: FileTreeProps) {
   const navigate = useNavigate();
+  const preload = usePagePreload(slug);
   const [openFolders, setOpenFolders] = useState<Set<string>>(() =>
     collectDefaultOpen(nodes, activePath)
   );
@@ -236,6 +238,8 @@ export function FileTree({
               onFocus?.();
               setCursorPath(node.path);
             }}
+            onMouseEnter={() => preload.hover(node.path)}
+            onMouseLeave={() => preload.hover(null)}
             title={node.path}
             aria-current={isActive ? "page" : undefined}
             style={{ paddingLeft: `${depth * TREE_INDENT + 24}px` }}

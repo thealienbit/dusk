@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -277,6 +278,7 @@ def create_app(
             terminals.close_all()
 
     app = FastAPI(title=f"{APP_NAME} docs vault", version=__version__, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.is_dir():
@@ -404,6 +406,11 @@ def create_app(
             "attached": result.attached,
             "git_initialized": result.git_initialized,
         }
+
+    @app.get("/api/projects/{slug}")
+    def api_project(slug: str) -> dict[str, Any]:
+        """Name and linked repositories only; the dashboard adds stats, which read every page."""
+        return {"project": _project_or_404(reg, slug).public_dict()}
 
     @app.get("/api/projects/{slug}/dashboard")
     def api_dashboard(slug: str) -> dict[str, Any]:

@@ -167,5 +167,6 @@ uv run pytest
 cd frontend
 npm install
 npm run dev        # expects `dusk ui` to be running
+npm test
 npm run build      # updates src/dusk/ui/static
 ```

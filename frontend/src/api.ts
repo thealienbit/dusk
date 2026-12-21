@@ -393,6 +393,17 @@ export interface ExcalidrawScene {
   files?: Record<string, unknown>;
 }
 
+/** A failed API response. Network failures reject with the browser's own error instead. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -403,7 +414,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse failure
     }
-    throw new Error(message);
+    throw new ApiError(message, res.status);
   }
   return res.json() as Promise<T>;
 }
@@ -426,6 +437,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+  project: (slug: string) =>
+    fetchJson<{ project: Omit<ProjectSummary, "areas" | "stats"> }>(
+      `/api/projects/${encodeURIComponent(slug)}`
+    ),
   dashboard: (slug: string) =>
     fetchJson<DashboardData>(`/api/projects/${encodeURIComponent(slug)}/dashboard`),
   tree: (slug: string) =>

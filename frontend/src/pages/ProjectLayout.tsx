@@ -27,6 +27,7 @@ import {
   type ActivePane,
 } from "../keybindings";
 import { useSettings } from "../settings";
+import { pageCache } from "../state/pageCache";
 import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { useTheme } from "../theme";
@@ -138,7 +139,13 @@ export function ProjectLayout() {
   const toastTimerRef = useRef<number | null>(null);
 
   const [treeTick, setTreeTick] = useState(0);
-  const refreshTree = useCallback(() => setTreeTick((t) => t + 1), []);
+  const [projectTick, setProjectTick] = useState(0);
+  // Reload everything the layout shows, after an action that may also change the project itself
+  const refreshTree = useCallback(() => {
+    pageCache.invalidate(slug);
+    setTreeTick((t) => t + 1);
+    setProjectTick((t) => t + 1);
+  }, [slug]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -167,13 +174,15 @@ export function ProjectLayout() {
   useEffect(() => {
     if (!slug) return;
     const es = new EventSource(`/api/projects/${encodeURIComponent(slug)}/watch`);
-    const onChange = () => refreshTree();
-    es.addEventListener("change", onChange);
-    return () => {
-      es.removeEventListener("change", onChange);
-      es.close();
+    // "ready" also arrives after a reconnect, when changes may have been missed
+    const onRevision = (event: MessageEvent<string>) => {
+      const { revision } = JSON.parse(event.data) as { revision: string };
+      if (pageCache.syncRevision(slug, revision)) setTreeTick((t) => t + 1);
     };
-  }, [slug, refreshTree]);
+    es.addEventListener("ready", onRevision);
+    es.addEventListener("change", onRevision);
+    return () => es.close();
+  }, [slug]);
 
   useEffect(() => {
     let active = true;
@@ -191,12 +200,10 @@ export function ProjectLayout() {
   useEffect(() => {
     let active = true;
     setTreeError(null);
-    Promise.all([api.tree(slug), api.dashboard(slug)])
-      .then(([treeRes, dashRes]) => {
-        if (!active) return;
-        setTree(treeRes.tree);
-        setProjectName(dashRes.project.name);
-        setLoadedSources({ slug, sources: dashRes.project.sources || {} });
+    api
+      .tree(slug)
+      .then((res) => {
+        if (active) setTree(res.tree);
       })
       .catch((err: Error) => {
         if (active) setTreeError(err.message);
@@ -205,6 +212,24 @@ export function ProjectLayout() {
       active = false;
     };
   }, [slug, treeTick]);
+
+  // Separate from the tree: docs change often, the project name and repositories rarely
+  useEffect(() => {
+    let active = true;
+    api
+      .project(slug)
+      .then(({ project }) => {
+        if (!active) return;
+        setProjectName(project.name);
+        setLoadedSources({ slug, sources: project.sources || {} });
+      })
+      .catch((err: Error) => {
+        if (active) setTreeError(err.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, projectTick]);
 
   const sourceCount = Object.keys(sources).length;
 

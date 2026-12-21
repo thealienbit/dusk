@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { marked } from "marked";
 import { DiagramModal } from "./DiagramModal";
+import { usePagePreload } from "../state/pagePreload";
 import { useTheme } from "../theme";
 
 interface MarkdownViewProps {
@@ -21,6 +22,7 @@ function escapeHtml(value: string): string {
 export function MarkdownView({ slug, content, linkMap }: MarkdownViewProps) {
   const navigate = useNavigate();
   const { theme } = useTheme();
+  const preload = usePagePreload(slug);
   const containerRef = useRef<HTMLDivElement>(null);
   const [expandedSvg, setExpandedSvg] = useState<string | null>(null);
 
@@ -122,6 +124,11 @@ export function MarkdownView({ slug, content, linkMap }: MarkdownViewProps) {
       <div
         ref={containerRef}
         onClick={handleClick}
+        onMouseOver={(e) => {
+          const anchor = (e.target as HTMLElement).closest<HTMLElement>("a.vault-link");
+          preload.hover(anchor?.dataset.vaultPath ?? null);
+        }}
+        onMouseLeave={() => preload.hover(null)}
         className="dusk-prose"
         dangerouslySetInnerHTML={{ __html: html }}
       />
