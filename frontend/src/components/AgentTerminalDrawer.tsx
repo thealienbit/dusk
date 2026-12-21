@@ -29,6 +29,7 @@ import {
 import {
   api,
   type SavedAgentSession,
+  type SourceBranches,
   type TerminalPreset,
   type TerminalSessionInfo,
   type WorktreeDefaultInfo,
@@ -59,6 +60,8 @@ interface AgentTerminalDrawerProps {
 
 const WIDTH_STORAGE_KEY = "dusk.terminal.width";
 const PRESET_STORAGE_KEY = "dusk.terminal.preset";
+/** Value of the worktree dropdown's "+ New worktree…" option. */
+const NEW_WORKTREE = "__new__";
 const DEFAULT_WIDTH = 560;
 const MIN_WIDTH = 380;
 
@@ -93,6 +96,123 @@ function formatWorktreeOption(wt: WorktreeInfo): string {
   const tag = wt.is_main ? "main" : wt.name;
   const running = wt.is_runtime_active ? " · running" : "";
   return `${branch} (${tag})${running}`;
+}
+
+interface NewWorktree {
+  branch: string;
+  base: string;
+  /** Null until edited, so it keeps following the branch name. */
+  folder: string | null;
+}
+
+const EMPTY_WORKTREE: NewWorktree = { branch: "", base: "", folder: null };
+
+function defaultWorktreeFolder(repoPath: string, branch: string): string {
+  const repoFolder = repoPath.split("/").filter(Boolean).pop() || "repo";
+  return `../${repoFolder}-${branch.trim().replaceAll("/", "-")}`;
+}
+
+function NewWorktreeFields({
+  value,
+  repoPath,
+  branches,
+  onChange,
+  onSubmit,
+  onCancel,
+}: {
+  value: NewWorktree;
+  repoPath: string;
+  branches: SourceBranches | null;
+  onChange: (value: NewWorktree) => void;
+  onSubmit?: () => void;
+  onCancel?: () => void;
+}) {
+  const branch = value.branch.trim();
+  const exists =
+    branch !== "" &&
+    Boolean(
+      branches?.local.includes(branch) ||
+        branches?.remote.includes(`${branches.remote_name}/${branch}`)
+    );
+  const label = "w-16 shrink-0 text-[11px] text-neutral-500 dark:text-neutral-400";
+  const field =
+    "min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500";
+
+  return (
+    <div
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && onSubmit) {
+          e.preventDefault();
+          onSubmit();
+        } else if (e.key === "Escape" && onCancel) {
+          e.preventDefault();
+          onCancel();
+        }
+      }}
+      className="space-y-1.5 rounded-md border border-neutral-200 p-2 dark:border-neutral-800"
+    >
+      <label className="flex items-center gap-2">
+        <span className={label}>Branch</span>
+        <input
+          autoFocus
+          type="text"
+          value={value.branch}
+          onChange={(e) => onChange({ ...value, branch: e.target.value })}
+          placeholder="feat/login-fix"
+          spellCheck={false}
+          autoCapitalize="off"
+          className={field}
+        />
+      </label>
+      <label className="flex items-center gap-2">
+        <span className={label}>Start from</span>
+        {exists ? (
+          <span className="py-1 text-xs text-neutral-500 dark:text-neutral-400">
+            Branch exists, it will be checked out
+          </span>
+        ) : (
+          <select
+            value={value.base || branches?.default || ""}
+            onChange={(e) => onChange({ ...value, base: e.target.value })}
+            disabled={!branches}
+            className={field}
+          >
+            {branches && branches.local.length > 0 && (
+              <optgroup label="Local">
+                {branches.local.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {branches && branches.remote.length > 0 && (
+              <optgroup label="Remote (as of your last fetch)">
+                {branches.remote.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        )}
+      </label>
+      <label className="flex items-center gap-2">
+        <span className={label}>Folder</span>
+        <input
+          type="text"
+          value={value.folder ?? (branch ? defaultWorktreeFolder(repoPath, branch) : "")}
+          onChange={(e) => onChange({ ...value, folder: e.target.value || null })}
+          placeholder={defaultWorktreeFolder(repoPath, "<branch>")}
+          title={`Relative to ${repoPath}`}
+          spellCheck={false}
+          autoCapitalize="off"
+          className={field}
+        />
+      </label>
+    </div>
+  );
 }
 
 function formatRelativeTime(iso: string): string {
@@ -133,6 +253,8 @@ export function AgentTerminalDrawer({
   const [selectedWorktree, setSelectedWorktree] = useState<string>("");
   const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
   const [worktreeDefaults, setWorktreeDefaults] = useState<Record<string, WorktreeDefaultInfo>>({});
+  const [newWorktree, setNewWorktree] = useState<NewWorktree>(EMPTY_WORKTREE);
+  const [branches, setBranches] = useState<SourceBranches | null>(null);
   const [sessionName, setSessionName] = useState("");
   const [savedSessions, setSavedSessions] = useState<SavedAgentSession[]>([]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
@@ -205,13 +327,38 @@ export function AgentTerminalDrawer({
       worktreeDefaults[selectedRepo]?.path ||
       activeRepoWorktrees.find((w) => w.is_default)?.path ||
       activeRepoWorktrees[0].path;
+    if (selectedWorktree === NEW_WORKTREE) return;
     if (!selectedWorktree || !activeRepoWorktrees.some((w) => w.path === selectedWorktree)) {
       setSelectedWorktree(preferred);
     }
   }, [selectedRepo, activeRepoWorktrees, worktreeDefaults, selectedWorktree]);
 
+  const creatingWorktree = selectedWorktree === NEW_WORKTREE;
+  // Folders that aren't git repositories are listed without a commit.
+  const canCreateWorktree = activeRepoWorktrees.some((w) => w.head);
+  const canLaunch = !launching && (!creatingWorktree || newWorktree.branch.trim() !== "");
+
+  useEffect(() => {
+    setNewWorktree(EMPTY_WORKTREE);
+    setBranches(null);
+    if (!creatingWorktree || selectedRepo === "vault") return;
+    let active = true;
+    api
+      .sourceBranches(slug, selectedRepo)
+      .then((res) => {
+        if (active) setBranches(res);
+      })
+      .catch((err: Error) => {
+        if (active) setError(err.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [creatingWorktree, selectedRepo, slug]);
+
   const resolvedLaunchCwd = useMemo(() => {
     if (selectedRepo === "vault") return "vault";
+    if (selectedWorktree === NEW_WORKTREE) return undefined;
     return selectedWorktree || selectedRepo || undefined;
   }, [selectedRepo, selectedWorktree]);
 
@@ -359,6 +506,49 @@ export function AgentTerminalDrawer({
       }
     },
     [slug, resolvedLaunchCwd, sessionName, refreshHistory]
+  );
+
+  /** Launch in the selected folder, creating the new worktree first if one was asked for. */
+  const launchSelected = useCallback(
+    async (presetId: string) => {
+      if (!canLaunch) return;
+      if (!creatingWorktree) {
+        await launchTerminal(presetId, resolvedLaunchCwd);
+        return;
+      }
+      setLaunching(true);
+      setError(null);
+      let created: WorktreeInfo;
+      try {
+        const res = await api.createWorktree(slug, selectedRepo, {
+          branch: newWorktree.branch.trim(),
+          base: newWorktree.base || branches?.default || undefined,
+          folder: newWorktree.folder || undefined,
+        });
+        created = res.worktree;
+      } catch (err) {
+        setError((err as Error).message);
+        setLaunching(false);
+        return;
+      }
+      // Select it before launching, so a failed launch can be retried in the same worktree.
+      setWorktreesByRepo((prev) => ({
+        ...prev,
+        [selectedRepo]: [...(prev[selectedRepo] || []), created],
+      }));
+      setSelectedWorktree(created.path);
+      await launchTerminal(presetId, created.path);
+    },
+    [
+      canLaunch,
+      creatingWorktree,
+      launchTerminal,
+      resolvedLaunchCwd,
+      slug,
+      selectedRepo,
+      newWorktree,
+      branches,
+    ]
   );
 
   const resumeSavedSession = useCallback(
@@ -764,9 +954,9 @@ export function AgentTerminalDrawer({
               value={sessionName}
               onChange={(e) => setSessionName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !launching) {
+                if (e.key === "Enter") {
                   e.preventDefault();
-                  void launchTerminal(selectedPreset, resolvedLaunchCwd);
+                  void launchSelected(selectedPreset);
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   setLauncherOpen(false);
@@ -777,11 +967,11 @@ export function AgentTerminalDrawer({
             />
             <button
               type="button"
-              disabled={launching}
-              onClick={() => void launchTerminal(selectedPreset, resolvedLaunchCwd)}
+              disabled={!canLaunch}
+              onClick={() => void launchSelected(selectedPreset)}
               className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
             >
-              {launching ? "Starting…" : "Launch"}
+              {launching ? "Starting…" : creatingWorktree ? "Create & launch" : "Launch"}
             </button>
           </div>
 
@@ -830,6 +1020,7 @@ export function AgentTerminalDrawer({
                       {formatWorktreeOption(wt)}
                     </option>
                   ))}
+                  {canCreateWorktree && <option value={NEW_WORKTREE}>+ New worktree…</option>}
                 </select>
               </div>
             )}
@@ -846,6 +1037,17 @@ export function AgentTerminalDrawer({
               <RefreshCw className="h-3 w-3" />
             </button>
           </div>
+
+          {creatingWorktree && (
+            <NewWorktreeFields
+              value={newWorktree}
+              repoPath={sources[selectedRepo] || ""}
+              branches={branches}
+              onChange={setNewWorktree}
+              onSubmit={() => void launchSelected(selectedPreset)}
+              onCancel={() => setLauncherOpen(false)}
+            />
+          )}
 
           {savedSessions.length > 0 && (
             <div className="border-t border-neutral-200/80 pt-2 dark:border-neutral-800/80">
@@ -1052,7 +1254,16 @@ export function AgentTerminalDrawer({
                           {formatWorktreeOption(wt)} — {wt.path}
                         </option>
                       ))}
+                      {canCreateWorktree && <option value={NEW_WORKTREE}>+ New worktree…</option>}
                     </select>
+                    {creatingWorktree && !launcherOpen && (
+                      <NewWorktreeFields
+                        value={newWorktree}
+                        repoPath={sources[selectedRepo] || ""}
+                        branches={branches}
+                        onChange={setNewWorktree}
+                      />
+                    )}
                   </div>
                 )}
 
@@ -1130,8 +1341,8 @@ export function AgentTerminalDrawer({
                     <button
                       key={preset.id}
                       type="button"
-                      disabled={!preset.available || launching}
-                      onClick={() => launchTerminal(preset.id, resolvedLaunchCwd)}
+                      disabled={!preset.available || !canLaunch}
+                      onClick={() => void launchSelected(preset.id)}
                       className="flex items-center justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2 text-left transition hover:border-neutral-400 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-neutral-800 dark:bg-neutral-900/70 dark:hover:border-neutral-600 dark:hover:bg-neutral-900"
                     >
                       <div className="min-w-0">
@@ -1143,7 +1354,7 @@ export function AgentTerminalDrawer({
                         </div>
                       </div>
                       <span className="ml-3 shrink-0 font-mono text-[11px] text-neutral-400">
-                        {preset.available ? "Launch →" : "—"}
+                        {!preset.available ? "—" : creatingWorktree ? "Create & launch →" : "Launch →"}
                       </span>
                     </button>
                   ))}

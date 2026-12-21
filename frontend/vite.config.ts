@@ -37,7 +37,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://127.0.0.1:4173",
+      "/api": {
+        // DUSK_API_URL points the dev server at a dev backend; ws is needed by terminals.
+        target: process.env.DUSK_API_URL || "http://127.0.0.1:4173",
+        ws: true,
+      },
     },
   },
 });

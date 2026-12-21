@@ -133,6 +133,105 @@ def list_repo_worktrees(repo_root: Path) -> list[dict[str, Any]]:
     return worktrees
 
 
+def list_repo_branches(repo_root: Path) -> dict[str, list[str]]:
+    """Local and remote-tracking branch names, most recently committed first."""
+    proc = _run_git(
+        repo_root,
+        [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%09%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    branches: dict[str, list[str]] = {"local": [], "remote": []}
+    if proc.returncode != 0:
+        return branches
+    for line in proc.stdout.splitlines():
+        ref, _, symref = line.partition("\t")
+        if symref:
+            continue  # origin/HEAD only points at another branch
+        if ref.startswith("refs/heads/"):
+            branches["local"].append(ref[len("refs/heads/"):])
+        elif ref.startswith("refs/remotes/"):
+            branches["remote"].append(ref[len("refs/remotes/"):])
+    return branches
+
+
+def _containing_git_dir(path: Path) -> str | None:
+    """The git directory of the repository `path` is in, using its nearest existing parent."""
+    while not path.is_dir():
+        path = path.parent
+    proc = _run_git(path, ["rev-parse", "--absolute-git-dir"])
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def create_repo_worktree(
+    repo_root: Path,
+    branch: str,
+    *,
+    base: str | None = None,
+    folder: str | None = None,
+    remote: str = "origin",
+) -> dict[str, Any]:
+    """Add a git worktree and return its `list_repo_worktrees` entry.
+
+    A branch that exists locally or on `remote` is checked out; any other name is created from
+    `base` without tracking it. `folder` is relative to the repository and must be a new folder
+    inside the repository's parent folder, outside every git repository there.
+    """
+    root = repo_root.resolve()
+    if not _is_git_repo(root):
+        raise VaultError(f"'{root.name}' is not a git repository")
+
+    branch = branch.strip()
+    if (
+        branch.startswith("-")
+        or _run_git(root, ["check-ref-format", f"refs/heads/{branch}"]).returncode != 0
+    ):
+        raise VaultError(f"'{branch}' is not a valid branch name")
+
+    folder = (folder or "").strip() or f"../{root.name}-{branch.replace('/', '-')}"
+    target = (root / Path(folder).expanduser()).resolve()
+    if target == root.parent or not target.is_relative_to(root.parent):
+        raise VaultError(f"The worktree folder must be inside '{root.parent}'")
+    if target.exists():
+        raise VaultError(f"'{target}' already exists")
+    if _containing_git_dir(target.parent) != _containing_git_dir(root.parent):
+        raise VaultError(f"'{target}' is inside another git repository or worktree")
+
+    def ref_exists(ref: str) -> bool:
+        return _run_git(root, ["show-ref", "--verify", "--quiet", ref]).returncode == 0
+
+    if ref_exists(f"refs/heads/{branch}"):
+        for wt in list_repo_worktrees(root):
+            if wt["branch"] == branch:
+                raise VaultError(f"Branch '{branch}' is already checked out in '{wt['path']}'")
+        args = [str(target), branch]
+    elif ref_exists(f"refs/remotes/{remote}/{branch}"):
+        args = ["--track", "-b", branch, str(target), f"{remote}/{branch}"]
+    else:
+        base = (base or "").strip()
+        if not base:
+            raise VaultError(f"Choose a branch to start '{branch}' from")
+        if (
+            base.startswith("-")
+            or _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"]).returncode
+            != 0
+        ):
+            raise VaultError(f"Cannot start from '{base}': no such branch")
+        args = ["--no-track", "-b", branch, str(target), base]
+
+    proc = _run_git(root, ["worktree", "add", *args])
+    # A failing post-checkout hook makes git report an error after the worktree is ready.
+    for wt in list_repo_worktrees(root):
+        if Path(wt["path"]) == target:
+            return wt
+    detail = proc.stderr.strip().splitlines()
+    raise VaultError(f"Could not create the worktree: {detail[-1] if detail else 'git failed'}")
+
+
 def detect_linked_worktree(path: Path) -> Path | None:
     """Return the main repository root if `path` is inside a linked git worktree, else None."""
     target = path.expanduser().resolve()
