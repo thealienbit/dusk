@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from dusk.constants import APP_NAME, __version__, get_home
 from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
-from dusk.core.parser import IGNORED_PARTS, link_targets, load_pages, resolve_link
+from dusk.core.parser import IGNORED_PARTS, LinkIndex, load_pages
 from dusk.core.runtime import (
     active_runtime_worktrees,
     init_shared_envs,
@@ -198,6 +198,7 @@ def _summarize_project(entry: ProjectEntry) -> dict[str, Any]:
 
     vault = entry.open_vault()
     pages = load_pages(entry.vault_path)
+    index = LinkIndex(pages)
     today = dt.date.today()
 
     zone_counts: dict[str, int] = {}
@@ -228,7 +229,7 @@ def _summarize_project(entry: ProjectEntry) -> dict[str, Any]:
             except ValueError:
                 pass
         if page.relative_path == "Home.md" or zone in ("systems", "reference"):
-            _, unresolved = link_targets(page, pages)
+            _, unresolved = index.targets(page)
             unresolved_count += len(unresolved)
 
     try:
@@ -515,8 +516,9 @@ def create_app(
         if current is not None:
             from dusk.core.parser import WIKILINK
 
+            link_index = LinkIndex(pages)
             for raw_target in WIKILINK.findall(current.text):
-                resolved = resolve_link(raw_target, current, pages)
+                resolved = link_index.resolve(raw_target, current)
                 link_map[raw_target.strip()] = resolved.relative_path if resolved else None
 
         _, body = split_text(text)

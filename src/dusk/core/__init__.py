@@ -3,6 +3,7 @@
 from dusk.core.parser import (
     CONFIG_PATH,
     WIKILINK,
+    LinkIndex,
     Page,
     link_targets,
     load_config,
@@ -18,6 +19,7 @@ from dusk.core.vault import SourceSpec, Vault, VaultError, content_hash, slugify
 __all__ = [
     "CONFIG_PATH",
     "WIKILINK",
+    "LinkIndex",
     "Page",
     "SourceSpec",
     "Vault",

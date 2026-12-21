@@ -127,29 +127,54 @@ def load_pages(docs_root: Path) -> list[Page]:
     return pages
 
 
+class LinkIndex:
+    """Resolves wikilinks against one list of pages without scanning it for every link.
+
+    Build one index and reuse it when resolving links for many pages. It reflects the pages it
+    was built from, so build a new one after pages change.
+    """
+
+    def __init__(self, pages: list[Page]) -> None:
+        self._by_path: dict[str, list[Page]] = {}
+        self._by_stem: dict[str, list[Page]] = {}
+        for page in pages:
+            self._by_path.setdefault(page.relative_path.removesuffix(".md"), []).append(page)
+            self._by_stem.setdefault(page.path.stem, []).append(page)
+
+    def resolve(self, target: str, source: Page) -> Page | None:
+        """Match by full path, then relative to the source page, then by unique file name."""
+        target = target.strip().removesuffix(".md")
+        relative = (Path(source.relative_path).parent / target).as_posix()
+        for matches in (
+            self._by_path.get(target),
+            self._by_path.get(relative),
+            self._by_stem.get(Path(target).name),
+        ):
+            if matches and len(matches) == 1:
+                return matches[0]
+        return None
+
+    def targets(self, page: Page) -> tuple[list[Page], list[str]]:
+        """Return the pages a page links to, and the link targets that resolve to nothing."""
+        targets: list[Page] = []
+        unresolved: list[str] = []
+        for target in WIKILINK.findall(page.text):
+            resolved = self.resolve(target, page)
+            if resolved is None:
+                unresolved.append(target)
+            else:
+                targets.append(resolved)
+        return targets, unresolved
+
+
 def resolve_link(target: str, source: Page, pages: list[Page]) -> Page | None:
-    target = target.strip().removesuffix(".md")
-    exact = [page for page in pages if page.relative_path.removesuffix(".md") == target]
-    if len(exact) == 1:
-        return exact[0]
-    relative = (Path(source.relative_path).parent / target).as_posix()
-    exact = [page for page in pages if page.relative_path.removesuffix(".md") == relative]
-    if len(exact) == 1:
-        return exact[0]
-    basename = [page for page in pages if page.path.stem == Path(target).name]
-    return basename[0] if len(basename) == 1 else None
+    """Resolve one link. Use a LinkIndex directly to resolve links for many pages."""
+    return LinkIndex(pages).resolve(target, source)
 
 
 def link_targets(page: Page, pages: list[Page]) -> tuple[list[Page], list[str]]:
-    targets: list[Page] = []
-    unresolved: list[str] = []
-    for target in WIKILINK.findall(page.text):
-        resolved = resolve_link(target, page, pages)
-        if resolved is None:
-            unresolved.append(target)
-        else:
-            targets.append(resolved)
-    return targets, unresolved
+    """Resolve one page's links. Use a LinkIndex directly to resolve links for many pages."""
+    return LinkIndex(pages).targets(page)
 
 
 def load_config(docs_root: Path) -> dict[str, Any]:

@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from dusk.core.parser import CONFIG_PATH, Page, link_targets, load_config, load_pages, root_strays
+from dusk.core.parser import CONFIG_PATH, LinkIndex, Page, load_config, load_pages, root_strays
 from dusk.core.vault import SourceSpec, resolve_tracked_ref
 
 
@@ -281,6 +281,7 @@ def audit(
 ) -> list[Finding]:
     only_sources = only_sources or set()
     pages = load_pages(docs_root)
+    index = LinkIndex(pages)
     findings: list[Finding] = []
     try:
         config = load_config(docs_root)
@@ -302,7 +303,7 @@ def audit(
             if page.relative_path in reachable:
                 continue
             reachable.add(page.relative_path)
-            targets, _ = link_targets(page, pages)
+            targets, _ = index.targets(page)
             queue.extend(targets)
         for page in pages:
             if is_source_page(page) and page.relative_path not in reachable:
@@ -311,7 +312,7 @@ def audit(
     for page in pages:
         if not (page.relative_path == "Home.md" or is_source_page(page)):
             continue
-        _, unresolved = link_targets(page, pages)
+        _, unresolved = index.targets(page)
         for target in unresolved:
             findings.append(Finding("error", page.relative_path, f"unresolved wikilink: [[{target}]]"))
 

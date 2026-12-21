@@ -15,12 +15,12 @@ from typing import Any, Callable
 from dusk.core.parser import (
     IGNORED_PARTS,
     WIKILINK,
+    LinkIndex,
     Page,
     link_targets,
     load_config,
     load_pages,
     parse_frontmatter,
-    resolve_link,
 )
 
 
@@ -714,11 +714,12 @@ class Vault:
         unresolved: bool = False,
     ) -> dict[str, Any]:
         pages = load_pages(self.root)
+        index = LinkIndex(pages)
         if unresolved:
             report = [
                 {"page": page.relative_path, "target": target}
                 for page in pages
-                for target in link_targets(page, pages)[1]
+                for target in index.targets(page)[1]
             ]
             return {"unresolved": report}
         if not path:
@@ -726,7 +727,7 @@ class Vault:
         _, start = self.resolve(path)
         if direction not in ("out", "back", "both"):
             raise VaultError("direction is out, back, or both")
-        outgoing = {page.relative_path: {t.relative_path for t in link_targets(page, pages)[0]} for page in pages}
+        outgoing = {page.relative_path: {t.relative_path for t in index.targets(page)[0]} for page in pages}
         incoming: dict[str, set[str]] = {}
         for source, targets in outgoing.items():
             for target in targets:
@@ -990,12 +991,13 @@ class Vault:
         self.validate_destination(destination, page_type)
 
         old_pages = load_pages(self.root)
+        old_index = LinkIndex(old_pages)
         moved = next(page for page in old_pages if page.relative_path == relative)
         referrers = [
             page
             for page in old_pages
             if page is not moved
-            and any(resolve_link(t, page, old_pages) is moved for t in WIKILINK.findall(page.text))
+            and any(old_index.resolve(t, page) is moved for t in WIKILINK.findall(page.text))
         ]
         if destination.startswith("work/"):
             pushed = [page.relative_path for page in referrers if self.is_pushed(page.relative_path)]
@@ -1015,7 +1017,7 @@ class Vault:
 
             def replacement_for(page: Page) -> Callable[[str], str | None]:
                 def replace(link: str) -> str | None:
-                    if resolve_link(link, page, old_pages) is not moved:
+                    if old_index.resolve(link, page) is not moved:
                         return None
                     if "/" in link.strip():
                         return destination.removesuffix(".md")
@@ -1062,11 +1064,12 @@ class Vault:
             raise VaultError(f"archive/{epic} already exists")
         prefix = f"work/{epic}/"
         pages = load_pages(self.root)
+        index = LinkIndex(pages)
         outward = sorted(
             f"{page.relative_path} -> {target.relative_path}"
             for page in pages
             if page.relative_path.startswith(prefix)
-            for target in link_targets(page, pages)[0]
+            for target in index.targets(page)[0]
             if target.relative_path.startswith("work/") and not target.relative_path.startswith(prefix)
         )
         if outward:
