@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { api, type ExcalidrawScene, type PageData } from "../api";
 import { ExcalidrawViewer } from "../components/ExcalidrawViewer";
 import { MarkdownView } from "../components/MarkdownView";
+import { PageInfo } from "../components/PageInfo";
+import { TopBarLocation } from "../components/shell/TopBar";
 import { useProjectHistory } from "./ProjectLayout";
 
 function pageHref(slug: string, path: string) {
@@ -79,92 +81,14 @@ export function PageView() {
     return <ExcalidrawViewer slug={slug} path={page.path} scene={scene} />;
   }
 
-  const fmEntries = Object.entries(page.frontmatter || {}).filter(
-    ([, v]) => v !== "" && v !== null && !(Array.isArray(v) && v.length === 0)
-  );
-
   return (
-    <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_220px]">
-      <article className="min-w-0 max-w-[72ch]">
+    <>
+      <TopBarLocation>
+        <PageInfo key={page.path} page={page} hrefFor={(target) => pageHref(slug, target)} />
+      </TopBarLocation>
+      <article className="mx-auto max-w-[800px] min-w-0">
         <MarkdownView slug={slug} content={page.content || ""} linkMap={page.link_map || {}} />
       </article>
-
-      <aside className="space-y-6 border-t border-neutral-200 pt-6 text-xs lg:sticky lg:top-8 lg:self-start lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 dark:border-neutral-800">
-        {fmEntries.length > 0 && (
-          <div>
-            <h3 className="mb-2 text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
-              Metadata
-            </h3>
-            <dl className="space-y-1.5">
-              {fmEntries.map(([key, value]) => (
-                <div key={key} className="flex items-baseline justify-between gap-3">
-                  <dt className="shrink-0 text-neutral-500">{key}</dt>
-                  <dd className="truncate font-mono text-[11px] text-neutral-800 dark:text-neutral-200">
-                    {Array.isArray(value) ? value.join(", ") : String(value)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        )}
-
-        <div>
-          <h3 className="mb-2 text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
-            Outgoing Links ({page.links.length})
-          </h3>
-          {page.links.length === 0 ? (
-            <p className="text-neutral-400">None</p>
-          ) : (
-            <ul className="space-y-1">
-              {page.links.map((target) => (
-                <li key={target}>
-                  <Link
-                    to={pageHref(slug, target)}
-                    className="block truncate text-neutral-700 hover:text-neutral-950 hover:underline dark:text-neutral-300 dark:hover:text-neutral-50"
-                  >
-                    {target}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div>
-          <h3 className="mb-2 text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
-            Backlinks ({page.backlinks.length})
-          </h3>
-          {page.backlinks.length === 0 ? (
-            <p className="text-neutral-400">None</p>
-          ) : (
-            <ul className="space-y-1">
-              {page.backlinks.map((src) => (
-                <li key={src}>
-                  <Link
-                    to={pageHref(slug, src)}
-                    className="block truncate text-neutral-700 hover:text-neutral-950 hover:underline dark:text-neutral-300 dark:hover:text-neutral-50"
-                  >
-                    {src}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        {page.unresolved_links.length > 0 && (
-          <div>
-            <h3 className="mb-2 text-[11px] font-medium tracking-wider text-rose-500 uppercase">
-              Unresolved ({page.unresolved_links.length})
-            </h3>
-            <ul className="space-y-1 font-mono text-[11px] text-rose-600 dark:text-rose-400">
-              {page.unresolved_links.map((target, idx) => (
-                <li key={`${target}-${idx}`}>[[{target}]]</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </aside>
-    </div>
+    </>
   );
 }
