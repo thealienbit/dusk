@@ -198,15 +198,17 @@ class DuskSession:
         only_sources: list[str] | None = None,
         full: bool = False,
         write: bool = False,
+        fetch: bool = False,
     ) -> dict[str, Any]:
         entry, _ = self.require_active()
         findings = run_audit(
             entry.vault_path,
-            roots=entry.sources,
+            roots=entry.source_configs,
             only_sources=set(only_sources or []),
             graph_only=graph_only,
             write=write,
             full=full,
+            fetch=fetch,
         )
         items = [f.to_dict() for f in findings]
         return {
@@ -221,13 +223,15 @@ class DuskSession:
         self,
         only_sources: list[str] | None = None,
         full: bool = False,
+        fetch: bool = False,
     ) -> dict[str, Any]:
         entry, _ = self.require_active()
         result = build_refresh_queue(
             entry.vault_path,
-            roots=entry.sources,
+            roots=entry.source_configs,
             only_sources=set(only_sources or []),
             full=full,
+            fetch=fetch,
         )
         return {"project": entry.slug, **result}
 
@@ -399,19 +403,27 @@ def build_server(session: DuskSession | None = None) -> Any:
         only_sources: list[str] | None = None,
         full: bool = False,
         write: bool = False,
+        fetch: bool = False,
     ) -> dict[str, Any]:
         """Run deterministic drift and graph validation against the active project's vault
-        and registered source checkouts."""
-        return state.audit(graph_only=graph_only, only_sources=only_sources, full=full, write=write)
+        and each source repository's tracked branch (set fetch=true to fetch origin first)."""
+        return state.audit(
+            graph_only=graph_only,
+            only_sources=only_sources,
+            full=full,
+            write=write,
+            fetch=fetch,
+        )
 
     @server.tool()
     def refresh_queue(
         only_sources: list[str] | None = None,
         full: bool = False,
+        fetch: bool = False,
     ) -> dict[str, Any]:
         """Return the bounded agent refresh work queue for systems/ and reference/ pages
-        showing source_paths, last_validated_commit, target_commit, and changed/scoped files."""
-        return state.refresh_queue(only_sources=only_sources, full=full)
+        showing source_paths, tracked_ref, last_validated_commit, target_commit, and changed files."""
+        return state.refresh_queue(only_sources=only_sources, full=full, fetch=fetch)
 
     @server.tool()
     def diagram_list() -> dict[str, Any]:

@@ -1,0 +1,485 @@
+"""Interactive PTY terminal manager and vault live-reload helper for Dusk UI."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import errno
+import fcntl
+import hashlib
+import os
+import pty
+import shutil
+import signal
+import struct
+import subprocess
+import termios
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from dusk.core.parser import IGNORED_PARTS
+from dusk.core.vault import VaultError
+from dusk.registry import ProjectEntry
+
+
+MAX_BUFFER_BYTES = 256 * 1024  # 256 KB replay buffer per terminal tab
+
+
+@dataclass(frozen=True)
+class TerminalPreset:
+    id: str
+    label: str
+    description: str
+    binaries: tuple[str, ...]
+    args: tuple[str, ...] = ()
+    is_shell: bool = False
+
+
+PRESETS: tuple[TerminalPreset, ...] = (
+    TerminalPreset(
+        id="agy",
+        label="Antigravity (agy)",
+        description="Interactive Antigravity CLI",
+        binaries=("agy",),
+    ),
+    TerminalPreset(
+        id="claude",
+        label="Claude Code",
+        description="Interactive Claude Code CLI",
+        binaries=("claude",),
+    ),
+    TerminalPreset(
+        id="codex",
+        label="Codex",
+        description="Interactive OpenAI Codex CLI",
+        binaries=("codex",),
+    ),
+    TerminalPreset(
+        id="opencode",
+        label="OpenCode",
+        description="Interactive OpenCode CLI",
+        binaries=("opencode",),
+    ),
+    TerminalPreset(
+        id="cursor",
+        label="Cursor Agent",
+        description="Interactive Cursor Agent CLI",
+        binaries=("cursor-agent", "agent"),
+    ),
+    TerminalPreset(
+        id="shell",
+        label="Shell",
+        description="Interactive login shell",
+        binaries=(),
+        is_shell=True,
+    ),
+)
+
+PRESETS_BY_ID: dict[str, TerminalPreset] = {p.id: p for p in PRESETS}
+
+
+def _resolve_preset_command(preset: TerminalPreset) -> tuple[str | None, list[str]]:
+    if preset.is_shell:
+        shell = os.environ.get("SHELL") or shutil.which("zsh") or shutil.which("bash") or "/bin/sh"
+        if Path(shell).exists():
+            return shell, [shell, "-l"]
+        return "/bin/sh", ["/bin/sh"]
+    for binary in preset.binaries:
+        found = shutil.which(binary)
+        if found:
+            return found, [found, *preset.args]
+    return None, []
+
+
+def detect_terminal_presets() -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for preset in PRESETS:
+        binary, _ = _resolve_preset_command(preset)
+        results.append(
+            {
+                "id": preset.id,
+                "label": preset.label,
+                "description": preset.description,
+                "available": binary is not None,
+                "binary": binary,
+                "is_shell": preset.is_shell,
+            }
+        )
+    return results
+
+
+def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -> tuple[Path, str]:
+    """Resolve and validate a working directory for a project terminal session.
+
+    Allowed targets:
+    - Any linked source repository path (by source name or exact path)
+    - The project vault path itself ("vault" or exact path)
+    - Default when omitted: first existing linked source repo, else vault path.
+    """
+    candidates: list[tuple[str, Path]] = []
+    for repo_name, src in entry.source_configs.items():
+        if src.path.is_dir():
+            candidates.append((repo_name, src.path.resolve()))
+    candidates.append(("vault", entry.vault_path.resolve()))
+
+    if not requested_cwd:
+        label, path = candidates[0]
+        return path, label
+
+    key = requested_cwd.strip()
+    for label, path in candidates:
+        if key == label or key == str(path):
+            return path, label
+
+    resolved = Path(key).expanduser().resolve()
+    for label, path in candidates:
+        if resolved == path or resolved.is_relative_to(path):
+            return resolved, label
+
+    raise VaultError(
+        f"Working directory '{requested_cwd}' is not part of project '{entry.slug}' sources or vault"
+    )
+
+
+def _set_winsize(fd: int, cols: int, rows: int) -> None:
+    cols = max(10, min(cols, 500))
+    rows = max(4, min(rows, 200))
+    winsize = struct.pack("HHHH", rows, cols, 0, 0)
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        pass
+
+
+@dataclass
+class TerminalSession:
+    id: str
+    project: str
+    preset: str
+    label: str
+    cwd: str
+    cwd_label: str
+    command: list[str]
+    cols: int
+    rows: int
+    created_at: str
+    master_fd: int
+    proc: subprocess.Popen[bytes]
+    loop: asyncio.AbstractEventLoop
+    alive: bool = True
+    exit_code: int | None = None
+    _buffer: deque[bytes] = field(default_factory=deque)
+    _buffer_size: int = 0
+    _subscribers: set[asyncio.Queue[bytes | None]] = field(default_factory=set)
+    _closed: bool = False
+
+    def start_reader(self) -> None:
+        os.set_blocking(self.master_fd, False)
+        self.loop.add_reader(self.master_fd, self._on_readable)
+
+    def _append_buffer(self, data: bytes) -> None:
+        self._buffer.append(data)
+        self._buffer_size += len(data)
+        while self._buffer_size > MAX_BUFFER_BYTES and self._buffer:
+            dropped = self._buffer.popleft()
+            self._buffer_size -= len(dropped)
+
+    def _on_readable(self) -> None:
+        if self._closed:
+            return
+        try:
+            chunk = os.read(self.master_fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if exc.errno in (errno.EIO, errno.EBADF):
+                self._mark_exited()
+                return
+            self._mark_exited()
+            return
+
+        if not chunk:
+            self._mark_exited()
+            return
+
+        self._append_buffer(chunk)
+        for queue in list(self._subscribers):
+            try:
+                queue.put_nowait(chunk)
+            except asyncio.QueueFull:
+                pass
+
+    def _mark_exited(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.loop.remove_reader(self.master_fd)
+        except Exception:
+            pass
+        code = self.proc.poll()
+        if code is None:
+            try:
+                code = self.proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                code = None
+        self.alive = False
+        self.exit_code = code
+        try:
+            os.close(self.master_fd)
+        except OSError:
+            pass
+        for queue in list(self._subscribers):
+            try:
+                queue.put_nowait(None)
+            except asyncio.QueueFull:
+                pass
+
+    def subscribe(self) -> tuple[bytes, asyncio.Queue[bytes | None]]:
+        replay = b"".join(self._buffer)
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=512)
+        if not self.alive:
+            queue.put_nowait(None)
+        else:
+            self._subscribers.add(queue)
+        return replay, queue
+
+    def unsubscribe(self, queue: asyncio.Queue[bytes | None]) -> None:
+        self._subscribers.discard(queue)
+
+    def write(self, data: bytes) -> None:
+        if not self.alive or self._closed or not data:
+            return
+        view = memoryview(data)
+        total = 0
+        while total < len(view):
+            try:
+                written = os.write(self.master_fd, view[total:])
+                if written <= 0:
+                    break
+                total += written
+            except BlockingIOError:
+                break
+            except OSError:
+                self._mark_exited()
+                break
+
+    def resize(self, cols: int, rows: int) -> None:
+        if not self.alive or self._closed:
+            return
+        self.cols = max(10, min(cols, 500))
+        self.rows = max(4, min(rows, 200))
+        _set_winsize(self.master_fd, self.cols, self.rows)
+        try:
+            os.killpg(self.proc.pid, signal.SIGWINCH)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        if not self._closed:
+            try:
+                self.loop.remove_reader(self.master_fd)
+            except Exception:
+                pass
+        if self.proc.poll() is None:
+            for sig in (signal.SIGHUP, signal.SIGTERM):
+                try:
+                    os.killpg(self.proc.pid, sig)
+                except OSError:
+                    break
+                try:
+                    self.proc.wait(timeout=0.4)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if self.proc.poll() is None:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    self.proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+        self._mark_exited()
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "project": self.project,
+            "preset": self.preset,
+            "label": self.label,
+            "cwd": self.cwd,
+            "cwd_label": self.cwd_label,
+            "cols": self.cols,
+            "rows": self.rows,
+            "alive": self.alive,
+            "exit_code": self.exit_code,
+            "created_at": self.created_at,
+        }
+
+
+class TerminalManager:
+    """In-memory registry of live PTY sessions for the Dusk web server."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, TerminalSession] = {}
+
+    def list_sessions(self, project: str) -> list[dict[str, Any]]:
+        return [
+            s.public_dict()
+            for s in self._sessions.values()
+            if s.project == project
+        ]
+
+    def get(self, project: str, session_id: str) -> TerminalSession | None:
+        session = self._sessions.get(session_id)
+        if session is None or session.project != project:
+            return None
+        return session
+
+    def create_session(
+        self,
+        entry: ProjectEntry,
+        *,
+        preset_id: str = "agy",
+        cwd: str | None = None,
+        cols: int = 100,
+        rows: int = 30,
+        command_override: list[str] | None = None,
+    ) -> TerminalSession:
+        preset = PRESETS_BY_ID.get(preset_id)
+        if preset is None:
+            raise VaultError(f"Unknown terminal preset: {preset_id}")
+
+        if command_override:
+            cmd = list(command_override)
+            label = preset.label
+        else:
+            binary, cmd = _resolve_preset_command(preset)
+            if not binary or not cmd:
+                raise VaultError(f"CLI for '{preset.label}' is not installed on PATH")
+            label = preset.label
+
+        cwd_path, cwd_label = resolve_project_cwd(entry, cwd)
+
+        master_fd, slave_fd = pty.openpty()
+        _set_winsize(slave_fd, cols, rows)
+
+        env = os.environ.copy()
+        # Strip host terminal emulator & nested-agent env vars so TUIs adapt to xterm.js cleanly
+        for key in list(env.keys()):
+            if (
+                key
+                in (
+                    "TMUX",
+                    "TMUX_PANE",
+                    "TERM_PROGRAM",
+                    "TERM_PROGRAM_VERSION",
+                    "TERMINFO",
+                    "ITERM_SESSION_ID",
+                    "WT_SESSION",
+                    "CLAUDECODE",
+                )
+                or key.startswith(("GHOSTTY_", "KITTY_", "WEZTERM_", "ANTIGRAVITY_"))
+            ):
+                env.pop(key, None)
+        env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
+        env["DUSK_PROJECT"] = entry.slug
+        env["DUSK_VAULT"] = str(entry.vault_path)
+        env.setdefault("LANG", "en_US.UTF-8")
+
+        def _child_setup() -> None:
+            os.setsid()
+            try:
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            except OSError:
+                pass
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(cwd_path),
+                env=env,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+                preexec_fn=_child_setup,
+            )
+        except Exception as exc:
+            os.close(master_fd)
+            os.close(slave_fd)
+            raise VaultError(f"Failed to launch {label}: {exc}") from exc
+        finally:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+
+        loop = asyncio.get_running_loop()
+        session = TerminalSession(
+            id=uuid.uuid4().hex[:12],
+            project=entry.slug,
+            preset=preset.id,
+            label=label,
+            cwd=str(cwd_path),
+            cwd_label=cwd_label,
+            command=cmd,
+            cols=cols,
+            rows=rows,
+            created_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+            master_fd=master_fd,
+            proc=proc,
+            loop=loop,
+        )
+        session.start_reader()
+        self._sessions[session.id] = session
+        return session
+
+    def close_session(self, project: str, session_id: str) -> bool:
+        session = self.get(project, session_id)
+        if session is None:
+            return False
+        self._sessions.pop(session_id, None)
+        session.close()
+        return True
+
+    def close_all(self) -> None:
+        for session in list(self._sessions.values()):
+            try:
+                session.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+
+
+def vault_revision(vault_root: Path) -> str:
+    """Fast fingerprint of markdown/excalidraw/config files inside a vault."""
+    hasher = hashlib.sha1()
+    if not vault_root.is_dir():
+        return ""
+    skip = set(IGNORED_PARTS) | {".git", ".obsidian", ".trash", "node_modules", "__pycache__"}
+    entries: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(vault_root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in skip)
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            if not (name.endswith(".md") or name.endswith(".excalidraw") or name == "vault.json"):
+                continue
+            full = Path(dirpath) / name
+            try:
+                st = full.stat()
+            except OSError:
+                continue
+            rel = full.relative_to(vault_root).as_posix()
+            entries.append(f"{rel}:{st.st_mtime_ns}:{st.st_size}")
+    for item in entries:
+        hasher.update(item.encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()[:16]

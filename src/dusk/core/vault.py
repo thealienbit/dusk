@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import os
@@ -34,6 +35,37 @@ EMPTY_ALLOWED = {"last_validated_commit", "source_paths"}
 
 class VaultError(Exception):
     """A request the vault contract refuses. The message says what to do instead."""
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceSpec:
+    """A source repository checkout and the branch shared docs track against."""
+
+    path: Path
+    branch: str = "main"
+    remote: str = "origin"
+
+
+def resolve_tracked_ref(spec: SourceSpec) -> str | None:
+    """Resolve `<remote>/<branch>` if present, falling back to local `<branch>`."""
+    for ref in (
+        f"refs/remotes/{spec.remote}/{spec.branch}",
+        f"refs/heads/{spec.branch}",
+        spec.branch,
+    ):
+        res = subprocess.run(
+            ["git", "-C", str(spec.path), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            if ref.startswith("refs/remotes/"):
+                return f"{spec.remote}/{spec.branch}"
+            if ref.startswith("refs/heads/"):
+                return spec.branch
+            return ref
+    return None
 
 
 # --- text helpers -----------------------------------------------------------------
@@ -196,9 +228,22 @@ def replace_link_targets(text: str, replacement: Callable[[str], str | None]) ->
 
 
 class Vault:
-    def __init__(self, root: Path, sources: dict[str, Path] | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        sources: dict[str, Path | SourceSpec] | None = None,
+    ) -> None:
         self.root = root.resolve()
-        self.sources = {k: v.resolve() for k, v in (sources or {}).items()}
+        self.source_specs: dict[str, SourceSpec] = {}
+        self.sources: dict[str, Path] = {}
+        for name, val in (sources or {}).items():
+            if isinstance(val, SourceSpec):
+                spec = SourceSpec(path=val.path.resolve(), branch=val.branch, remote=val.remote)
+                self.source_specs[name] = spec
+                self.sources[name] = spec.path
+            else:
+                resolved = val.resolve()
+                self.sources[name] = resolved
         self.today: Callable[[], dt.date] = dt.date.today
 
     # configuration and paths
@@ -386,7 +431,7 @@ class Vault:
             )
 
     def check_commit(self, frontmatter: dict[str, Any], value: str, warnings: list[str]) -> None:
-        """Rule 7: last_validated_commit must name a real commit when the source is known."""
+        """Rule 7: last_validated_commit must name a real commit on the tracked branch."""
         if not value:
             return
         repository = str(frontmatter.get("source_repo", ""))
@@ -395,7 +440,8 @@ class Vault:
         else:
             pairs = [(repository, value)]
         for name, revision in pairs:
-            root = self.sources.get(name)
+            spec = self.source_specs.get(name)
+            root = spec.path if spec is not None else self.sources.get(name)
             if root is None:
                 warnings.append(
                     f"could not verify {name}@{revision}; register source {name} for this project"
@@ -409,6 +455,20 @@ class Vault:
             )
             if result.returncode != 0:
                 raise VaultError(f"{revision} is not a commit in {name} ({root})")
+            if spec is not None:
+                ref = resolve_tracked_ref(spec)
+                if ref is not None:
+                    anc = subprocess.run(
+                        ["git", "-C", str(root), "merge-base", "--is-ancestor", revision, ref],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if anc.returncode != 0:
+                        raise VaultError(
+                            f"{revision} is not on tracked branch {ref!r} of {name}; "
+                            "shared docs must validate against the tracked branch"
+                        )
 
     # reading
 

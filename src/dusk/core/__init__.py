@@ -13,12 +13,13 @@ from dusk.core.parser import (
     root_strays,
     split_frontmatter,
 )
-from dusk.core.vault import Vault, VaultError, content_hash, slugify
+from dusk.core.vault import SourceSpec, Vault, VaultError, content_hash, slugify
 
 __all__ = [
     "CONFIG_PATH",
     "WIKILINK",
     "Page",
+    "SourceSpec",
     "Vault",
     "VaultError",
     "content_hash",

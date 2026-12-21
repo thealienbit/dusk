@@ -11,14 +11,15 @@ from pathlib import Path
 
 from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT, __version__
 from dusk.core.audit import audit as run_audit
-from dusk.core.vault import VaultError
+from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
+from dusk.core.vault import SourceSpec, VaultError
 from dusk.excalidraw.runner import (
     build_diagrams,
     check_diagrams,
     discover_diagrams,
     render_diagram,
 )
-from dusk.registry import Registry
+from dusk.registry import ProjectEntry, Registry
 from dusk.scaffold import add_area, init_project
 
 
@@ -86,8 +87,25 @@ def _cmd_projects(args: argparse.Namespace) -> int:
     if sub == "add-source":
         sources = _parse_sources([args.source])
         repo_name, repo_path = next(iter(sources.items()))
-        entry = registry.add_source(args.project, repo_name, repo_path)
-        print(f"Added source {repo_name}={repo_path} to project {entry.slug}")
+        entry = registry.add_source(
+            args.project,
+            repo_name,
+            repo_path,
+            branch=args.branch,
+            remote=args.remote,
+        )
+        print(
+            f"Added source {repo_name}={repo_path} (tracking {args.remote}/{args.branch}) "
+            f"to project {entry.slug}"
+        )
+        return 0
+
+    if sub == "set-branch":
+        entry = registry.set_source_branch(
+            args.project, args.name, args.branch, remote=args.remote
+        )
+        spec = entry.source_configs[args.name]
+        print(f"Updated source {args.name!r} on {entry.slug}: tracking {spec.remote}/{spec.branch}")
         return 0
 
     if sub == "remove-source":
@@ -138,20 +156,16 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     registry = Registry()
+    roots: dict[str, Path | SourceSpec]
     if args.docs_root:
         docs_root = Path(args.docs_root).expanduser().resolve()
-        roots = _parse_sources(args.source)
+        roots = dict(_parse_sources(args.source))
     else:
-        if not args.project:
-            matched = registry.match_path(Path.cwd())
-            if matched is None:
-                raise VaultError("specify a project slug, --docs-root, or run inside a registered project")
-            entry = matched
-        else:
-            entry = registry.get(args.project)
+        entry = _resolve_project_entry(args.project)
         docs_root = entry.vault_path
-        roots = dict(entry.sources)
-        roots.update(_parse_sources(args.source))
+        roots = dict(entry.source_configs)
+        for name, path in _parse_sources(args.source).items():
+            roots[name] = SourceSpec(path=path, branch="main", remote="origin")
 
     findings = run_audit(
         docs_root,
@@ -160,6 +174,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         graph_only=args.graph_only,
         write=args.write,
         full=args.full,
+        fetch=args.fetch,
     )
     if args.format == "json":
         print(json.dumps([f.to_dict() for f in findings], indent=2))
@@ -174,14 +189,76 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 1 if has_errors or (has_drift and not args.write) else 0
 
 
-def _resolve_project_vault(project: str | None) -> Path:
+def _resolve_project_entry(project: str | None) -> ProjectEntry:
     registry = Registry()
     if project:
-        return registry.get(project).vault_path
+        return registry.get(project)
     matched = registry.match_path(Path.cwd())
     if matched is None:
         raise VaultError("specify a project slug or run inside a registered project directory")
-    return matched.vault_path
+    return matched
+
+
+def _resolve_project_vault(project: str | None) -> Path:
+    return _resolve_project_entry(project).vault_path
+
+
+def _cmd_git(args: argparse.Namespace) -> int:
+    entry = _resolve_project_entry(args.project)
+    if args.git_cmd == "status":
+        status = vault_git_status(entry.vault_path)
+        if args.format == "json":
+            print(json.dumps(status, indent=2))
+            return 0
+        print(f"Vault git status for {entry.slug} ({entry.vault_path})")
+        print(f"  Branch:  {status['branch']}")
+        print(f"  Remote:  {status['remote_name']} -> {status['remote_url'] or '(not configured)'}")
+        print(f"  Hook:    {'installed (push gated)' if status['hook_installed'] else 'not installed'}")
+        print(f"  HEAD:    {status['head_commit'] or '(no commits yet)'}")
+        if status["changed_files"]:
+            print(f"  Changes: {len(status['changed_files'])} file(s)")
+            for item in status["changed_files"]:
+                print(f"    {item['status']:>2} {item['path']}")
+        else:
+            print("  Changes: clean")
+        return 0
+
+    if args.git_cmd == "config":
+        updated = configure_vault_git(
+            entry.vault_path,
+            remote_url=args.remote_url,
+            branch=args.branch,
+            user_name=args.user_name,
+            user_email=args.user_email,
+        )
+        print(json.dumps(updated, indent=2))
+        return 0
+
+    return 1
+
+
+def _cmd_pull(args: argparse.Namespace) -> int:
+    entry = _resolve_project_entry(args.project)
+    result = pull_vault(entry.vault_path, rebase=not args.no_rebase)
+    print(f"Pulled {entry.slug} ({result['remote']}/{result['branch']} @ {result['head_commit']})")
+    if result["output"]:
+        print(result["output"])
+    return 0
+
+
+def _cmd_push(args: argparse.Namespace) -> int:
+    entry = _resolve_project_entry(args.project)
+    result = push_vault(entry, message=args.message, fetch_sources=args.fetch)
+    if result.get("blocked_by_audit"):
+        print(f"error: {result['message']}", file=sys.stderr)
+        for f in result.get("findings", []):
+            print(f"  - [{f['level'].upper()}] {f['page']}: {f['message']}", file=sys.stderr)
+        return 1
+    print(
+        f"Pushed {entry.slug} to {result['remote']}/{result['branch']} "
+        f"(commit {result['commit']})"
+    )
+    return 0
 
 
 def _cmd_diagram(args: argparse.Namespace) -> int:
@@ -257,7 +334,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_padd = psub.add_parser("add-source", help="Register a source repo checkout on a project")
     p_padd.add_argument("project")
     p_padd.add_argument("source", metavar="NAME=PATH")
+    p_padd.add_argument("--branch", default="main", help="Branch to track for shared docs (default: main)")
+    p_padd.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
     p_padd.set_defaults(func=_cmd_projects)
+
+    p_pbr = psub.add_parser("set-branch", help="Set the tracked branch for a registered source repo")
+    p_pbr.add_argument("project")
+    p_pbr.add_argument("name", help="Source repository slug")
+    p_pbr.add_argument("branch", help="Branch name (e.g. main, develop)")
+    p_pbr.add_argument("--remote", help="Optional git remote name (default: keep existing)")
+    p_pbr.set_defaults(func=_cmd_projects)
 
     p_prm = psub.add_parser("remove-source", help="Unregister a source repo from a project")
     p_prm.add_argument("project")
@@ -291,8 +377,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--graph-only", action="store_true")
     p_audit.add_argument("--full", action="store_true")
     p_audit.add_argument("--write", action="store_true")
+    p_audit.add_argument("--fetch", action="store_true", help="Fetch tracked remote branches before auditing")
     p_audit.add_argument("--format", choices=("markdown", "json"), default="markdown")
     p_audit.set_defaults(func=_cmd_audit)
+
+    # git
+    p_git = sub.add_parser("git", help="Configure and inspect the vault's own git repository")
+    gsub = p_git.add_subparsers(dest="git_cmd", required=True)
+
+    p_gstat = gsub.add_parser("status", help="Show vault git status, remote, branch, and hook state")
+    p_gstat.add_argument("project", nargs="?")
+    p_gstat.add_argument("--format", choices=("text", "json"), default="text")
+    p_gstat.set_defaults(func=_cmd_git)
+
+    p_gcfg = gsub.add_parser("config", help="Configure vault git remote URL, branch, and author")
+    p_gcfg.add_argument("project", nargs="?")
+    p_gcfg.add_argument("--remote-url", help="Git remote URL for origin (empty string removes)")
+    p_gcfg.add_argument("--branch", help="Vault git branch (e.g. main)")
+    p_gcfg.add_argument("--user-name", help="Repo-local git user.name")
+    p_gcfg.add_argument("--user-email", help="Repo-local git user.email")
+    p_gcfg.set_defaults(func=_cmd_git)
+
+    # pull / push
+    p_pull = sub.add_parser("pull", help="Pull shared documentation updates for a project vault")
+    p_pull.add_argument("project", nargs="?")
+    p_pull.add_argument("--no-rebase", action="store_true", help="Use fast-forward merge instead of rebase")
+    p_pull.set_defaults(func=_cmd_pull)
+
+    p_push = sub.add_parser(
+        "push", help="Run the mandatory audit gate, commit shared docs, and push the vault"
+    )
+    p_push.add_argument("project", nargs="?")
+    p_push.add_argument("-m", "--message", help="Commit message for pending documentation changes")
+    p_push.add_argument("--fetch", action="store_true", help="Fetch source repos before running the audit gate")
+    p_push.set_defaults(func=_cmd_push)
 
     # diagram
     p_diag = sub.add_parser("diagram", help="Manage and render Excalidraw diagram modules")

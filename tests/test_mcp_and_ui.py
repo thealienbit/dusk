@@ -87,8 +87,13 @@ def test_mcp_stateful_multi_project_session(
     session.update("systems/overview.md", [{"op": "append", "content": f"- [[{sys_page.removesuffix('.md')}]]"}])
     assert session.audit()["clean"] is True
 
-    # Modify source -> refresh_queue flags it.
+    # Uncommitted WIP does not cause false drift against the tracked branch (`main`).
     (repo_a / "main.py").write_text("def run():\n    return False\n", encoding="utf-8")
+    assert session.refresh_queue()["clean"] is True
+
+    # Committing to the tracked branch (`main`) triggers refresh_queue.
+    subprocess.run(["git", "-C", str(repo_a), "add", "main.py"], check=True)
+    subprocess.run(["git", "-C", str(repo_a), "commit", "-qm", "update run"], check=True)
     q = session.refresh_queue()
     assert not q["clean"]
     assert q["queued_count"] == 1
@@ -121,6 +126,9 @@ def test_ui_readonly_api_and_excalidraw_endpoint(
     client = TestClient(create_app(registry=reg))
 
     assert client.get("/").status_code == 200
+    assert client.get("/projects/portal").status_code == 200
+    assert client.get("/projects/portal/page/Home.md").status_code == 200
+    assert client.get("/api/nonexistent").status_code == 404
     assert client.get("/api/health").json()["ok"] is True
 
     projects = client.get("/api/projects").json()["projects"]
@@ -153,6 +161,71 @@ def test_ui_readonly_api_and_excalidraw_endpoint(
         params={"path": "Excalidraw/main-flow.excalidraw.md"},
     ).json()
     assert ex_resp["scene"]["type"] == "excalidraw"
+
+    # Create a new blank Excalidraw drawing via UI API and save edited elements back.
+    created = client.post("/api/projects/portal/excalidraw", json={"name": "Sketch Board"})
+    assert created.status_code == 200
+    new_path = created.json()["path"]
+    assert new_path == "Excalidraw/sketch-board.excalidraw.md"
+
+    # Duplicate creation is rejected with 409.
+    assert client.post("/api/projects/portal/excalidraw", json={"name": "Sketch Board"}).status_code == 409
+
+    # Save updated scene and verify round-trip read.
+    updated_scene = {
+        "type": "excalidraw",
+        "version": 2,
+        "elements": [{"id": "abcd1234", "type": "text", "text": "Hello", "originalText": "Hello", "x": 10, "y": 10, "width": 80, "height": 24}],
+        "appState": {"viewBackgroundColor": "#ffffff"},
+        "files": {},
+    }
+    saved = client.put("/api/projects/portal/excalidraw", json={"path": new_path, "scene": updated_scene})
+    assert saved.status_code == 200
+    assert saved.json()["saved"] is True
+    reloaded = client.get("/api/projects/portal/excalidraw", params={"path": new_path}).json()["scene"]
+    assert reloaded["elements"][0]["text"] == "Hello"
+
+    # Saving outside Excalidraw/ is rejected.
+    bad_save = client.put("/api/projects/portal/excalidraw", json={"path": "Home.md", "scene": updated_scene})
+    assert bad_save.status_code == 400
+
+    # Add & remove source repositories via UI API.
+    src_repo = tmp_path / "portal-backend"
+    src_repo.mkdir()
+    add_src = client.post(
+        "/api/projects/portal/sources",
+        json={"name": "portal-backend", "path": str(src_repo), "add_area": True},
+    )
+    assert add_src.status_code == 200
+    assert add_src.json()["added"]["name"] == "portal-backend"
+    assert "portal-backend" in add_src.json()["project"]["sources"]
+    assert "portal-backend" in (add_src.json()["areas"] or [])
+
+    # Non-existent path is rejected cleanly.
+    bad_src = client.post(
+        "/api/projects/portal/sources",
+        json={"name": "nope", "path": str(tmp_path / "missing-dir")},
+    )
+    assert bad_src.status_code == 400
+
+    # Delete source repo.
+    del_src = client.delete("/api/projects/portal/sources/portal-backend")
+    assert del_src.status_code == 200
+    assert "portal-backend" not in del_src.json()["project"]["sources"]
+    assert client.delete("/api/projects/portal/sources/portal-backend").status_code == 404
+
+    # Folder picker endpoint (mocked native picker).
+    import dusk.ui.app as ui_app
+
+    monkeypatch.setattr(ui_app, "_pick_local_folder", lambda _prompt="": "/tmp/picked-repo")
+    picked = client.post("/api/system/pick-folder")
+    assert picked.status_code == 200
+    assert picked.json() == {"path": "/tmp/picked-repo", "cancelled": False}
+
+    monkeypatch.setattr(ui_app, "_pick_local_folder", lambda _prompt="": None)
+    cancelled = client.post("/api/system/pick-folder")
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"path": None, "cancelled": True}
 
 
 def test_cli_init_projects_and_audit_commands(

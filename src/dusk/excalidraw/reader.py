@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from dusk.core.vault import write_atomic
+
 
 _KEY_STR_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 _BASE64_REV = {ch: idx for idx, ch in enumerate(_KEY_STR_BASE64)}
@@ -121,3 +123,73 @@ def load_excalidraw_scene(path: Path) -> dict[str, Any]:
         return json.loads(decoded)
 
     raise ValueError(f"no Excalidraw JSON or compressed-json block found in {path.name}")
+
+
+def render_excalidraw_md(scene: dict[str, Any], tags: tuple[str, ...] = ("excalidraw",)) -> str:
+    """Serialize an Excalidraw scene dict into Obsidian-compatible `.excalidraw.md`."""
+    elements = scene.get("elements") or []
+    app_state = dict(scene.get("appState") or {})
+    # Strip transient/non-serializable runtime UI fields Excalidraw adds in browser state.
+    for transient in ("collaborators", "selectedElementIds", "selectedGroupIds", "editingElement"):
+        app_state.pop(transient, None)
+    normalized = {
+        "type": "excalidraw",
+        "version": int(scene.get("version", 2)),
+        "source": str(
+            scene.get(
+                "source",
+                "https://github.com/zsviczian/obsidian-excalidraw-plugin/releases/tag/2.25.3",
+            )
+        ),
+        "elements": elements,
+        "appState": {
+            "gridSize": 20,
+            "gridStep": 5,
+            "gridModeEnabled": False,
+            "viewBackgroundColor": "#ffffff",
+            **app_state,
+        },
+        "files": scene.get("files") or {},
+    }
+
+    lines = [
+        "---",
+        "",
+        "excalidraw-plugin: parsed",
+        f"tags: [{', '.join(tags)}]",
+        "",
+        "---",
+        "==⚠  Switch to EXCALIDRAW VIEW in the MORE OPTIONS menu of this document. ⚠== "
+        "You can decompress Drawing data with the command palette: 'Decompress current Excalidraw file'. "
+        "For more info check in plugin settings under 'Saving'",
+        "",
+        "",
+        "# Excalidraw Data",
+        "",
+        "## Text Elements",
+    ]
+    for el in elements:
+        if isinstance(el, dict) and el.get("type") == "text" and not el.get("isDeleted"):
+            tid = el.get("id")
+            text = el.get("originalText") or el.get("text") or ""
+            if tid and text:
+                lines.append(f"{text} ^{tid}")
+                lines.append("")
+    lines += [
+        "%%",
+        "## Drawing",
+        "```json",
+        json.dumps(normalized, indent=1, ensure_ascii=False),
+        "```",
+        "%%",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_excalidraw_scene(path: Path, scene: dict[str, Any]) -> None:
+    """Atomically save an Excalidraw scene as `.excalidraw` JSON or `.excalidraw.md`."""
+    if path.suffix in (".excalidraw", ".json"):
+        write_atomic(path, json.dumps(scene, indent=2, ensure_ascii=False) + "\n")
+    else:
+        write_atomic(path, render_excalidraw_md(scene))

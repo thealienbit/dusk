@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from dusk.constants import get_vaults_dir
+from dusk.core.git_sync import install_pre_push_hook
 from dusk.core.parser import CONFIG_PATH, load_config
-from dusk.core.vault import VaultError, slugify, write_atomic
+from dusk.core.vault import SourceSpec, VaultError, slugify, write_atomic
 from dusk.registry import ProjectEntry, Registry
 
 
@@ -246,15 +247,25 @@ def init_project(
         else (get_vaults_dir() / project_slug).resolve()
     )
 
-    resolved_sources: dict[str, Path] = {}
+    resolved_sources: dict[str, SourceSpec] = {}
     for repo_name, repo_path in (sources or {}).items():
-        resolved = repo_path.expanduser().resolve()
-        if not resolved.is_dir():
-            raise VaultError(f"source path does not exist: {resolved}")
-        resolved_sources[repo_name] = resolved
+        if isinstance(repo_path, SourceSpec):
+            resolved = repo_path.path.expanduser().resolve()
+            if not resolved.is_dir():
+                raise VaultError(f"source path does not exist: {resolved}")
+            resolved_sources[repo_name] = SourceSpec(
+                path=resolved, branch=repo_path.branch, remote=repo_path.remote
+            )
+        else:
+            resolved = repo_path.expanduser().resolve()
+            if not resolved.is_dir():
+                raise VaultError(f"source path does not exist: {resolved}")
+            resolved_sources[repo_name] = SourceSpec(path=resolved, branch="main", remote="origin")
 
     if not resolved_sources and git_root is not None and git_root != target_vault:
-        resolved_sources[slugify(git_root.name)] = git_root
+        resolved_sources[slugify(git_root.name)] = SourceSpec(
+            path=git_root, branch="main", remote="origin"
+        )
 
     existing_config = target_vault / CONFIG_PATH
     if existing_config.exists():
@@ -264,7 +275,7 @@ def init_project(
             slug=project_slug,
             name=project_name,
             vault_path=target_vault,
-            sources=resolved_sources,
+            source_configs=resolved_sources,
             created_at=dt.date.today().isoformat(),
         )
         registry.upsert(entry)
@@ -335,12 +346,14 @@ def init_project(
             check=False,
         )
         git_initialized = res.returncode == 0
+    if (target_vault / ".git").exists():
+        install_pre_push_hook(target_vault)
 
     entry = ProjectEntry(
         slug=project_slug,
         name=project_name,
         vault_path=target_vault,
-        sources=resolved_sources,
+        source_configs=resolved_sources,
         created_at=today,
     )
     registry.upsert(entry)

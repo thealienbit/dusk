@@ -2,23 +2,82 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import json
+import shutil
+import subprocess
+import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from dusk.constants import APP_NAME, __version__
 from dusk.core.audit import audit as run_audit
+from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.core.parser import IGNORED_PARTS, link_targets, load_pages, resolve_link
-from dusk.core.vault import VaultError, parse_text, split_text
-from dusk.excalidraw.reader import load_excalidraw_scene
+from dusk.core.vault import VaultError, parse_text, slugify, split_text
+from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
 from dusk.registry import ProjectEntry, Registry
+from dusk.scaffold import add_area
+from dusk.ui.terminal import TerminalManager, detect_terminal_presets, vault_revision
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _pick_local_folder(prompt: str = "Select repository folder") -> str | None:
+    """Open a native OS directory picker on the local machine; returns path or None if cancelled."""
+    if sys.platform == "darwin":
+        script = f'POSIX path of (choose folder with prompt "{prompt.replace(chr(34), "")}")'
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            chosen = proc.stdout.strip().rstrip("/")
+            return chosen or "/"
+        # User clicked Cancel (-128)
+        if "-128" in proc.stderr or "User canceled" in proc.stderr:
+            return None
+        raise RuntimeError(proc.stderr.strip() or "Failed to open folder picker")
+
+    if sys.platform.startswith("linux"):
+        if shutil.which("zenity"):
+            proc = subprocess.run(
+                ["zenity", "--file-selection", "--directory", f"--title={prompt}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc.stdout.strip() or None if proc.returncode == 0 else None
+        if shutil.which("kdialog"):
+            proc = subprocess.run(
+                ["kdialog", "--getexistingdirectory", str(Path.home())],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        chosen = filedialog.askdirectory(title=prompt)
+        root.destroy()
+        return chosen or None
+    except Exception as error:
+        raise RuntimeError(f"Native folder picker unavailable: {error}") from error
 
 
 def _project_or_404(registry: Registry, slug: str) -> ProjectEntry:
@@ -144,10 +203,35 @@ def _summarize_project(entry: ProjectEntry) -> dict[str, Any]:
     }
 
 
-def create_app(registry: Registry | None = None) -> FastAPI:
-    app = FastAPI(title=f"{APP_NAME} docs vault", version=__version__)
-    reg = registry or Registry()
+def _is_local_origin(origin: str | None) -> bool:
+    if not origin:
+        return True
+    try:
+        host = (urlparse(origin).hostname or "").lower()
+    except Exception:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1")
 
+
+def create_app(
+    registry: Registry | None = None,
+    terminal_manager: TerminalManager | None = None,
+) -> FastAPI:
+    reg = registry or Registry()
+    terminals = terminal_manager or TerminalManager()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            terminals.close_all()
+
+    app = FastAPI(title=f"{APP_NAME} docs vault", version=__version__, lifespan=lifespan)
+
+    assets_dir = STATIC_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
@@ -157,6 +241,18 @@ def create_app(registry: Registry | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {"app": APP_NAME, "version": __version__, "ok": True}
+
+    @app.get("/api/terminals/presets")
+    def api_terminal_presets() -> dict[str, Any]:
+        return {"presets": detect_terminal_presets()}
+
+    @app.post("/api/system/pick-folder")
+    def api_pick_folder() -> dict[str, Any]:
+        try:
+            chosen = _pick_local_folder("Select source repository folder")
+        except RuntimeError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from error
+        return {"path": chosen, "cancelled": chosen is None}
 
     @app.get("/api/projects")
     def api_projects() -> dict[str, Any]:
@@ -307,14 +403,16 @@ def create_app(registry: Registry | None = None) -> FastAPI:
         slug: str,
         graph_only: bool = False,
         full: bool = False,
+        fetch: bool = False,
     ) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
         findings = run_audit(
             entry.vault_path,
-            roots=entry.sources,
+            roots=entry.source_configs,
             graph_only=graph_only,
             write=False,
             full=full,
+            fetch=fetch,
         )
         items = [f.to_dict() for f in findings]
         return {
@@ -336,5 +434,300 @@ def create_app(registry: Registry | None = None) -> FastAPI:
         except (VaultError, ValueError, OSError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"path": relative, "scene": scene}
+
+    @app.put("/api/projects/{slug}/excalidraw")
+    def api_save_excalidraw(
+        slug: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        vault = entry.open_vault()
+        raw_path = str(payload.get("path") or "").strip()
+        scene = payload.get("scene")
+        if not raw_path or not isinstance(scene, dict):
+            raise HTTPException(status_code=400, detail="body must include path and scene object")
+        try:
+            file_path, relative = vault.resolve(raw_path, must_exist=False)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if not relative.startswith("Excalidraw/") or not (
+            relative.endswith(".excalidraw.md") or relative.endswith(".excalidraw")
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="drawings may only be saved under Excalidraw/*.excalidraw.md",
+            )
+        write_excalidraw_scene(file_path, scene)
+        return {"path": relative, "saved": True, "element_count": len(scene.get("elements") or [])}
+
+    @app.post("/api/projects/{slug}/excalidraw")
+    def api_create_excalidraw(
+        slug: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        vault = entry.open_vault()
+        title = str(payload.get("name") or payload.get("title") or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="drawing name is required")
+        try:
+            name_slug = slugify(title)
+            relative = f"Excalidraw/{name_slug}.excalidraw.md"
+            file_path, relative = vault.resolve(relative, must_exist=False)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if file_path.exists():
+            raise HTTPException(status_code=409, detail=f"{relative} already exists")
+        initial_scene = {
+            "type": "excalidraw",
+            "version": 2,
+            "elements": [],
+            "appState": {"viewBackgroundColor": "#ffffff"},
+            "files": {},
+        }
+        write_excalidraw_scene(file_path, initial_scene)
+        return {"path": relative, "created": True}
+
+    @app.post("/api/projects/{slug}/sources")
+    def api_add_source(
+        slug: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        raw_path = str(payload.get("path") or "").strip()
+        if not raw_path:
+            raise HTTPException(status_code=400, detail="repository path is required")
+        resolved = Path(raw_path).expanduser().resolve()
+        raw_name = str(payload.get("name") or "").strip() or resolved.name
+        branch = str(payload.get("branch") or "main").strip() or "main"
+        remote = str(payload.get("remote") or "origin").strip() or "origin"
+        try:
+            repo_name = slugify(raw_name)
+            updated = reg.add_source(entry.slug, repo_name, resolved, branch=branch, remote=remote)
+            areas: list[str] | None = None
+            if payload.get("add_area"):
+                areas = add_area(updated.vault_path, repo_name)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {
+            "project": _summarize_project(updated),
+            "added": {"name": repo_name, "path": str(resolved), "branch": branch, "remote": remote},
+            "areas": areas,
+        }
+
+    @app.patch("/api/projects/{slug}/sources/{repo_name}")
+    def api_update_source(
+        slug: str,
+        repo_name: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        branch = str(payload.get("branch") or "").strip()
+        remote = payload.get("remote")
+        if not branch:
+            raise HTTPException(status_code=400, detail="branch is required")
+        try:
+            updated = reg.set_source_branch(
+                entry.slug,
+                repo_name,
+                branch,
+                remote=str(remote).strip() if remote is not None else None,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": _summarize_project(updated)}
+
+    @app.delete("/api/projects/{slug}/sources/{repo_name}")
+    def api_remove_source(slug: str, repo_name: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            updated = reg.remove_source(entry.slug, repo_name)
+        except VaultError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return {"project": _summarize_project(updated), "removed": repo_name}
+
+    @app.get("/api/projects/{slug}/git")
+    def api_git_status(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        return {"project": entry.slug, "git": vault_git_status(entry.vault_path)}
+
+    @app.put("/api/projects/{slug}/git")
+    def api_git_configure(slug: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            updated = configure_vault_git(
+                entry.vault_path,
+                remote_url=payload.get("remote_url"),
+                branch=payload.get("branch"),
+                user_name=payload.get("user_name"),
+                user_email=payload.get("user_email"),
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "git": updated}
+
+    @app.post("/api/projects/{slug}/git/pull")
+    def api_git_pull(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            res = pull_vault(entry.vault_path)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, **res, "git": vault_git_status(entry.vault_path)}
+
+    @app.post("/api/projects/{slug}/git/push")
+    def api_git_push(slug: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        message = payload.get("message") if isinstance(payload, dict) else None
+        fetch_sources = bool(payload.get("fetch_sources")) if isinstance(payload, dict) else False
+        try:
+            res = push_vault(entry, message=message, fetch_sources=fetch_sources)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, **res, "git": vault_git_status(entry.vault_path)}
+
+    # --- Live vault watcher (SSE) --------------------------------------------
+
+    @app.get("/api/projects/{slug}/watch")
+    async def api_watch_vault(slug: str, request: Request, interval: float = 1.0) -> StreamingResponse:
+        entry = _project_or_404(reg, slug)
+        poll_interval = max(0.25, min(interval, 5.0))
+
+        async def event_stream():
+            last_rev = vault_revision(entry.vault_path)
+            yield f"event: ready\ndata: {json.dumps({'revision': last_rev})}\n\n"
+            heartbeat_ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(poll_interval)
+                current_rev = vault_revision(entry.vault_path)
+                if current_rev != last_rev:
+                    last_rev = current_rev
+                    heartbeat_ticks = 0
+                    yield f"event: change\ndata: {json.dumps({'revision': current_rev})}\n\n"
+                else:
+                    heartbeat_ticks += 1
+                    if heartbeat_ticks >= 20:
+                        heartbeat_ticks = 0
+                        yield ": keepalive\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # --- Interactive PTY terminals -------------------------------------------
+
+    @app.get("/api/projects/{slug}/terminals")
+    def api_list_terminals(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        return {"project": entry.slug, "sessions": terminals.list_sessions(entry.slug)}
+
+    @app.post("/api/projects/{slug}/terminals")
+    async def api_create_terminal(
+        slug: str,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        preset_id = str(payload.get("preset") or "agy")
+        cwd = payload.get("cwd")
+        cols = int(payload.get("cols") or 100)
+        rows = int(payload.get("rows") or 30)
+        try:
+            session = terminals.create_session(
+                entry,
+                preset_id=preset_id,
+                cwd=str(cwd) if cwd else None,
+                cols=cols,
+                rows=rows,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "session": session.public_dict()}
+
+    @app.delete("/api/projects/{slug}/terminals/{session_id}")
+    def api_delete_terminal(slug: str, session_id: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        if not terminals.close_session(entry.slug, session_id):
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        return {"deleted": True, "id": session_id}
+
+    @app.websocket("/api/projects/{slug}/terminals/{session_id}/ws")
+    async def ws_terminal(websocket: WebSocket, slug: str, session_id: str) -> None:
+        if not _is_local_origin(websocket.headers.get("origin")):
+            await websocket.close(code=1008)
+            return
+
+        try:
+            entry = reg.get(slug)
+        except VaultError:
+            await websocket.close(code=1008)
+            return
+
+        session = terminals.get(entry.slug, session_id)
+        if session is None:
+            await websocket.close(code=4404)
+            return
+
+        await websocket.accept()
+        replay, queue = session.subscribe()
+
+        async def _send_output() -> None:
+            try:
+                if replay:
+                    await websocket.send_bytes(replay)
+                while True:
+                    chunk = await queue.get()
+                    if chunk is None:
+                        await websocket.send_text(
+                            json.dumps({"type": "exit", "exit_code": session.exit_code})
+                        )
+                        return
+                    await websocket.send_bytes(chunk)
+            except (WebSocketDisconnect, RuntimeError):
+                return
+
+        sender = asyncio.create_task(_send_output())
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    session.write(msg["bytes"])
+                elif msg.get("text") is not None:
+                    raw = msg["text"]
+                    if raw.startswith("{"):
+                        try:
+                            ctrl = json.loads(raw)
+                            if isinstance(ctrl, dict) and ctrl.get("type") == "resize":
+                                session.resize(int(ctrl.get("cols", 100)), int(ctrl.get("rows", 30)))
+                                continue
+                            if isinstance(ctrl, dict) and ctrl.get("type") == "input":
+                                session.write(str(ctrl.get("data", "")).encode("utf-8"))
+                                continue
+                        except (ValueError, TypeError):
+                            pass
+                    session.write(raw.encode("utf-8"))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            session.unsubscribe(queue)
+            sender.cancel()
+            try:
+                await sender
+            except asyncio.CancelledError:
+                pass
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str) -> FileResponse:
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (STATIC_DIR / full_path).resolve()
+        if candidate.is_file() and candidate.is_relative_to(STATIC_DIR.resolve()):
+            return FileResponse(candidate)
+        return FileResponse(STATIC_DIR / "index.html")
 
     return app

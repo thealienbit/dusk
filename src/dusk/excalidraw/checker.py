@@ -10,7 +10,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterator
 
-from dusk.excalidraw import cardlib, exlib, legend, uilib
+from dusk.excalidraw import cardlib, exlib, legend, templates, uilib
 from dusk.excalidraw.exlib import Diagram
 
 DEFAULT_SP = 1.3
@@ -37,6 +37,7 @@ def _module_import_env(diagrams_dir: Path) -> Iterator[None]:
         "uilib": uilib,
         "cardlib": cardlib,
         "legend": legend,
+        "templates": templates,
     }
     previous_mods: dict[str, ModuleType | None] = {}
     for name, mod in shorthands.items():
@@ -70,6 +71,7 @@ def load_frame_module(diagrams_dir: Path, module_name: str) -> ModuleType:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load diagram module: {module_path}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[unique_name] = mod
     with _module_import_env(diagrams_dir):
         spec.loader.exec_module(mod)
     return mod
@@ -87,14 +89,27 @@ def build_diagram(
     exlib.random.seed(seed)
     d = Diagram(sp=sp, ss=ss, fs=fs)
     y = 0.0
+    loaded_names: list[str] = []
     with _module_import_env(diagrams_dir):
-        for name in module_names:
-            mod = load_frame_module(diagrams_dir, name)
-            if not hasattr(mod, "build"):
-                raise ValueError(f"diagram module {name!r} has no build(d, ox, oy) function")
-            mod.build(d, 0, y)
-            height = getattr(mod, "H", 1200)
-            y += height + 200
+        try:
+            for name in module_names:
+                mod = load_frame_module(diagrams_dir, name)
+                loaded_names.append(mod.__name__)
+                if not hasattr(mod, "build"):
+                    raise ValueError(f"diagram module {name!r} has no build(d, ox, oy) function")
+                result = mod.build(d, 0, y)
+                if (
+                    isinstance(result, tuple)
+                    and len(result) == 2
+                    and isinstance(result[1], (int, float))
+                ):
+                    height = float(result[1])
+                else:
+                    height = float(getattr(mod, "H", 1200))
+                y += height + 200
+        finally:
+            for mod_name in loaded_names:
+                sys.modules.pop(mod_name, None)
     return d
 
 

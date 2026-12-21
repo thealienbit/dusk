@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from dusk.constants import get_registry_path
-from dusk.core.vault import Vault, VaultError, slugify, write_atomic
+from dusk.core.vault import SourceSpec, Vault, VaultError, slugify, write_atomic
 
 
 class RegistryError(VaultError):
@@ -21,14 +21,26 @@ class ProjectEntry:
     slug: str
     name: str
     vault_path: Path
-    sources: dict[str, Path] = dataclasses.field(default_factory=dict)
+    source_configs: dict[str, SourceSpec] = dataclasses.field(default_factory=dict)
     created_at: str = dataclasses.field(default_factory=lambda: dt.date.today().isoformat())
+
+    @property
+    def sources(self) -> dict[str, Path]:
+        """Backward-compatible map of repo_name -> Path."""
+        return {k: spec.path for k, spec in self.source_configs.items()}
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "vault_path": str(self.vault_path),
-            "sources": {k: str(v) for k, v in sorted(self.sources.items())},
+            "sources": {
+                k: {
+                    "path": str(spec.path),
+                    "branch": spec.branch,
+                    "remote": spec.remote,
+                }
+                for k, spec in sorted(self.source_configs.items())
+            },
             "created_at": self.created_at,
         }
 
@@ -38,7 +50,15 @@ class ProjectEntry:
             "name": self.name,
             "vault_path": str(self.vault_path),
             "vault_exists": self.vault_path.is_dir(),
-            "sources": {k: str(v) for k, v in sorted(self.sources.items())},
+            "sources": {k: str(spec.path) for k, spec in sorted(self.source_configs.items())},
+            "source_details": {
+                k: {
+                    "path": str(spec.path),
+                    "branch": spec.branch,
+                    "remote": spec.remote,
+                }
+                for k, spec in sorted(self.source_configs.items())
+            },
             "created_at": self.created_at,
             "active": active,
         }
@@ -46,18 +66,30 @@ class ProjectEntry:
     def open_vault(self) -> Vault:
         if not self.vault_path.is_dir():
             raise RegistryError(f"vault directory for {self.slug!r} does not exist: {self.vault_path}")
-        return Vault(self.vault_path, self.sources)
+        return Vault(self.vault_path, self.source_configs)
 
     @classmethod
     def from_dict(cls, slug: str, data: dict[str, Any]) -> ProjectEntry:
+        raw_sources = data.get("sources") or {}
+        configs: dict[str, SourceSpec] = {}
+        for k, v in raw_sources.items():
+            if isinstance(v, dict):
+                configs[k] = SourceSpec(
+                    path=Path(v["path"]).expanduser().resolve(),
+                    branch=str(v.get("branch") or "main"),
+                    remote=str(v.get("remote") or "origin"),
+                )
+            else:
+                configs[k] = SourceSpec(
+                    path=Path(str(v)).expanduser().resolve(),
+                    branch="main",
+                    remote="origin",
+                )
         return cls(
             slug=slug,
             name=str(data.get("name") or slug),
             vault_path=Path(data["vault_path"]).expanduser().resolve(),
-            sources={
-                k: Path(v).expanduser().resolve()
-                for k, v in (data.get("sources") or {}).items()
-            },
+            source_configs=configs,
             created_at=str(data.get("created_at") or dt.date.today().isoformat()),
         )
 
@@ -118,19 +150,51 @@ class Registry:
         self._write_raw(raw)
         return entry
 
-    def add_source(self, slug: str, repo_name: str, repo_path: Path) -> ProjectEntry:
+    def add_source(
+        self,
+        slug: str,
+        repo_name: str,
+        repo_path: Path,
+        branch: str = "main",
+        remote: str = "origin",
+    ) -> ProjectEntry:
         entry = self.get(slug)
         resolved = repo_path.expanduser().resolve()
         if not resolved.is_dir():
             raise RegistryError(f"source path does not exist: {resolved}")
-        entry.sources[repo_name] = resolved
+        clean_branch = branch.strip() or "main"
+        clean_remote = remote.strip() or "origin"
+        entry.source_configs[repo_name] = SourceSpec(
+            path=resolved, branch=clean_branch, remote=clean_remote
+        )
+        return self.upsert(entry)
+
+    def set_source_branch(
+        self,
+        slug: str,
+        repo_name: str,
+        branch: str,
+        remote: str | None = None,
+    ) -> ProjectEntry:
+        entry = self.get(slug)
+        spec = entry.source_configs.get(repo_name)
+        if spec is None:
+            raise RegistryError(f"source {repo_name!r} is not registered on project {entry.slug!r}")
+        clean_branch = branch.strip()
+        if not clean_branch:
+            raise RegistryError("tracked branch name cannot be empty")
+        entry.source_configs[repo_name] = SourceSpec(
+            path=spec.path,
+            branch=clean_branch,
+            remote=(remote.strip() if remote is not None else spec.remote) or "origin",
+        )
         return self.upsert(entry)
 
     def remove_source(self, slug: str, repo_name: str) -> ProjectEntry:
         entry = self.get(slug)
-        if repo_name not in entry.sources:
+        if repo_name not in entry.source_configs:
             raise RegistryError(f"source {repo_name!r} is not registered on project {entry.slug!r}")
-        del entry.sources[repo_name]
+        del entry.source_configs[repo_name]
         return self.upsert(entry)
 
     def match_path(self, target: Path) -> ProjectEntry | None:
