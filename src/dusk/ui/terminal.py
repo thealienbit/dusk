@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pty
+import re
 import shutil
 import signal
 import struct
@@ -39,6 +40,7 @@ PROMPT_CHUNK_CHARS = 200
 PROMPT_CHUNK_PAUSE = 0.002
 PROMPT_ENTER_DELAY = 0.05
 WRITE_STALL_TIMEOUT = 10.0
+ENTER_NEEDS_SPACE = re.compile(r"""(\\|(^|\s)@("[^"]*"|\S+))$""")
 
 
 def prompt_keystrokes(text: str) -> str:
@@ -49,8 +51,9 @@ def prompt_keystrokes(text: str) -> str:
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").rstrip()
     keys = "".join(ch for ch in text if ch == "\n" or unicodedata.category(ch) != "Cc")
-    # A backslash right before Enter means "new line" to Claude Code
-    return f"{keys} " if keys.endswith("\\") else keys
+    # Right before Enter, a backslash means "new line" to Claude Code, and a file path keeps
+    # OpenCode's file list open, where Enter picks from the list. A space avoids both.
+    return f"{keys} " if ENTER_NEEDS_SPACE.search(keys) else keys
 
 
 @dataclass(frozen=True)

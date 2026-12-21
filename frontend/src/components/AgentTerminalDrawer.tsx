@@ -453,7 +453,11 @@ export function AgentTerminalDrawer({
     () => sessions.find((s) => s.id === activeId) || null,
     [sessions, activeId]
   );
-  const promptProfile = activeSession?.alive ? agentProfile(activeSession.preset) : null;
+  const promptProfile = useMemo(
+    () =>
+      activeSession?.alive ? agentProfile(activeSession.preset, activeSession.label) : null,
+    [activeSession?.alive, activeSession?.preset, activeSession?.label]
+  );
   const usesAgentInput = Boolean(activeId && agentInputIds.has(activeId));
 
   useEffect(() => setConnection("connecting"), [activeId, reconnects]);

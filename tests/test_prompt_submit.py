@@ -84,6 +84,10 @@ def _received(repo: Path) -> bytes:
         ("\x1b[31mred\x07\x7f\x85", "[31mred"),
         ("naïve 日本 👍", "naïve 日本 👍"),
         ("path C:\\", "path C:\\ "),
+        ("read @src/app.py", "read @src/app.py "),
+        ('@"my notes.md"\n', '@"my notes.md" '),
+        ("@src/app.py explain", "@src/app.py explain"),
+        ("mail me@example.com", "mail me@example.com"),
         ("  \n ", ""),
     ],
 )
