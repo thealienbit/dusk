@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Check, FolderGit2, FolderOpen, GitBranch, Plus, Trash2 } from "lucide-react";
-import { api, type ProjectSummary, type SourceDetail } from "../api";
+import { Check, FolderGit2, GitBranch, Plus, Trash2 } from "lucide-react";
+import {
+  api,
+  type DiscoveredGitRepo,
+  type ProjectSummary,
+  type SourceDetail,
+  type WorktreeInfo,
+} from "../api";
+import { RepoPathPicker } from "../components/RepoPathPicker";
 import { useProjectHistory } from "./ProjectLayout";
 
 function suggestNameFromPath(rawPath: string): string {
@@ -19,6 +26,9 @@ export function SourcesView() {
   const { refreshTree } = useProjectHistory();
 
   const [project, setProject] = useState<ProjectSummary | null>(null);
+  const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
+  const [discoveredRepos, setDiscoveredRepos] = useState<DiscoveredGitRepo[]>([]);
+  const [loadingRepos, setLoadingRepos] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [repoPath, setRepoPath] = useState("");
   const [repoName, setRepoName] = useState("");
@@ -43,14 +53,24 @@ export function SourcesView() {
     setBranchDrafts(drafts);
   };
 
+  const loadDiscoveredRepos = (refresh = false) => {
+    setLoadingRepos(true);
+    api
+      .discoverGitRepos(refresh)
+      .then((res) => setDiscoveredRepos(res.repos || []))
+      .catch(() => {})
+      .finally(() => setLoadingRepos(false));
+  };
+
   useEffect(() => {
     let active = true;
     setError(null);
-    api
-      .dashboard(slug)
-      .then((res) => {
+    loadDiscoveredRepos(false);
+    Promise.all([api.dashboard(slug), api.projectWorktrees(slug).catch(() => ({ repos: {} }))])
+      .then(([res, wtRes]) => {
         if (!active) return;
         setProject(res.project);
+        setWorktreesByRepo(wtRes.repos || {});
         hydrateDrafts(res.project);
       })
       .catch((err: Error) => {
@@ -100,6 +120,10 @@ export function SourcesView() {
       });
       setProject(res.project);
       hydrateDrafts(res.project);
+      api
+        .projectWorktrees(slug)
+        .then((wt) => setWorktreesByRepo(wt.repos || {}))
+        .catch(() => {});
       setRepoPath("");
       setRepoName("");
       setRepoBranch("main");
@@ -198,74 +222,105 @@ export function SourcesView() {
             {entries.map(([name, detail]) => {
               const draft = branchDrafts[name] ?? detail.branch;
               const isModified = draft.trim() !== detail.branch && draft.trim().length > 0;
+              const worktrees = worktreesByRepo[name] || [];
               return (
-                <div
-                  key={name}
-                  className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <FolderGit2 className="h-4 w-4 shrink-0 text-neutral-400" />
-                    <div className="min-w-0">
-                      <div className="font-mono text-sm font-medium text-neutral-950 dark:text-neutral-50">
-                        {name}
-                      </div>
-                      <div className="truncate font-mono text-xs text-neutral-500">
-                        {detail.path}
+                <div key={name} className="px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <FolderGit2 className="h-4 w-4 shrink-0 text-neutral-400" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-medium text-neutral-950 dark:text-neutral-50">
+                            {name}
+                          </span>
+                          {worktrees.length > 1 && (
+                            <span className="rounded-full bg-neutral-100 px-2 py-0.5 font-mono text-[10px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                              {worktrees.length} worktrees
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-xs text-neutral-500">
+                          {detail.path}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <div className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 dark:border-neutral-800 dark:bg-neutral-950">
-                      <GitBranch className="h-3.5 w-3.5 text-neutral-400" />
-                      <span className="font-mono text-[11px] text-neutral-400">
-                        {detail.remote}/
-                      </span>
-                      <input
-                        type="text"
-                        value={draft}
-                        onChange={(e) =>
-                          setBranchDrafts((prev) => ({ ...prev, [name]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && isModified) {
-                            e.preventDefault();
-                            void handleSaveBranch(name);
+                    <div className="flex shrink-0 items-center gap-2">
+                      <div className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 dark:border-neutral-800 dark:bg-neutral-950">
+                        <GitBranch className="h-3.5 w-3.5 text-neutral-400" />
+                        <span className="font-mono text-[11px] text-neutral-400">
+                          {detail.remote}/
+                        </span>
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) =>
+                            setBranchDrafts((prev) => ({ ...prev, [name]: e.target.value }))
                           }
-                        }}
-                        aria-label={`Tracked branch for ${name}`}
-                        className="w-24 bg-transparent font-mono text-xs text-neutral-900 focus:outline-none dark:text-neutral-100"
-                      />
-                    </div>
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && isModified) {
+                              e.preventDefault();
+                              void handleSaveBranch(name);
+                            }
+                          }}
+                          aria-label={`Tracked branch for ${name}`}
+                          className="w-24 bg-transparent font-mono text-xs text-neutral-900 focus:outline-none dark:text-neutral-100"
+                        />
+                      </div>
 
-                    {isModified && (
+                      {isModified && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveBranch(name)}
+                          disabled={savingBranch === name}
+                          className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                        >
+                          {savingBranch === name ? "Saving…" : "Save"}
+                        </button>
+                      )}
+
+                      {savedBranch === name && !isModified && (
+                        <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                          <Check className="h-3 w-3" />
+                        </span>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => void handleSaveBranch(name)}
-                        disabled={savingBranch === name}
-                        className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950"
+                        onClick={() => void handleRemove(name)}
+                        disabled={removing === name}
+                        title={`Remove ${name}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400"
                       >
-                        {savingBranch === name ? "Saving…" : "Save"}
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {removing === name ? "Removing…" : "Remove"}
                       </button>
-                    )}
-
-                    {savedBranch === name && !isModified && (
-                      <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-                        <Check className="h-3 w-3" />
-                      </span>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => void handleRemove(name)}
-                      disabled={removing === name}
-                      title={`Remove ${name}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {removing === name ? "Removing…" : "Remove"}
-                    </button>
+                    </div>
                   </div>
+
+                  {worktrees.length > 1 && (
+                    <div className="mt-3 ml-7 space-y-1 border-l border-neutral-200 pl-3 dark:border-neutral-800">
+                      {worktrees.map((wt) => (
+                        <div
+                          key={wt.path}
+                          className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400"
+                        >
+                          <GitBranch className="h-3 w-3 shrink-0 text-neutral-400" />
+                          <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
+                            {wt.branch || (wt.detached ? "detached" : wt.name)}
+                          </span>
+                          {wt.is_main && (
+                            <span className="rounded bg-neutral-100 px-1.5 py-0.2 font-mono text-[10px] text-neutral-500 dark:bg-neutral-800">
+                              root
+                            </span>
+                          )}
+                          <span className="truncate font-mono text-[11px] text-neutral-400">
+                            {wt.path}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -287,23 +342,22 @@ export function SourcesView() {
               <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
                 Local repository folder
               </label>
-              <div className="mt-1.5 flex gap-2">
-                <input
-                  type="text"
+              <div className="mt-1.5">
+                <RepoPathPicker
                   value={repoPath}
-                  onChange={(e) => handlePathChange(e.target.value)}
-                  placeholder="Choose a folder or paste path…"
-                  className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                  onChange={handlePathChange}
+                  onSelectRepo={(repo) => {
+                    setRepoPath(repo.path);
+                    if (!nameTouched) setRepoName(repo.slug);
+                    setRepoBranch(repo.default_branch || "main");
+                  }}
+                  onBrowse={() => void handleBrowse()}
+                  browsing={picking}
+                  repos={discoveredRepos}
+                  loadingRepos={loadingRepos}
+                  onRefreshRepos={() => loadDiscoveredRepos(true)}
+                  excludePaths={entries.map(([, d]) => d.path)}
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleBrowse()}
-                  disabled={picking}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  {picking ? "Opening…" : "Browse…"}
-                </button>
               </div>
             </div>
 

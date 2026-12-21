@@ -10,10 +10,12 @@ import {
 import {
   FileText,
   FolderGit2,
+  GitBranch,
   Maximize2,
   Minimize2,
   PenTool,
   Plus,
+  RefreshCw,
   RotateCw,
   ShieldCheck,
   Sparkles,
@@ -24,7 +26,9 @@ import {
   api,
   type TerminalPreset,
   type TerminalSessionInfo,
+  type WorktreeInfo,
 } from "../api";
+import { subscribeDuskCommands } from "../keybindings";
 import type { XtermHandle } from "./XtermPane";
 
 const XtermPane = lazy(() => import("./XtermPane"));
@@ -35,8 +39,11 @@ interface AgentTerminalDrawerProps {
   sources: Record<string, string>;
   activePagePath: string | null;
   theme: "light" | "dark";
+  isActivePane?: boolean;
+  onFocusPane?: () => void;
   onClose: () => void;
   onSessionCountChange?: (count: number) => void;
+  onToast?: (message: string) => void;
 }
 
 const WIDTH_STORAGE_KEY = "dusk.terminal.width";
@@ -62,20 +69,31 @@ function loadStoredPreset(): string {
   }
 }
 
+function formatWorktreeOption(wt: WorktreeInfo): string {
+  const branch = wt.branch || (wt.detached ? `detached @ ${wt.head || "?"}` : wt.name);
+  const tag = wt.is_main ? "main" : wt.name;
+  return `${branch} (${tag})`;
+}
+
 export function AgentTerminalDrawer({
   slug,
   projectName,
   sources,
   activePagePath,
   theme,
+  isActivePane = false,
+  onFocusPane,
   onClose,
   onSessionCountChange,
+  onToast,
 }: AgentTerminalDrawerProps) {
   const [presets, setPresets] = useState<TerminalPreset[]>([]);
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [selectedPreset, setSelectedPreset] = useState<string>(loadStoredPreset);
-  const [selectedCwd, setSelectedCwd] = useState<string>("");
+  const [selectedRepo, setSelectedRepo] = useState<string>("");
+  const [selectedWorktree, setSelectedWorktree] = useState<string>("");
+  const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +103,7 @@ export function AgentTerminalDrawer({
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<XtermHandle | null>(null);
 
-  const cwdOptions = useMemo(() => {
+  const repoOptions = useMemo(() => {
     const items = Object.entries(sources).map(([name, path]) => ({
       value: name,
       label: name,
@@ -95,11 +113,49 @@ export function AgentTerminalDrawer({
     return items;
   }, [sources]);
 
+  const refreshWorktrees = useCallback(() => {
+    if (!slug) return;
+    api
+      .projectWorktrees(slug)
+      .then((res) => setWorktreesByRepo(res.repos || {}))
+      .catch(() => {
+        // ignore
+      });
+  }, [slug]);
+
   useEffect(() => {
-    if (!selectedCwd || !cwdOptions.some((o) => o.value === selectedCwd)) {
-      setSelectedCwd(cwdOptions[0]?.value || "vault");
+    refreshWorktrees();
+  }, [refreshWorktrees, sources]);
+
+  useEffect(() => {
+    if (launcherOpen) refreshWorktrees();
+  }, [launcherOpen, refreshWorktrees]);
+
+  useEffect(() => {
+    if (!selectedRepo || !repoOptions.some((o) => o.value === selectedRepo)) {
+      setSelectedRepo(repoOptions[0]?.value || "vault");
     }
-  }, [cwdOptions, selectedCwd]);
+  }, [repoOptions, selectedRepo]);
+
+  const activeRepoWorktrees = useMemo(
+    () => (selectedRepo && selectedRepo !== "vault" ? worktreesByRepo[selectedRepo] || [] : []),
+    [selectedRepo, worktreesByRepo]
+  );
+
+  useEffect(() => {
+    if (selectedRepo === "vault" || activeRepoWorktrees.length === 0) {
+      setSelectedWorktree("");
+      return;
+    }
+    if (!selectedWorktree || !activeRepoWorktrees.some((w) => w.path === selectedWorktree)) {
+      setSelectedWorktree(activeRepoWorktrees[0].path);
+    }
+  }, [selectedRepo, activeRepoWorktrees, selectedWorktree]);
+
+  const resolvedLaunchCwd = useMemo(() => {
+    if (selectedRepo === "vault") return "vault";
+    return selectedWorktree || selectedRepo || undefined;
+  }, [selectedRepo, selectedWorktree]);
 
   useEffect(() => {
     onSessionCountChange?.(sessions.filter((s) => s.alive).length);
@@ -188,7 +244,7 @@ export function AgentTerminalDrawer({
       try {
         const res = await api.createTerminal(slug, {
           preset: presetId,
-          cwd: cwdOverride || selectedCwd || undefined,
+          cwd: cwdOverride || resolvedLaunchCwd || undefined,
         });
         setSessions((prev) => [...prev, res.session]);
         setActiveId(res.session.id);
@@ -200,7 +256,7 @@ export function AgentTerminalDrawer({
         setLaunching(false);
       }
     },
-    [slug, selectedCwd]
+    [slug, resolvedLaunchCwd]
   );
 
   const closeSession = useCallback(
@@ -224,7 +280,7 @@ export function AgentTerminalDrawer({
   const restartSession = useCallback(
     async (session: TerminalSessionInfo) => {
       await closeSession(session.id);
-      await launchTerminal(session.preset, session.cwd_label);
+      await launchTerminal(session.preset, session.cwd);
     },
     [closeSession, launchTerminal]
   );
@@ -239,6 +295,50 @@ export function AgentTerminalDrawer({
     if (!handleRef.current) return;
     handleRef.current.sendText(text);
   }, []);
+
+  // Subscribe to tmux/Neovim-style terminal keybinding commands
+  useEffect(() => {
+    return subscribeDuskCommands((cmd) => {
+      if (cmd.type === "terminal:new") {
+        setLauncherOpen((o) => !o);
+        return;
+      }
+      if (cmd.type === "terminal:zoom") {
+        setMaximized((m) => !m);
+        return;
+      }
+      if (cmd.type === "terminal:focus") {
+        onFocusPane?.();
+        window.setTimeout(() => handleRef.current?.focus(), 20);
+        return;
+      }
+      if (cmd.type === "terminal:cycle") {
+        if (sessions.length <= 1) return;
+        const idx = sessions.findIndex((s) => s.id === activeId);
+        const nextIdx = (Math.max(0, idx) + cmd.delta + sessions.length) % sessions.length;
+        setActiveId(sessions[nextIdx].id);
+        return;
+      }
+      if (cmd.type === "terminal:index") {
+        const target = sessions[cmd.index];
+        if (target) setActiveId(target.id);
+        return;
+      }
+      if (cmd.type === "terminal:close-active") {
+        if (activeId) void closeSession(activeId);
+        return;
+      }
+      if (cmd.type === "terminal:send") {
+        if (handleRef.current) {
+          handleRef.current.sendText(cmd.text);
+          onFocusPane?.();
+          if (cmd.toast) onToast?.(cmd.toast);
+        } else {
+          onToast?.("Launch a terminal tab first");
+        }
+      }
+    });
+  }, [sessions, activeId, closeSession, onFocusPane, onToast]);
 
   const quickActions = useMemo(() => {
     const actions = [
@@ -279,7 +379,12 @@ export function AgentTerminalDrawer({
   return (
     <aside
       style={drawerWidthStyle}
-      className="relative flex h-screen shrink-0 flex-col border-l border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[#0a0a0a]"
+      onMouseDownCapture={() => onFocusPane?.()}
+      className={`relative flex h-screen shrink-0 flex-col bg-white dark:bg-[#0a0a0a] ${
+        isActivePane
+          ? "border-l-2 border-l-[#ff9e64]"
+          : "border-l border-neutral-200 dark:border-neutral-800"
+      }`}
     >
       {/* Drag-to-resize handle on the left border */}
       <div
@@ -312,7 +417,8 @@ export function AgentTerminalDrawer({
                 <div
                   key={s.id}
                   onClick={() => setActiveId(s.id)}
-                  className={`group flex max-w-[170px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
+                  title={`${s.label} — ${s.cwd}`}
+                  className={`group flex max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
                     isActive
                       ? "border-neutral-300 bg-white font-medium text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
                       : "border-transparent text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
@@ -383,7 +489,7 @@ export function AgentTerminalDrawer({
 
       {/* Inline launcher popover when "+ New" is clicked */}
       {launcherOpen && (
-        <div className="border-b border-neutral-200 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/80">
+        <div className="space-y-2 border-b border-neutral-200 bg-neutral-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/80">
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedPreset}
@@ -402,12 +508,12 @@ export function AgentTerminalDrawer({
             <div className="flex items-center gap-1">
               <FolderGit2 className="h-3.5 w-3.5 text-neutral-400" />
               <select
-                value={selectedCwd}
-                onChange={(e) => setSelectedCwd(e.target.value)}
-                aria-label="Working directory"
-                className="max-w-[150px] rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-700 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300"
+                value={selectedRepo}
+                onChange={(e) => setSelectedRepo(e.target.value)}
+                aria-label="Source repository"
+                className="max-w-[140px] rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-700 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300"
               >
-                {cwdOptions.map((opt) => (
+                {repoOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -415,10 +521,37 @@ export function AgentTerminalDrawer({
               </select>
             </div>
 
+            {activeRepoWorktrees.length > 0 && (
+              <div className="flex min-w-0 items-center gap-1">
+                <GitBranch className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                <select
+                  value={selectedWorktree}
+                  onChange={(e) => setSelectedWorktree(e.target.value)}
+                  aria-label="Git worktree"
+                  className="max-w-[190px] rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-700 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300"
+                >
+                  {activeRepoWorktrees.map((wt) => (
+                    <option key={wt.path} value={wt.path}>
+                      {formatWorktreeOption(wt)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={refreshWorktrees}
+              title="Refresh worktrees"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
+
             <button
               type="button"
               disabled={launching}
-              onClick={() => launchTerminal(selectedPreset, selectedCwd)}
+              onClick={() => launchTerminal(selectedPreset, resolvedLaunchCwd)}
               className="ml-auto inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
             >
               {launching ? "Starting…" : "Launch"}
@@ -430,6 +563,15 @@ export function AgentTerminalDrawer({
       {/* Slim quick-action bar when a live session is active */}
       {activeSession && (
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-neutral-200/80 bg-neutral-50/50 px-2.5 py-1.5 dark:border-neutral-800/80 dark:bg-neutral-950">
+          <button
+            type="button"
+            disabled={!activeSession.alive}
+            onClick={() => insertPrompt("\x1b")}
+            title="Send Esc (\x1b) to terminal (tip: Ctrl+[ also sends Esc)"
+            className="inline-flex shrink-0 items-center rounded-md border border-neutral-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            Esc
+          </button>
           {quickActions.map((action) => {
             const Icon = action.icon;
             return (
@@ -501,21 +643,56 @@ export function AgentTerminalDrawer({
                 </p>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
-                  Working Directory
-                </label>
-                <select
-                  value={selectedCwd}
-                  onChange={(e) => setSelectedCwd(e.target.value)}
-                  className="w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-800 focus:border-neutral-400 focus:outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200"
-                >
-                  {cwdOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label} — {opt.hint}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
+                      Repository
+                    </label>
+                    <button
+                      type="button"
+                      onClick={refreshWorktrees}
+                      title="Refresh discovered worktrees"
+                      className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                  <select
+                    value={selectedRepo}
+                    onChange={(e) => setSelectedRepo(e.target.value)}
+                    className="w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-800 focus:border-neutral-400 focus:outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    {repoOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} — {opt.hint}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {activeRepoWorktrees.length > 0 && (
+                  <div className="space-y-1">
+                    <label className="flex items-center justify-between text-[11px] font-medium tracking-wider text-neutral-400 uppercase">
+                      <span>Worktree / Branch</span>
+                      <span className="font-mono text-[10px] normal-case text-neutral-400">
+                        {activeRepoWorktrees.length} available
+                      </span>
+                    </label>
+                    <select
+                      value={selectedWorktree}
+                      onChange={(e) => setSelectedWorktree(e.target.value)}
+                      className="w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-800 focus:border-neutral-400 focus:outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200"
+                    >
+                      {activeRepoWorktrees.map((wt) => (
+                        <option key={wt.path} value={wt.path}>
+                          {formatWorktreeOption(wt)} — {wt.path}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -528,7 +705,7 @@ export function AgentTerminalDrawer({
                       key={preset.id}
                       type="button"
                       disabled={!preset.available || launching}
-                      onClick={() => launchTerminal(preset.id, selectedCwd)}
+                      onClick={() => launchTerminal(preset.id, resolvedLaunchCwd)}
                       className="flex items-center justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2 text-left transition hover:border-neutral-400 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-neutral-800 dark:bg-neutral-900/70 dark:hover:border-neutral-600 dark:hover:bg-neutral-900"
                     >
                       <div className="min-w-0">

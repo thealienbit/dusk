@@ -17,14 +17,39 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, Web
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from dusk.constants import APP_NAME, __version__
+from dusk.constants import APP_NAME, __version__, get_home
 from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.core.parser import IGNORED_PARTS, link_targets, load_pages, resolve_link
+from dusk.core.runtime import (
+    init_shared_envs,
+    read_service_logs,
+    read_shared_env_text,
+    runtime_down,
+    runtime_restart,
+    runtime_status as get_runtime_status,
+    runtime_stop,
+    runtime_switch,
+    runtime_up,
+    service_log_path,
+    write_shared_env_text,
+)
+from dusk.core.settings import detect_neovim, load_settings, save_settings
 from dusk.core.vault import VaultError, parse_text, slugify, split_text
+from dusk.core.worktrees import discover_local_git_repos
 from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
-from dusk.registry import ProjectEntry, Registry
-from dusk.scaffold import add_area
+from dusk.registry import ProjectEntry, Registry, SourceSpec
+from dusk.scaffold import add_area, init_project
+from dusk.ui.source_code import (
+    list_repo_dir,
+    list_repo_worktrees,
+    read_repo_diff,
+    read_repo_file,
+    repo_git_changes,
+    repo_revision,
+    resolve_worktree_spec,
+    search_repo_files,
+)
 from dusk.ui.terminal import TerminalManager, detect_terminal_presets, vault_revision
 
 
@@ -88,6 +113,21 @@ def _project_or_404(registry: Registry, slug: str) -> ProjectEntry:
         return entry
     except VaultError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+def _source_or_404(entry: ProjectEntry, repo_name: str) -> SourceSpec:
+    spec = entry.source_configs.get(repo_name)
+    if spec is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Source repository '{repo_name}' is not linked to project '{entry.slug}'",
+        )
+    if not spec.path.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Source repository directory missing on disk: {spec.path}",
+        )
+    return spec
 
 
 def _build_tree(vault_root: Path) -> list[dict[str, Any]]:
@@ -246,18 +286,115 @@ def create_app(
     def api_terminal_presets() -> dict[str, Any]:
         return {"presets": detect_terminal_presets()}
 
-    @app.post("/api/system/pick-folder")
-    def api_pick_folder() -> dict[str, Any]:
+    @app.get("/api/settings")
+    def api_get_settings() -> dict[str, Any]:
+        settings = load_settings()
+        nvim = detect_neovim(str(settings["editor"].get("neovim_binary") or ""))
+        return {
+            "settings": settings,
+            "neovim": nvim,
+            "dusk_home": str(get_home()),
+            "version": __version__,
+        }
+
+    @app.put("/api/settings")
+    def api_put_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:
-            chosen = _pick_local_folder("Select source repository folder")
+            updated = save_settings(payload)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        nvim = detect_neovim(str(updated["editor"].get("neovim_binary") or ""))
+        return {
+            "settings": updated,
+            "neovim": nvim,
+            "dusk_home": str(get_home()),
+            "version": __version__,
+        }
+
+    @app.post("/api/system/pick-folder")
+    def api_pick_folder(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+        prompt = "Select folder"
+        if isinstance(payload, dict) and payload.get("prompt"):
+            prompt = str(payload["prompt"])
+        try:
+            chosen = _pick_local_folder(prompt)
         except RuntimeError as error:
             raise HTTPException(status_code=500, detail=str(error)) from error
         return {"path": chosen, "cancelled": chosen is None}
+
+    @app.get("/api/system/git-repos")
+    async def api_discover_git_repos(refresh: bool = False) -> dict[str, Any]:
+        repos = await asyncio.to_thread(discover_local_git_repos, use_cache=not refresh)
+        return {"repos": repos}
 
     @app.get("/api/projects")
     def api_projects() -> dict[str, Any]:
         entries = reg.list_projects()
         return {"projects": [_summarize_project(e) for e in entries]}
+
+    @app.post("/api/projects")
+    def api_create_project(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        raw_name = str(payload.get("name") or "").strip()
+        raw_vault_path = str(payload.get("vault_path") or "").strip()
+        init_git_flag = bool(payload.get("init_git", True))
+        raw_areas = payload.get("areas")
+        areas = [str(a).strip() for a in raw_areas if str(a).strip()] if isinstance(raw_areas, list) else None
+
+        sources_map: dict[str, Path] = {}
+        branch_overrides: list[tuple[str, str, str]] = []
+        raw_sources = payload.get("sources") or []
+        if not isinstance(raw_sources, list):
+            raise HTTPException(status_code=400, detail="sources must be a list")
+
+        for item in raw_sources:
+            if not isinstance(item, dict):
+                continue
+            src_path_raw = str(item.get("path") or "").strip()
+            if not src_path_raw:
+                continue
+            resolved = Path(src_path_raw).expanduser().resolve()
+            if not resolved.is_dir():
+                raise HTTPException(status_code=400, detail=f"Source folder does not exist: {resolved}")
+            src_name_raw = str(item.get("name") or "").strip() or resolved.name
+            try:
+                src_slug = slugify(src_name_raw)
+            except VaultError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            sources_map[src_slug] = resolved
+            branch = str(item.get("branch") or "main").strip() or "main"
+            remote = str(item.get("remote") or "origin").strip() or "origin"
+            if branch != "main" or remote != "origin":
+                branch_overrides.append((src_slug, branch, remote))
+
+        if not raw_name:
+            if sources_map:
+                raw_name = next(iter(sources_map.keys()))
+            elif raw_vault_path:
+                raw_name = Path(raw_vault_path).expanduser().resolve().name
+            else:
+                raise HTTPException(status_code=400, detail="Project name is required")
+
+        try:
+            result = init_project(
+                registry=reg,
+                name=raw_name,
+                vault_path=Path(raw_vault_path).expanduser().resolve() if raw_vault_path else None,
+                sources=sources_map or None,
+                areas=areas,
+                init_git=init_git_flag,
+                auto_detect_source=False,
+            )
+            entry = result.project
+            for src_slug, branch, remote in branch_overrides:
+                entry = reg.set_source_branch(entry.slug, src_slug, branch, remote=remote)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+        return {
+            "project": _summarize_project(entry),
+            "attached": result.attached,
+            "git_initialized": result.git_initialized,
+        }
 
     @app.get("/api/projects/{slug}/dashboard")
     def api_dashboard(slug: str) -> dict[str, Any]:
@@ -546,6 +683,140 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(error)) from error
         return {"project": _summarize_project(updated), "removed": repo_name}
 
+    # --- Read-only Source Code browser & Git Diff viewer ---------------------
+
+    @app.get("/api/projects/{slug}/worktrees")
+    def api_project_worktrees(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        repos: dict[str, list[dict[str, Any]]] = {}
+        for repo_name, spec in entry.source_configs.items():
+            repos[repo_name] = list_repo_worktrees(spec.path) if spec.path.is_dir() else []
+        return {"project": entry.slug, "repos": repos}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/tree")
+    def api_source_tree(
+        slug: str,
+        repo_name: str,
+        dir: str = "",
+        include_ignored: bool = False,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+            data = list_repo_dir(wt_spec.path, dir, include_ignored=include_ignored)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/files")
+    def api_source_files(
+        slug: str,
+        repo_name: str,
+        q: str = "",
+        limit: int = 80,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        items = search_repo_files(wt_spec.path, query=q, limit=max(1, min(limit, 300)))
+        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), "files": items}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/file")
+    def api_source_file(
+        slug: str,
+        repo_name: str,
+        path: str = Query(..., min_length=1),
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+            data = read_repo_file(wt_spec.path, path)
+        except VaultError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/changes")
+    def api_source_changes(
+        slug: str,
+        repo_name: str,
+        base: str = "HEAD",
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+            data = repo_git_changes(wt_spec, base=base)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/diff")
+    def api_source_diff(
+        slug: str,
+        repo_name: str,
+        path: str = Query(..., min_length=1),
+        base: str = "HEAD",
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+            data = read_repo_diff(wt_spec, path, base=base)
+        except VaultError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
+
+    @app.get("/api/projects/{slug}/sources/{repo_name}/watch")
+    async def api_source_watch(
+        slug: str,
+        repo_name: str,
+        request: Request,
+        interval: float = 1.0,
+        worktree: str | None = None,
+    ) -> StreamingResponse:
+        entry = _project_or_404(reg, slug)
+        spec = _source_or_404(entry, repo_name)
+        try:
+            wt_spec = resolve_worktree_spec(spec, worktree)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        poll_interval = max(0.3, min(interval, 5.0))
+
+        async def event_stream():
+            last_rev = repo_revision(wt_spec.path)
+            yield f"event: ready\ndata: {json.dumps({'revision': last_rev})}\n\n"
+            heartbeat_ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(poll_interval)
+                current_rev = repo_revision(wt_spec.path)
+                if current_rev != last_rev:
+                    last_rev = current_rev
+                    heartbeat_ticks = 0
+                    yield f"event: change\ndata: {json.dumps({'revision': current_rev})}\n\n"
+                else:
+                    heartbeat_ticks += 1
+                    if heartbeat_ticks >= 20:
+                        heartbeat_ticks = 0
+                        yield ": keepalive\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.get("/api/projects/{slug}/git")
     def api_git_status(slug: str) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
@@ -585,6 +856,174 @@ def create_app(
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, **res, "git": vault_git_status(entry.vault_path)}
+
+    # --- Local Runtime orchestrator (CLI + Localhost UI) ---------------------
+
+    @app.get("/api/projects/{slug}/runtime/status")
+    def api_runtime_status(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return get_runtime_status(entry)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/projects/{slug}/runtime/up")
+    async def api_runtime_up(
+        slug: str,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        services = payload.get("services") if isinstance(payload, dict) else None
+        overrides = payload.get("worktree_overrides") if isinstance(payload, dict) else None
+        start_infra = bool(payload.get("start_infra", True)) if isinstance(payload, dict) else True
+        try:
+            return await asyncio.to_thread(
+                runtime_up,
+                entry,
+                services=list(services) if services else None,
+                worktree_overrides=dict(overrides) if overrides else None,
+                start_infra=start_infra,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/projects/{slug}/runtime/down")
+    async def api_runtime_down(
+        slug: str,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        include_infra = bool(payload.get("include_infra", False)) if isinstance(payload, dict) else False
+        try:
+            return await asyncio.to_thread(runtime_down, entry, include_infra=include_infra)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/projects/{slug}/runtime/services/{service_name}/restart")
+    async def api_runtime_restart(slug: str, service_name: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return await asyncio.to_thread(runtime_restart, entry, service_name)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/projects/{slug}/runtime/services/{service_name}/stop")
+    async def api_runtime_stop(slug: str, service_name: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return await asyncio.to_thread(runtime_stop, entry, service_name)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/api/projects/{slug}/runtime/services/{service_name}/switch")
+    async def api_runtime_switch(
+        slug: str,
+        service_name: str,
+        payload: dict[str, Any] = Body(default={}),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        worktree = payload.get("worktree") if isinstance(payload, dict) else None
+        include_group = bool(payload.get("include_group", False)) if isinstance(payload, dict) else False
+        try:
+            return await asyncio.to_thread(
+                runtime_switch,
+                entry,
+                service_name,
+                str(worktree) if worktree else None,
+                include_group=include_group,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.get("/api/projects/{slug}/runtime/logs/{service_name}")
+    def api_runtime_logs(
+        slug: str,
+        service_name: str,
+        lines: int = 200,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return read_service_logs(entry, service_name, lines=lines, search=search)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.get("/api/projects/{slug}/runtime/logs/{service_name}/stream")
+    async def api_runtime_logs_stream(
+        slug: str,
+        service_name: str,
+        request: Request,
+        lines: int = 200,
+    ) -> StreamingResponse:
+        entry = _project_or_404(reg, slug)
+        try:
+            log_file = service_log_path(entry.slug, service_name)
+            initial = read_service_logs(entry, service_name, lines=lines)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+        async def event_stream():
+            yield f"event: init\ndata: {json.dumps({'lines': initial['lines'], 'path': str(log_file)})}\n\n"
+            pos = log_file.stat().st_size if log_file.is_file() else 0
+            ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(0.45)
+                if log_file.is_file():
+                    size = log_file.stat().st_size
+                    if size < pos:
+                        pos = 0
+                    if size > pos:
+                        with log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                            fh.seek(pos)
+                            chunk = fh.read()
+                            pos = fh.tell()
+                        if chunk:
+                            ticks = 0
+                            yield f"event: chunk\ndata: {json.dumps({'lines': chunk.splitlines()})}\n\n"
+                            continue
+                ticks += 1
+                if ticks >= 40:
+                    ticks = 0
+                    yield ": keepalive\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/projects/{slug}/runtime/envs/init")
+    def api_runtime_envs_init(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            created = init_shared_envs(entry)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "results": created, "status": get_runtime_status(entry)}
+
+    @app.get("/api/projects/{slug}/runtime/envs/{env_name}")
+    def api_runtime_env_read(slug: str, env_name: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return read_shared_env_text(entry, env_name)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.put("/api/projects/{slug}/runtime/envs/{env_name}")
+    def api_runtime_env_write(
+        slug: str,
+        env_name: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        content = str(payload.get("content") or "") if isinstance(payload, dict) else ""
+        try:
+            res = write_shared_env_text(entry, env_name, content)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {**res, "status": get_runtime_status(entry)}
 
     # --- Live vault watcher (SSE) --------------------------------------------
 
@@ -652,6 +1091,53 @@ def create_app(
         entry = _project_or_404(reg, slug)
         if not terminals.close_session(entry.slug, session_id):
             raise HTTPException(status_code=404, detail="Terminal session not found")
+        return {"deleted": True, "id": session_id}
+
+    @app.post("/api/projects/{slug}/editor/open")
+    async def api_open_neovim_editor(
+        slug: str,
+        payload: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        settings = load_settings()
+        if not settings.get("editor", {}).get("neovim_enabled"):
+            raise HTTPException(
+                status_code=400,
+                detail="Embedded Neovim is disabled. Enable it in Dusk Settings first.",
+            )
+        repo_name = str(payload.get("repo") or "").strip()
+        if not repo_name:
+            raise HTTPException(status_code=400, detail="repo is required")
+        spec = _source_or_404(entry, repo_name)
+        worktree = payload.get("worktree")
+        rel_path = str(payload.get("path") or "").strip()
+        cols = int(payload.get("cols") or 120)
+        rows = int(payload.get("rows") or 36)
+        try:
+            wt_spec = resolve_worktree_spec(spec, str(worktree) if worktree else None)
+            target_file: Path | None = None
+            if rel_path:
+                candidate = (wt_spec.path.resolve() / rel_path.lstrip("/")).resolve()
+                if not candidate.is_relative_to(wt_spec.path.resolve()):
+                    raise VaultError("File path escapes worktree root")
+                target_file = candidate
+            session, reused = terminals.open_neovim_session(
+                entry,
+                worktree_path=wt_spec.path,
+                file_path=target_file,
+                settings=settings,
+                cols=cols,
+                rows=rows,
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"project": entry.slug, "session": session.public_dict(), "reused": reused}
+
+    @app.delete("/api/projects/{slug}/editor/{session_id}")
+    def api_close_neovim_editor(slug: str, session_id: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        if not terminals.close_session(entry.slug, session_id):
+            raise HTTPException(status_code=404, detail="Editor session not found")
         return {"deleted": True, "id": session_id}
 
     @app.websocket("/api/projects/{slug}/terminals/{session_id}/ws")

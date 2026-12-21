@@ -10,6 +10,7 @@ from typing import Any
 
 from dusk.constants import get_registry_path
 from dusk.core.vault import SourceSpec, Vault, VaultError, slugify, write_atomic
+from dusk.core.worktrees import detect_linked_worktree, ensure_main_repo_source
 
 
 class RegistryError(VaultError):
@@ -162,6 +163,7 @@ class Registry:
         resolved = repo_path.expanduser().resolve()
         if not resolved.is_dir():
             raise RegistryError(f"source path does not exist: {resolved}")
+        ensure_main_repo_source(resolved)
         clean_branch = branch.strip() or "main"
         clean_remote = remote.strip() or "origin"
         entry.source_configs[repo_name] = SourceSpec(
@@ -198,17 +200,23 @@ class Registry:
         return self.upsert(entry)
 
     def match_path(self, target: Path) -> ProjectEntry | None:
-        """Find the project whose vault_path or source checkout most specifically contains target."""
+        """Find the project whose vault_path or source checkout (or linked worktree) contains target."""
         resolved = target.expanduser().resolve()
+        probes = [resolved]
+        main_wt = detect_linked_worktree(resolved) if resolved.is_dir() else detect_linked_worktree(resolved.parent)
+        if main_wt is not None and main_wt not in probes:
+            probes.append(main_wt)
+
         best: tuple[int, ProjectEntry] | None = None
         for entry in self.list_projects():
             candidates = [entry.vault_path, *entry.sources.values()]
-            for candidate in candidates:
-                try:
-                    resolved.relative_to(candidate)
-                except ValueError:
-                    continue
-                depth = len(candidate.parts)
-                if best is None or depth > best[0]:
-                    best = (depth, entry)
+            for probe in probes:
+                for candidate in candidates:
+                    try:
+                        probe.relative_to(candidate)
+                    except ValueError:
+                        continue
+                    depth = len(candidate.parts)
+                    if best is None or depth > best[0]:
+                        best = (depth, entry)
         return best[1] if best else None

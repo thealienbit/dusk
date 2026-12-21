@@ -6,12 +6,29 @@ import argparse
 import json
 import shutil
 import sys
+import time
 import webbrowser
 from pathlib import Path
 
 from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT, __version__
 from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
+from dusk.core.runtime import (
+    MANIFEST_REL_PATH,
+    init_shared_envs,
+    list_shared_envs,
+    load_manifest,
+    read_service_logs,
+    runtime_down,
+    runtime_restart,
+    runtime_status,
+    runtime_stop,
+    runtime_switch,
+    runtime_up,
+    service_log_path,
+    shared_env_path,
+    validate_manifest,
+)
 from dusk.core.vault import SourceSpec, VaultError
 from dusk.excalidraw.runner import (
     build_diagrams,
@@ -301,6 +318,189 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_kv_pairs(values: list[str], flag_name: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for value in values:
+        key, sep, val = value.partition("=")
+        if not sep or not key.strip() or not val.strip():
+            raise VaultError(f"{flag_name} must be KEY=VALUE, got {value!r}")
+        out[key.strip()] = val.strip()
+    return out
+
+
+def _print_runtime_status(st: dict[str, object]) -> None:
+    print(f"Runtime status for {st['project']} ({st['manifest_path']})")
+    if not st["configured"]:
+        print(f"  No {MANIFEST_REL_PATH} found yet. Ask your agent or create one to configure services.")
+        return
+    if st["errors"]:
+        print("  Manifest errors:")
+        for err in st["errors"]:  # type: ignore[union-attr]
+            print(f"    - {err}")
+    infra = st["infra"]  # type: ignore[assignment]
+    if infra:
+        print("\n  Infra:")
+        for row in infra:  # type: ignore[union-attr]
+            port_s = f":{row['port']}" if row.get("port") else "-"
+            print(f"    {row['name']:<16} {row['state']:<10} {port_s}")
+    services = st["services"]  # type: ignore[assignment]
+    if services:
+        print("\n  Services:")
+        for row in services:  # type: ignore[union-attr]
+            port_s = f":{row['port']}" if row.get("port") else "-"
+            pid_s = f"pid {row['pid']}" if row.get("pid") else "-"
+            wt_s = ""
+            if row.get("worktree_name"):
+                branch = row.get("branch") or "?"
+                dirty = row.get("uncommitted") or 0
+                wt_s = f"{row['worktree_name']} ({branch}, {dirty} dirty)"
+            print(f"    {row['name']:<16} {row['state']:<10} {port_s:<8} {pid_s:<11} {wt_s}")
+    envs = st["shared_envs"]  # type: ignore[assignment]
+    if envs:
+        print("\n  Shared Envs:")
+        for env_row in envs:  # type: ignore[union-attr]
+            mark = f"ready ({env_row['key_count']} keys)" if env_row["exists"] else "MISSING"
+            print(f"    {env_row['name']:<20} {mark:<18} {env_row['path']}")
+    for warn in st["warnings"]:  # type: ignore[union-attr]
+        print(f"\n  WARN: {warn}")
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    entry = _resolve_project_entry(args.project)
+    sub = args.run_cmd
+
+    if sub == "status":
+        st = runtime_status(entry)
+        if args.format == "json":
+            print(json.dumps(st, indent=2))
+        else:
+            _print_runtime_status(st)
+        return 0
+
+    if sub == "validate":
+        manifest = load_manifest(entry.vault_path)
+        if manifest is None:
+            print(f"No {MANIFEST_REL_PATH} found in {entry.vault_path}", file=sys.stderr)
+            return 1
+        errors = validate_manifest(entry, manifest)
+        if errors:
+            for err in errors:
+                print(f"error: {err}", file=sys.stderr)
+            return 1
+        print(
+            f"Valid manifest: {manifest.path} "
+            f"({len(manifest.infra)} infra, {len(manifest.services)} services, "
+            f"{len(manifest.shared_envs)} shared envs)"
+        )
+        return 0
+
+    if sub == "up":
+        overrides = _parse_kv_pairs(args.worktree, "--worktree")
+        res = runtime_up(
+            entry,
+            services=args.service or None,
+            worktree_overrides=overrides or None,
+            start_infra=not args.no_infra,
+        )
+        for row in res["infra"]:
+            print(f"[infra] {row['name']}: {row['action']}")
+        for row in res["services"]:
+            extra = f" (pid {row['pid']})" if row.get("pid") else ""
+            reason = f" — {row['reason']}" if row.get("reason") else ""
+            print(f"[svc]   {row['name']}: {row['action']}{extra}{reason}")
+        return 0
+
+    if sub == "down":
+        res = runtime_down(entry, include_infra=args.infra)
+        for row in res["services"]:
+            print(f"[svc]   {row['name']}: {row['action']}")
+        for row in res["infra"]:
+            print(f"[infra] {row['name']}: {row['action']}")
+        return 0
+
+    if sub == "switch":
+        res = runtime_switch(
+            entry,
+            args.service,
+            args.worktree,
+            include_group=args.group,
+        )
+        print(f"Switched to worktree: {res['worktree']}")
+        for row in res["switched"]:
+            print(f"  - {row['name']}: {row['action']} (pid {row.get('pid')})")
+        for warn in res["status"]["warnings"]:
+            print(f"WARN: {warn}", file=sys.stderr)
+        return 0
+
+    if sub == "restart":
+        res = runtime_restart(entry, args.service)
+        st = res["start"]
+        print(f"Restarted {args.service}: {st['action']} (pid {st.get('pid')})")
+        return 0
+
+    if sub == "stop":
+        res = runtime_stop(entry, args.service)
+        print(f"Stopped {args.service}")
+        for note in res["stop"].get("notes", []):
+            print(f"  - {note}")
+        return 0
+
+    if sub == "logs":
+        svc = args.service or "infra"
+        data = read_service_logs(entry, svc, lines=args.lines, search=args.search)
+        if not data["exists"]:
+            print(f"No log file yet at {data['path']}")
+            if not args.follow:
+                return 0
+        elif data["text"]:
+            print(data["text"])
+        if args.follow:
+            log_path = service_log_path(entry.slug, svc)
+            pos = log_path.stat().st_size if log_path.is_file() else 0
+            try:
+                while True:
+                    if log_path.is_file():
+                        size = log_path.stat().st_size
+                        if size < pos:
+                            pos = 0
+                        if size > pos:
+                            with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                                fh.seek(pos)
+                                chunk = fh.read()
+                                pos = fh.tell()
+                            if chunk:
+                                sys.stdout.write(chunk)
+                                sys.stdout.flush()
+                    time.sleep(0.4)
+            except KeyboardInterrupt:
+                return 0
+        return 0
+
+    if sub == "env":
+        action = args.env_action
+        if action == "init":
+            created = init_shared_envs(entry)
+            for item in created:
+                src = f" (from {item['copied_from']})" if item.get("copied_from") else ""
+                print(f"  {item['name']:<20} {item['status']:<10} {item['path']}{src}")
+            return 0
+        if action == "path":
+            if not args.name:
+                raise VaultError("pass an env filename: `dusk run env path <name>`")
+            print(shared_env_path(entry.slug, args.name))
+            return 0
+        rows = list_shared_envs(entry)
+        if not rows:
+            print("No shared env files declared or created yet.")
+            return 0
+        for row in rows:
+            mark = f"ready ({row['key_count']} keys)" if row["exists"] else "MISSING"
+            print(f"  {row['name']:<20} {mark:<18} {row['path']}")
+        return 0
+
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
@@ -445,6 +645,71 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=DEFAULT_UI_PORT)
     p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
     p_ui.set_defaults(func=_cmd_ui)
+
+    # run (local runtime orchestrator)
+    p_run = sub.add_parser(
+        "run",
+        help="Manage local project services, shared envs, logs, and per-service git worktrees",
+    )
+    rsub = p_run.add_subparsers(dest="run_cmd", required=True)
+
+    p_rstat = rsub.add_parser("status", help="Show infra, services, active worktrees, and shared envs")
+    p_rstat.add_argument("-p", "--project", help="Project slug (defaults to cwd project)")
+    p_rstat.add_argument("--format", choices=("text", "json"), default="text")
+    p_rstat.set_defaults(func=_cmd_run)
+
+    p_rval = rsub.add_parser("validate", help="Validate _meta/runtime.yaml against project sources")
+    p_rval.add_argument("-p", "--project")
+    p_rval.set_defaults(func=_cmd_run)
+
+    p_rup = rsub.add_parser("up", help="Start infra (if down) and services from _meta/runtime.yaml")
+    p_rup.add_argument("-p", "--project")
+    p_rup.add_argument("--service", action="append", default=[], help="Start only specific service(s)")
+    p_rup.add_argument(
+        "--worktree",
+        action="append",
+        default=[],
+        metavar="SERVICE_OR_REPO=WORKTREE",
+        help="Override worktree for a service or source repo",
+    )
+    p_rup.add_argument("--no-infra", action="store_true", help="Skip starting infra entries")
+    p_rup.set_defaults(func=_cmd_run)
+
+    p_rdown = rsub.add_parser("down", help="Stop all managed services (and infra with --infra)")
+    p_rdown.add_argument("-p", "--project")
+    p_rdown.add_argument("--infra", action="store_true", help="Also stop infra entries")
+    p_rdown.set_defaults(func=_cmd_run)
+
+    p_rsw = rsub.add_parser("switch", help="Switch a service to a different git worktree and restart it")
+    p_rsw.add_argument("service", help="Service name from _meta/runtime.yaml")
+    p_rsw.add_argument("worktree", nargs="?", help="Branch name, worktree folder, or path (default: root)")
+    p_rsw.add_argument("-p", "--project")
+    p_rsw.add_argument("--group", action="store_true", help="Also switch sibling services in the same switch_group")
+    p_rsw.set_defaults(func=_cmd_run)
+
+    p_rrst = rsub.add_parser("restart", help="Restart one service on its current worktree")
+    p_rrst.add_argument("service")
+    p_rrst.add_argument("-p", "--project")
+    p_rrst.set_defaults(func=_cmd_run)
+
+    p_rstp = rsub.add_parser("stop", help="Stop one service")
+    p_rstp.add_argument("service")
+    p_rstp.add_argument("-p", "--project")
+    p_rstp.set_defaults(func=_cmd_run)
+
+    p_rlog = rsub.add_parser("logs", help="View or follow logs for a service (or 'infra')")
+    p_rlog.add_argument("service", nargs="?", default="infra")
+    p_rlog.add_argument("-p", "--project")
+    p_rlog.add_argument("-n", "--lines", type=int, default=100)
+    p_rlog.add_argument("--search", help="Filter log lines containing substring")
+    p_rlog.add_argument("-f", "--follow", action="store_true", help="Follow new log output")
+    p_rlog.set_defaults(func=_cmd_run)
+
+    p_renv = rsub.add_parser("env", help="Manage local shared .env files under ~/.dusk/runtime/<project>/env/")
+    p_renv.add_argument("env_action", choices=("list", "init", "path"), nargs="?", default="list")
+    p_renv.add_argument("name", nargs="?", help="Shared env filename (for 'path')")
+    p_renv.add_argument("-p", "--project")
+    p_renv.set_defaults(func=_cmd_run)
 
     return parser
 

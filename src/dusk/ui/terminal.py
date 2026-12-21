@@ -13,6 +13,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import tempfile
 import termios
 import uuid
 from collections import deque
@@ -21,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from dusk.core.parser import IGNORED_PARTS
+from dusk.core.settings import build_neovim_launch, resolve_neovim_binary
 from dusk.core.vault import VaultError
+from dusk.core.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 
 
@@ -116,14 +119,36 @@ def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -
 
     Allowed targets:
     - Any linked source repository path (by source name or exact path)
+    - Any git worktree associated with a linked source repository
     - The project vault path itself ("vault" or exact path)
     - Default when omitted: first existing linked source repo, else vault path.
     """
     candidates: list[tuple[str, Path]] = []
+    seen_paths: set[Path] = set()
+
     for repo_name, src in entry.source_configs.items():
-        if src.path.is_dir():
-            candidates.append((repo_name, src.path.resolve()))
-    candidates.append(("vault", entry.vault_path.resolve()))
+        if not src.path.is_dir():
+            continue
+        root_resolved = src.path.resolve()
+        worktrees = list_repo_worktrees(root_resolved)
+        # Put the registered root first so default matches the main repo entry
+        for wt in worktrees:
+            wt_path = Path(wt["path"]).resolve()
+            if wt_path in seen_paths or not wt_path.is_dir():
+                continue
+            seen_paths.add(wt_path)
+            if wt_path == root_resolved:
+                label = repo_name
+            else:
+                wt_tag = wt.get("branch") or wt.get("name") or wt_path.name
+                label = f"{repo_name}:{wt_tag}"
+            candidates.append((label, wt_path))
+        if root_resolved not in seen_paths:
+            seen_paths.add(root_resolved)
+            candidates.append((repo_name, root_resolved))
+
+    vault_resolved = entry.vault_path.resolve()
+    candidates.append(("vault", vault_resolved))
 
     if not requested_cwd:
         label, path = candidates[0]
@@ -140,7 +165,7 @@ def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -
             return resolved, label
 
     raise VaultError(
-        f"Working directory '{requested_cwd}' is not part of project '{entry.slug}' sources or vault"
+        f"Working directory '{requested_cwd}' is not part of project '{entry.slug}' sources, worktrees, or vault"
     )
 
 
@@ -169,6 +194,7 @@ class TerminalSession:
     master_fd: int
     proc: subprocess.Popen[bytes]
     loop: asyncio.AbstractEventLoop
+    socket_path: str | None = None
     alive: bool = True
     exit_code: int | None = None
     _buffer: deque[bytes] = field(default_factory=deque)
@@ -232,6 +258,11 @@ class TerminalSession:
             os.close(self.master_fd)
         except OSError:
             pass
+        if self.socket_path:
+            try:
+                Path(self.socket_path).unlink(missing_ok=True)
+            except OSError:
+                pass
         for queue in list(self._subscribers):
             try:
                 queue.put_nowait(None)
@@ -332,7 +363,7 @@ class TerminalManager:
         return [
             s.public_dict()
             for s in self._sessions.values()
-            if s.project == project
+            if s.project == project and s.preset != "neovim"
         ]
 
     def get(self, project: str, session_id: str) -> TerminalSession | None:
@@ -350,19 +381,23 @@ class TerminalManager:
         cols: int = 100,
         rows: int = 30,
         command_override: list[str] | None = None,
+        label_override: str | None = None,
+        extra_env: dict[str, str] | None = None,
+        socket_path: str | None = None,
     ) -> TerminalSession:
-        preset = PRESETS_BY_ID.get(preset_id)
-        if preset is None:
-            raise VaultError(f"Unknown terminal preset: {preset_id}")
-
         if command_override:
             cmd = list(command_override)
-            label = preset.label
+            label = label_override or preset_id
+            effective_preset = preset_id
         else:
+            preset = PRESETS_BY_ID.get(preset_id)
+            if preset is None:
+                raise VaultError(f"Unknown terminal preset: {preset_id}")
             binary, cmd = _resolve_preset_command(preset)
             if not binary or not cmd:
                 raise VaultError(f"CLI for '{preset.label}' is not installed on PATH")
-            label = preset.label
+            label = label_override or preset.label
+            effective_preset = preset.id
 
         cwd_path, cwd_label = resolve_project_cwd(entry, cwd)
 
@@ -392,6 +427,8 @@ class TerminalManager:
         env["DUSK_PROJECT"] = entry.slug
         env["DUSK_VAULT"] = str(entry.vault_path)
         env.setdefault("LANG", "en_US.UTF-8")
+        if extra_env:
+            env.update(extra_env)
 
         def _child_setup() -> None:
             os.setsid()
@@ -425,7 +462,7 @@ class TerminalManager:
         session = TerminalSession(
             id=uuid.uuid4().hex[:12],
             project=entry.slug,
-            preset=preset.id,
+            preset=effective_preset,
             label=label,
             cwd=str(cwd_path),
             cwd_label=cwd_label,
@@ -436,10 +473,60 @@ class TerminalManager:
             master_fd=master_fd,
             proc=proc,
             loop=loop,
+            socket_path=socket_path,
         )
         session.start_reader()
         self._sessions[session.id] = session
         return session
+
+    def open_neovim_session(
+        self,
+        entry: ProjectEntry,
+        *,
+        worktree_path: Path,
+        file_path: Path | None,
+        settings: dict[str, Any],
+        cols: int = 120,
+        rows: int = 36,
+    ) -> tuple[TerminalSession, bool]:
+        """Reuse an existing warm Neovim PTY for this worktree (opening file via --remote), or spawn one."""
+        wt_str = str(worktree_path.resolve())
+        for existing in list(self._sessions.values()):
+            if (
+                existing.project == entry.slug
+                and existing.preset == "neovim"
+                and existing.cwd == wt_str
+                and existing.alive
+                and existing.socket_path
+                and Path(existing.socket_path).exists()
+            ):
+                if file_path is not None:
+                    nvim_bin = resolve_neovim_binary(
+                        str((settings.get("editor") or {}).get("neovim_binary") or "")
+                    )
+                    if nvim_bin:
+                        subprocess.run(
+                            [nvim_bin, "--server", existing.socket_path, "--remote", str(file_path)],
+                            capture_output=True,
+                            check=False,
+                            timeout=3,
+                        )
+                return existing, True
+
+        sock = Path(tempfile.gettempdir()) / f"dusk-nvim-{uuid.uuid4().hex[:10]}.sock"
+        cmd, extra_env = build_neovim_launch(settings, socket_path=sock, file_path=file_path)
+        session = self.create_session(
+            entry,
+            preset_id="neovim",
+            cwd=wt_str,
+            cols=cols,
+            rows=rows,
+            command_override=cmd,
+            label_override="Neovim",
+            extra_env=extra_env,
+            socket_path=str(sock),
+        )
+        return session, False
 
     def close_session(self, project: str, session_id: str) -> bool:
         session = self.get(project, session_id)

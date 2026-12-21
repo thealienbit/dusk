@@ -14,6 +14,7 @@ from dusk.constants import get_vaults_dir
 from dusk.core.git_sync import install_pre_push_hook
 from dusk.core.parser import CONFIG_PATH, load_config
 from dusk.core.vault import SourceSpec, VaultError, slugify, write_atomic
+from dusk.core.worktrees import ensure_main_repo_source
 from dusk.registry import ProjectEntry, Registry
 
 
@@ -253,6 +254,7 @@ def init_project(
             resolved = repo_path.path.expanduser().resolve()
             if not resolved.is_dir():
                 raise VaultError(f"source path does not exist: {resolved}")
+            ensure_main_repo_source(resolved)
             resolved_sources[repo_name] = SourceSpec(
                 path=resolved, branch=repo_path.branch, remote=repo_path.remote
             )
@@ -260,9 +262,11 @@ def init_project(
             resolved = repo_path.expanduser().resolve()
             if not resolved.is_dir():
                 raise VaultError(f"source path does not exist: {resolved}")
+            ensure_main_repo_source(resolved)
             resolved_sources[repo_name] = SourceSpec(path=resolved, branch="main", remote="origin")
 
     if not resolved_sources and git_root is not None and git_root != target_vault:
+        ensure_main_repo_source(git_root)
         resolved_sources[slugify(git_root.name)] = SourceSpec(
             path=git_root, branch="main", remote="origin"
         )

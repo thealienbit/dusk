@@ -7,6 +7,16 @@ from typing import Any
 
 from dusk.constants import APP_NAME
 from dusk.core.audit import audit as run_audit, build_refresh_queue
+from dusk.core.runtime import (
+    MANIFEST_REL_PATH,
+    list_shared_envs,
+    load_manifest,
+    manifest_path,
+    read_service_logs,
+    runtime_root,
+    runtime_status as get_runtime_status,
+    validate_manifest,
+)
 from dusk.core.vault import Vault, VaultError
 from dusk.excalidraw.runner import (
     build_diagrams,
@@ -30,6 +40,9 @@ Rules enforced by the vault tools:
 - `decisions/` is append-only (only `superseded_by`); `archive/` is frozen.
 - Pushed zones (`systems/`, `reference/`, `decisions/`, `archive/`, `Home.md`) may not link into `work/`.
 - Use `refresh_queue` / `audit` to detect drift between source repos and `systems/`/`reference/` docs.
+- Runtime observability (`runtime_manifest`, `runtime_status`, `runtime_logs`) is strictly read-only:
+  agents may help author `_meta/runtime.yaml` and read service logs for debugging, but never start,
+  stop, or switch runtime services — instruct the user to run `dusk run ...` CLI commands instead.
 """
 
 
@@ -279,6 +292,44 @@ class DuskSession:
             ),
         }
 
+    # --- Read-only runtime observability (execution stays CLI / UI only) ---
+
+    def runtime_manifest(self) -> dict[str, Any]:
+        entry, _ = self.require_active()
+        manifest = load_manifest(entry.vault_path)
+        if manifest is None:
+            return {
+                "project": entry.slug,
+                "configured": False,
+                "manifest_path": str(manifest_path(entry.vault_path)),
+                "runtime_dir": str(runtime_root(entry.slug)),
+                "manifest": None,
+                "errors": [],
+                "shared_envs": list_shared_envs(entry),
+            }
+        return {
+            "project": entry.slug,
+            "configured": True,
+            "manifest_path": str(manifest.path),
+            "runtime_dir": str(runtime_root(entry.slug)),
+            "manifest": manifest.to_dict(),
+            "errors": validate_manifest(entry, manifest),
+            "shared_envs": list_shared_envs(entry),
+        }
+
+    def runtime_status(self) -> dict[str, Any]:
+        entry, _ = self.require_active()
+        return get_runtime_status(entry)
+
+    def runtime_logs(
+        self,
+        service: str,
+        lines: int = 150,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        entry, _ = self.require_active()
+        return read_service_logs(entry, service, lines=lines, search=search)
+
 
 def build_server(session: DuskSession | None = None) -> Any:
     from mcp.server.fastmcp import FastMCP
@@ -467,5 +518,27 @@ def build_server(session: DuskSession | None = None) -> Any:
             height=height,
             font_scale=font_scale,
         )
+
+    @server.tool()
+    def runtime_manifest() -> dict[str, Any]:
+        """Read the active project's _meta/runtime.yaml manifest, validation errors, and
+        local shared env readiness (read-only; runtime services are managed via `dusk run` CLI)."""
+        return state.runtime_manifest()
+
+    @server.tool()
+    def runtime_status() -> dict[str, Any]:
+        """Inspect live local runtime status for the active project: infra, services,
+        ports, PIDs, active git worktrees/branches, and shared env status (read-only)."""
+        return state.runtime_status()
+
+    @server.tool()
+    def runtime_logs(
+        service: str,
+        lines: int = 150,
+        search: str | None = None,
+    ) -> dict[str, Any]:
+        """Read recent log lines (optionally filtered by substring) from a running or stopped
+        project service (or 'infra') to debug errors and inspect stack traces."""
+        return state.runtime_logs(service=service, lines=lines, search=search)
 
     return server

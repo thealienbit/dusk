@@ -67,6 +67,7 @@ export function DiagramModal({ svgHtml, onClose }: DiagramModalProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement?.closest(".xterm")) return;
       if (e.key === "Escape") onClose();
       else if (e.key === "+" || e.key === "=") {
         setZoom((z) => Math.min(4, Number((z * 1.2).toFixed(3))));

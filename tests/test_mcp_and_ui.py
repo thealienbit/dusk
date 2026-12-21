@@ -227,6 +227,23 @@ def test_ui_readonly_api_and_excalidraw_endpoint(
     assert cancelled.status_code == 200
     assert cancelled.json() == {"path": None, "cancelled": True}
 
+    # Create a new project directly via UI API with linked sources & custom branch.
+    new_src = tmp_path / "svc-api"
+    new_src.mkdir()
+    created_proj = client.post(
+        "/api/projects",
+        json={
+            "name": "Acme Platform",
+            "sources": [{"name": "svc-api", "path": str(new_src), "branch": "develop"}],
+            "init_git": False,
+        },
+    )
+    assert created_proj.status_code == 200, created_proj.text
+    proj_body = created_proj.json()["project"]
+    assert proj_body["slug"] == "acme-platform"
+    assert proj_body["source_details"]["svc-api"]["branch"] == "develop"
+    assert any(p["slug"] == "acme-platform" for p in client.get("/api/projects").json()["projects"])
+
 
 def test_cli_init_projects_and_audit_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

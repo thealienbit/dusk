@@ -65,6 +65,169 @@ export interface TerminalSessionInfo {
   created_at: string;
 }
 
+export interface RepoTreeEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  size: number | null;
+  language: string | null;
+}
+
+export interface RepoFileMatch {
+  name: string;
+  path: string;
+  language: string;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  is_main: boolean;
+  detached: boolean;
+  bare: boolean;
+  is_registered?: boolean;
+}
+
+export interface DiscoveredGitRepo {
+  name: string;
+  slug: string;
+  path: string;
+  default_branch: string;
+  worktree_count: number;
+}
+
+export type NeovimConfigMode = "default" | "appname" | "custom_init" | "clean";
+
+export interface DuskSettings {
+  version: number;
+  editor: {
+    neovim_enabled: boolean;
+    neovim_binary: string;
+    neovim_config_mode: NeovimConfigMode;
+    neovim_appname: string;
+    neovim_config_path: string;
+    terminal_font_family: string;
+    terminal_font_size: number;
+  };
+  defaults: {
+    agent_preset: string;
+  };
+}
+
+export interface NeovimStatusInfo {
+  available: boolean;
+  binary: string | null;
+  version: string | null;
+}
+
+export interface SettingsResponse {
+  settings: DuskSettings;
+  neovim: NeovimStatusInfo;
+  dusk_home: string;
+  version: string;
+}
+
+export interface RuntimeInfraRow {
+  name: string;
+  port: number | null;
+  state: "up" | "DOWN" | "unknown";
+  optional: boolean;
+}
+
+export interface RuntimeServiceRow {
+  name: string;
+  source: string;
+  workdir: string;
+  port: number | null;
+  health_url: string | null;
+  state: "up" | "external" | "DOWN";
+  pid: number | null;
+  worktree: string | null;
+  worktree_name: string | null;
+  branch: string | null;
+  uncommitted: number;
+  switch_group: string | null;
+  optional: boolean;
+  log_path: string;
+  has_log: boolean;
+  links: Record<string, string>;
+  env_file: string | null;
+}
+
+export interface RuntimeSharedEnvRow {
+  name: string;
+  path: string;
+  exists: boolean;
+  key_count: number;
+  template: string | null;
+  source: string | null;
+  description: string;
+}
+
+export interface RuntimeStatusData {
+  project: string;
+  configured: boolean;
+  manifest_path: string;
+  runtime_dir: string;
+  errors: string[];
+  warnings: string[];
+  infra: RuntimeInfraRow[];
+  services: RuntimeServiceRow[];
+  shared_envs: RuntimeSharedEnvRow[];
+}
+
+export interface RepoFileData {
+  project: string;
+  repo: string;
+  path: string;
+  language: string;
+  content: string;
+  size: number;
+  line_count: number;
+  binary: boolean;
+  truncated: boolean;
+}
+
+export interface RepoChangeItem {
+  path: string;
+  status: "M" | "A" | "D" | "R" | "U" | string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  additions: number;
+  deletions: number;
+  language: string;
+}
+
+export interface RepoChangesData {
+  project: string;
+  repo: string;
+  is_git_repo: boolean;
+  branch: string | null;
+  head: string | null;
+  tracked_branch: string;
+  base: string;
+  base_label: string;
+  changes: RepoChangeItem[];
+  total_additions: number;
+  total_deletions: number;
+}
+
+export interface RepoDiffData {
+  project: string;
+  repo: string;
+  path: string;
+  language: string;
+  base: string;
+  base_label: string;
+  status: string;
+  binary: boolean;
+  original: string;
+  modified: string;
+}
+
 export interface GitPushResult {
   project: string;
   pushed: boolean;
@@ -210,6 +373,22 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   projects: () => fetchJson<{ projects: ProjectSummary[] }>("/api/projects"),
+  createProject: (payload: {
+    name: string;
+    sources?: Array<{ name?: string; path: string; branch?: string; remote?: string }>;
+    vault_path?: string;
+    areas?: string[];
+    init_git?: boolean;
+  }) =>
+    fetchJson<{
+      project: ProjectSummary;
+      attached: boolean;
+      git_initialized: boolean;
+    }>("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   dashboard: (slug: string) =>
     fetchJson<DashboardData>(`/api/projects/${encodeURIComponent(slug)}/dashboard`),
   tree: (slug: string) =>
@@ -312,10 +491,40 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
-  pickFolder: () =>
+  pickFolder: (prompt?: string) =>
     fetchJson<{ path: string | null; cancelled: boolean }>("/api/system/pick-folder", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prompt ? { prompt } : {}),
     }),
+  discoverGitRepos: (refresh = false) =>
+    fetchJson<{ repos: DiscoveredGitRepo[] }>(
+      `/api/system/git-repos?refresh=${refresh ? "true" : "false"}`
+    ),
+  getSettings: () => fetchJson<SettingsResponse>("/api/settings"),
+  updateSettings: (payload: Partial<DuskSettings>) =>
+    fetchJson<SettingsResponse>("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  openNeovimEditor: (
+    slug: string,
+    payload: { repo: string; worktree?: string; path?: string; cols?: number; rows?: number }
+  ) =>
+    fetchJson<{ project: string; session: TerminalSessionInfo; reused: boolean }>(
+      `/api/projects/${encodeURIComponent(slug)}/editor/open`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+  closeNeovimEditor: (slug: string, sessionId: string) =>
+    fetchJson<{ deleted: boolean; id: string }>(
+      `/api/projects/${encodeURIComponent(slug)}/editor/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    ),
   terminalPresets: () =>
     fetchJson<{ presets: TerminalPreset[] }>("/api/terminals/presets"),
   listTerminals: (slug: string) =>
@@ -338,5 +547,138 @@ export const api = {
     fetchJson<{ deleted: boolean; id: string }>(
       `/api/projects/${encodeURIComponent(slug)}/terminals/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" }
+    ),
+  projectWorktrees: (slug: string) =>
+    fetchJson<{ project: string; repos: Record<string, WorktreeInfo[]> }>(
+      `/api/projects/${encodeURIComponent(slug)}/worktrees`
+    ),
+  sourceTree: (slug: string, repo: string, dir = "", worktree?: string) => {
+    const params = new URLSearchParams({ dir });
+    if (worktree) params.set("worktree", worktree);
+    return fetchJson<{
+      project: string;
+      repo: string;
+      worktree: string;
+      dir: string;
+      entries: RepoTreeEntry[];
+    }>(`/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/tree?${params}`);
+  },
+  sourceFiles: (slug: string, repo: string, q = "", limit = 100, worktree?: string) => {
+    const params = new URLSearchParams({ q, limit: String(limit) });
+    if (worktree) params.set("worktree", worktree);
+    return fetchJson<{
+      project: string;
+      repo: string;
+      worktree: string;
+      files: RepoFileMatch[];
+    }>(`/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/files?${params}`);
+  },
+  sourceFile: (slug: string, repo: string, path: string, worktree?: string) => {
+    const params = new URLSearchParams({ path });
+    if (worktree) params.set("worktree", worktree);
+    return fetchJson<RepoFileData>(
+      `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/file?${params}`
+    );
+  },
+  sourceChanges: (
+    slug: string,
+    repo: string,
+    base: "HEAD" | "tracked" = "HEAD",
+    worktree?: string
+  ) => {
+    const params = new URLSearchParams({ base });
+    if (worktree) params.set("worktree", worktree);
+    return fetchJson<RepoChangesData>(
+      `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/changes?${params}`
+    );
+  },
+  sourceDiff: (
+    slug: string,
+    repo: string,
+    path: string,
+    base: "HEAD" | "tracked" = "HEAD",
+    worktree?: string
+  ) => {
+    const params = new URLSearchParams({ path, base });
+    if (worktree) params.set("worktree", worktree);
+    return fetchJson<RepoDiffData>(
+      `/api/projects/${encodeURIComponent(slug)}/sources/${encodeURIComponent(repo)}/diff?${params}`
+    );
+  },
+  runtimeStatus: (slug: string) =>
+    fetchJson<RuntimeStatusData>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/status`
+    ),
+  runtimeUp: (
+    slug: string,
+    payload: {
+      services?: string[];
+      worktree_overrides?: Record<string, string>;
+      start_infra?: boolean;
+    } = {}
+  ) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/up`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+  runtimeDown: (slug: string, includeInfra = false) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/down`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_infra: includeInfra }),
+      }
+    ),
+  runtimeRestart: (slug: string, service: string) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
+        service
+      )}/restart`,
+      { method: "POST" }
+    ),
+  runtimeStop: (slug: string, service: string) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
+        service
+      )}/stop`,
+      { method: "POST" }
+    ),
+  runtimeSwitch: (
+    slug: string,
+    service: string,
+    payload: { worktree?: string; include_group?: boolean }
+  ) =>
+    fetchJson<{ worktree: string; status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
+        service
+      )}/switch`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+  runtimeEnvsInit: (slug: string) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/envs/init`,
+      { method: "POST" }
+    ),
+  runtimeEnvRead: (slug: string, envName: string) =>
+    fetchJson<{ name: string; path: string; exists: boolean; content: string }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/envs/${encodeURIComponent(envName)}`
+    ),
+  runtimeEnvWrite: (slug: string, envName: string, content: string) =>
+    fetchJson<{ name: string; path: string; saved: boolean; status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/envs/${encodeURIComponent(envName)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      }
     ),
 };

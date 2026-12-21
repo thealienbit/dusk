@@ -68,6 +68,7 @@ export function ExcalidrawViewer({ slug, path, scene, backButton }: ExcalidrawVi
   // Cmd/Ctrl+S to save immediately, Esc to exit fullscreen
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement?.closest(".xterm")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void performSave();

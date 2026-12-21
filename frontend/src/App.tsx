@@ -8,15 +8,21 @@ import { DiagramsView } from "./pages/DiagramsView";
 import { SearchView } from "./pages/SearchView";
 import { SourcesView } from "./pages/SourcesView";
 import { GitSyncView } from "./pages/GitSyncView";
+import { SourceCodeView } from "./pages/SourceCodeView";
+import { RuntimeView } from "./pages/RuntimeView";
+import { SettingsPage } from "./pages/SettingsPage";
 
 export default function App() {
   return (
     <Routes>
       <Route path="/" element={<ProjectsPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
       <Route path="/projects/:slug" element={<ProjectLayout />}>
         <Route index element={<Navigate to="page/systems/overview.md" replace />} />
         <Route path="dashboard" element={<DashboardView />} />
         <Route path="sources" element={<SourcesView />} />
+        <Route path="code" element={<SourceCodeView />} />
+        <Route path="runtime" element={<RuntimeView />} />
         <Route path="git" element={<GitSyncView />} />
         <Route path="page/*" element={<PageView />} />
         <Route path="audit" element={<AuditView />} />

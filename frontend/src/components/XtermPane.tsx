@@ -3,6 +3,7 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
+import { dispatchDuskCommand, matchTerminalEscapeKey } from "../keybindings";
 
 export interface XtermHandle {
   sendText: (text: string) => void;
@@ -104,7 +105,8 @@ export function XtermPane({
     term.open(container);
     termRef.current = term;
 
-    // Allow Cmd/Ctrl+J to bubble up to Dusk so the terminal drawer can be toggled even while focused.
+    // Allow Cmd/Ctrl+J and Alt+h/l/z/n/1..9 escape-hatch shortcuts to control Dusk
+    // panes & tabs cleanly while keeping Ctrl+b, Esc, and all other CLI keys untouched.
     term.attachCustomKeyEventHandler((ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "j") {
         return false;
@@ -112,6 +114,20 @@ export function XtermPane({
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k" && ev.type === "keydown") {
         term.clear();
         return false;
+      }
+      const escapeCmd = matchTerminalEscapeKey(ev);
+      if (escapeCmd) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.type === "keydown") {
+          dispatchDuskCommand(escapeCmd);
+        }
+        return false;
+      }
+      if (ev.key === "Escape" || (ev.ctrlKey && ev.key === "[")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return true;
       }
       return true;
     });
@@ -259,6 +275,7 @@ export function XtermPane({
   return (
     <div
       ref={containerRef}
+      onMouseDown={() => termRef.current?.focus()}
       className="h-full w-full overflow-hidden bg-white px-2 py-2 dark:bg-[#0a0a0a]"
     />
   );
