@@ -129,6 +129,10 @@ export function XtermPane({
         term.clear();
         return false;
       }
+      // Cmd+\ toggles Dusk's side panel; Ctrl+\ still goes to the program (Neovim uses it)
+      if (ev.metaKey && ev.key === "\\") {
+        return false;
+      }
       const escapeCmd = matchTerminalEscapeKey(ev);
       if (escapeCmd) {
         ev.preventDefault();

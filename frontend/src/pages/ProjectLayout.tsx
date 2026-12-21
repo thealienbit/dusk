@@ -1,38 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Link,
-  NavLink,
-  Outlet,
-  useLocation,
-  useNavigate,
-  useOutletContext,
-  useParams,
-} from "react-router-dom";
-import {
-  ArrowLeft,
-  BookOpen,
-  Code2,
-  FolderGit2,
-  GitBranch,
-  Keyboard,
-  LayoutDashboard,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PenTool,
-  Search,
-  Server,
-  Settings,
-  ShieldCheck,
-  Sun,
-  Terminal,
-} from "lucide-react";
+import { Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
 import { api, type TreeNode } from "../api";
 import { AgentTerminalDrawer } from "../components/AgentTerminalDrawer";
 import { CommandPalette, type PaletteItem } from "../components/CommandPalette";
-import { FileTree } from "../components/FileTree";
 import { KeybindingsModal } from "../components/KeybindingsModal";
 import { WhichKeyPopup } from "../components/WhichKeyPopup";
+import { CodePanel } from "../components/panels/CodePanel";
+import { DocsPanel } from "../components/panels/DocsPanel";
+import { RuntimePanel } from "../components/panels/RuntimePanel";
+import { PROJECT_PAGES } from "../components/shell/ProjectMenu";
+import {
+  ProjectSidebar,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  type ProjectMode,
+} from "../components/shell/ProjectSidebar";
+import { TopBar, TopBarSlotsContext } from "../components/shell/TopBar";
 import {
   dispatchDuskCommand,
   isEditableElement,
@@ -41,44 +26,40 @@ import {
   subscribeDuskCommands,
   type ActivePane,
 } from "../keybindings";
+import { useSettings } from "../settings";
+import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
+import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { useTheme } from "../theme";
 
-const HIDDEN_ROOT_NAMES = new Set([
-  "_meta",
-  "Home.md",
-  "AGENTS.md",
-  "CLAUDE.md",
-  "README.md",
-]);
+const SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
+const SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
+const NO_SOURCES: Record<string, string> = {};
 
-const DOCS_SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
-const DOCS_SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
-const DOCS_SIDEBAR_DEFAULT_WIDTH = 256;
-const DOCS_SIDEBAR_MIN_WIDTH = 200;
-const DOCS_SIDEBAR_MAX_WIDTH = 520;
-
-function loadDocsSidebarWidth(): number {
+function readStored(key: string): string | null {
   try {
-    const raw = Number(window.localStorage.getItem(DOCS_SIDEBAR_WIDTH_KEY));
-    if (Number.isFinite(raw) && raw >= DOCS_SIDEBAR_MIN_WIDTH && raw <= DOCS_SIDEBAR_MAX_WIDTH) {
-      return raw;
-    }
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
   } catch {
     // ignore
   }
-  return DOCS_SIDEBAR_DEFAULT_WIDTH;
 }
 
-function loadDocsSidebarCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(DOCS_SIDEBAR_COLLAPSED_KEY) === "true";
-  } catch {
-    return false;
-  }
+function loadSidebarWidth(): number {
+  const raw = Number(readStored(SIDEBAR_WIDTH_KEY));
+  if (!Number.isFinite(raw) || raw <= 0) return SIDEBAR_DEFAULT_WIDTH;
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, raw));
 }
 
-function isVaultMetaNode(node: TreeNode): boolean {
-  return HIDDEN_ROOT_NAMES.has(node.name);
+function loadMode(slug: string): ProjectMode {
+  const raw = readStored(`dusk.mode.${slug}`);
+  return raw === "code" || raw === "runtime" ? raw : "docs";
 }
 
 function flattenVaultPages(nodes: TreeNode[]): TreeNode[] {
@@ -93,13 +74,6 @@ function flattenVaultPages(nodes: TreeNode[]): TreeNode[] {
   return out;
 }
 
-export interface ActiveCodeContext {
-  repo: string | null;
-  worktree: string | null;
-  path: string | null;
-  openFile: (path: string) => void;
-}
-
 export interface ProjectOutletContext {
   previousPage: string | null;
   goToPreviousPage: () => void;
@@ -108,7 +82,6 @@ export interface ProjectOutletContext {
   sources: Record<string, string>;
   activePane: ActivePane;
   setActivePane: (pane: ActivePane) => void;
-  setActiveCodeContext: (ctx: ActiveCodeContext | null) => void;
 }
 
 export function useProjectHistory(): ProjectOutletContext {
@@ -121,16 +94,23 @@ export function ProjectLayout() {
   const { slug = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme, toggle } = useTheme();
+  const { theme } = useTheme();
+  const { settings } = useSettings();
+  const isNeovimMode = settings.editor.code_editor === "neovim";
 
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [projectName, setProjectName] = useState(slug);
-  const [sources, setSources] = useState<Record<string, string>>({});
+  // Tagged with their project so another project's repositories are never used by mistake
+  const [loadedSources, setLoadedSources] = useState<{
+    slug: string;
+    sources: Record<string, string>;
+  }>({ slug, sources: NO_SOURCES });
+  const sources = loadedSources.slug === slug ? loadedSources.sources : NO_SOURCES;
   const [searchText, setSearchText] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(loadDocsSidebarCollapsed);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(loadDocsSidebarWidth);
-  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => readStored(SIDEBAR_COLLAPSED_KEY) === "true"
+  );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [runningTerminals, setRunningTerminals] = useState(0);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -145,10 +125,12 @@ export function ProjectLayout() {
   const [paletteLoading, setPaletteLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const activeCodeRef = useRef<ActiveCodeContext | null>(null);
-  const setActiveCodeContext = useCallback((ctx: ActiveCodeContext | null) => {
-    activeCodeRef.current = ctx;
-  }, []);
+  const [locationSlot, setLocationSlot] = useState<HTMLElement | null>(null);
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  const topBarSlots = useMemo(
+    () => ({ location: locationSlot, actions: actionsSlot }),
+    [locationSlot, actionsSlot]
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -214,7 +196,7 @@ export function ProjectLayout() {
         if (!active) return;
         setTree(treeRes.tree);
         setProjectName(dashRes.project.name);
-        setSources(dashRes.project.sources || {});
+        setLoadedSources({ slug, sources: dashRes.project.sources || {} });
       })
       .catch((err: Error) => {
         if (active) setTreeError(err.message);
@@ -289,59 +271,54 @@ export function ProjectLayout() {
 
   const isFullBleedMain = isExcalidrawPage || isCodeView || isRuntimeView;
 
+  const projectBase = `/projects/${encodeURIComponent(slug)}`;
+  const projectPage = PROJECT_PAGES.find((page) => location.pathname === `${projectBase}/${page.path}`);
+
+  // Shared pages (Dashboard, Sources, …) belong to no mode, so they keep the last one
+  const [lastMode, setLastMode] = useState(() => ({ slug, mode: loadMode(slug) }));
+  const routeMode: ProjectMode | null = isCodeView
+    ? "code"
+    : isRuntimeView
+      ? "runtime"
+      : projectPage
+        ? null
+        : "docs";
+  const mode = routeMode ?? (lastMode.slug === slug ? lastMode.mode : loadMode(slug));
+  useEffect(() => {
+    setLastMode({ slug, mode });
+    writeStored(`dusk.mode.${slug}`, mode);
+  }, [slug, mode]);
+
   const docsTargetHref = useMemo(() => {
     const lastPage = pageHistory[pageHistory.length - 1] || "systems/overview.md";
-    const encoded = lastPage.split("/").map(encodeURIComponent).join("/");
-    return `/projects/${encodeURIComponent(slug)}/page/${encoded}`;
-  }, [pageHistory, slug]);
+    return `${projectBase}/page/${lastPage.split("/").map(encodeURIComponent).join("/")}`;
+  }, [pageHistory, projectBase]);
+  const codeTargetHref = `${projectBase}/code`;
+  const runtimeTargetHref = `${projectBase}/runtime`;
 
-  const codeTargetHref = `/projects/${encodeURIComponent(slug)}/code`;
+  const showCodePage = useCallback(() => {
+    if (!isCodeView) navigate(codeTargetHref);
+  }, [isCodeView, navigate, codeTargetHref]);
+  const showRuntimePage = useCallback(() => {
+    if (!isRuntimeView) navigate(runtimeTargetHref);
+  }, [isRuntimeView, navigate, runtimeTargetHref]);
 
-  const visibleTree = useMemo(
-    () => (showHidden ? tree : tree.filter((node) => !isVaultMetaNode(node))),
-    [tree, showHidden]
-  );
+  const code = useCodeWorkspaceState({
+    slug,
+    sources,
+    enabled: mode === "code",
+    isNeovimMode,
+    onOpenFile: showCodePage,
+  });
+  const runtime = useRuntimeWorkspaceState({ slug, enabled: mode === "runtime" });
 
-  const hiddenCount = useMemo(() => tree.filter(isVaultMetaNode).length, [tree]);
-
-  // Persist Docs sidebar collapsed state & width
+  // Persist side panel state
   useEffect(() => {
-    try {
-      window.localStorage.setItem(DOCS_SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed));
-    } catch {
-      // ignore
-    }
+    writeStored(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
-
   useEffect(() => {
-    if (resizingSidebar) return;
-    try {
-      window.localStorage.setItem(DOCS_SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
-    } catch {
-      // ignore
-    }
-  }, [sidebarWidth, resizingSidebar]);
-
-  // Drag-to-resize Docs sidebar on its right border
-  useEffect(() => {
-    if (!resizingSidebar) return;
-    const onMove = (e: MouseEvent) => {
-      const maxAllowed = Math.min(DOCS_SIDEBAR_MAX_WIDTH, Math.max(DOCS_SIDEBAR_MIN_WIDTH + 60, window.innerWidth - 360));
-      const next = Math.min(maxAllowed, Math.max(DOCS_SIDEBAR_MIN_WIDTH, e.clientX));
-      setSidebarWidth(next);
-    };
-    const onUp = () => setResizingSidebar(false);
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      document.body.style.userSelect = "";
-      document.body.style.cursor = "";
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [resizingSidebar]);
+    writeStored(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
+  }, [sidebarWidth]);
 
   // Focus pane helper (blurs xterm cleanly when leaving terminal, focuses xterm when entering)
   const focusPane = useCallback(
@@ -352,7 +329,7 @@ export function ProjectLayout() {
         window.setTimeout(() => dispatchDuskCommand({ type: "terminal:focus" }), 40);
         return;
       }
-      if (target === "sidebar" && !isCodeView && sidebarCollapsed) {
+      if (target === "sidebar") {
         setSidebarCollapsed(false);
       }
       if (document.activeElement instanceof HTMLElement && isInsideTerminal(document.activeElement)) {
@@ -360,10 +337,10 @@ export function ProjectLayout() {
       }
       setActivePane(target);
     },
-    [isCodeView, sidebarCollapsed]
+    []
   );
 
-  const toggleDocsSidebar = useCallback(() => {
+  const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
       if (next && activePane === "sidebar") {
@@ -393,17 +370,17 @@ export function ProjectLayout() {
   }, [terminalOpen, activePane]);
 
   // Populate CommandPalette items whenever opened
+  const { selectedRepo: codeRepo, worktreeParam: codeWorktree, openFile: openCodeFile } = code;
   const loadCodeFilesForPalette = useCallback(
     (query: string) => {
-      const ctx = activeCodeRef.current;
-      const repo = ctx?.repo || Object.keys(sources)[0];
+      const repo = codeRepo || Object.keys(sources)[0];
       if (!repo) {
         setPaletteItems([]);
         return;
       }
       setPaletteLoading(true);
       api
-        .sourceFiles(slug, repo, query, 120, ctx?.worktree || undefined)
+        .sourceFiles(slug, repo, query, 120, codeWorktree)
         .then((res) => {
           setPaletteItems(
             res.files.map((f) => ({
@@ -413,11 +390,8 @@ export function ProjectLayout() {
               badge: f.language,
               icon: "code",
               onSelect: () => {
-                if (activeCodeRef.current) {
-                  activeCodeRef.current.openFile(f.path);
-                } else {
-                  navigate(codeTargetHref);
-                }
+                openCodeFile(f.path);
+                setActivePane("main");
               },
             }))
           );
@@ -425,13 +399,13 @@ export function ProjectLayout() {
         .catch(() => setPaletteItems([]))
         .finally(() => setPaletteLoading(false));
     },
-    [slug, sources, navigate, codeTargetHref]
+    [slug, sources, codeRepo, codeWorktree, openCodeFile]
   );
 
   useEffect(() => {
     if (!paletteKind) return;
     if (paletteKind === "files") {
-      if (isCodeView) {
+      if (mode === "code") {
         loadCodeFilesForPalette("");
         return;
       }
@@ -528,7 +502,7 @@ export function ProjectLayout() {
       );
       setPaletteLoading(false);
     }
-  }, [paletteKind, isCodeView, tree, slug, sources, navigate, codeTargetHref, loadCodeFilesForPalette]);
+  }, [paletteKind, mode, isCodeView, tree, slug, sources, navigate, codeTargetHref, loadCodeFilesForPalette]);
 
   // Execute global Dusk commands
   useEffect(() => {
@@ -541,13 +515,17 @@ export function ProjectLayout() {
           focusPane(cmd.pane);
           break;
         case "sidebar:toggle":
-          if (!isCodeView) toggleDocsSidebar();
+          toggleSidebar();
           break;
         case "mode:docs":
           navigate(docsTargetHref);
           break;
         case "mode:code":
-          if (!isCodeView) navigate(codeTargetHref);
+          showCodePage();
+          if (cmd.tab) focusPane("sidebar");
+          break;
+        case "mode:runtime":
+          showRuntimePage();
           break;
         case "nav:back":
           goToPreviousPage();
@@ -560,11 +538,8 @@ export function ProjectLayout() {
           setActivePane("main");
           break;
         case "nav:search":
-          if (!isCodeView) {
-            if (sidebarCollapsed) setSidebarCollapsed(false);
-            setActivePane("sidebar");
-            window.setTimeout(() => searchInputRef.current?.focus(), 20);
-          }
+          focusPane("sidebar");
+          window.setTimeout(() => searchInputRef.current?.focus(), 20);
           break;
         case "palette:open":
           setPaletteKind(cmd.kind);
@@ -573,7 +548,7 @@ export function ProjectLayout() {
           setHelpOpen((o) => !o);
           break;
         case "copy:path": {
-          const path = isCodeView ? activeCodeRef.current?.path : activePagePath;
+          const path = mode === "code" ? code.activePath : activePagePath;
           if (path) {
             navigator.clipboard?.writeText(path).catch(() => {});
             showToast(`Copied: ${path}`);
@@ -629,16 +604,18 @@ export function ProjectLayout() {
     focusPane,
     navigate,
     docsTargetHref,
-    codeTargetHref,
+    showCodePage,
+    showRuntimePage,
     isCodeView,
+    mode,
+    code.activePath,
     goToPreviousPage,
     slug,
     activePagePath,
     showToast,
     terminalOpen,
     activePane,
-    toggleDocsSidebar,
-    sidebarCollapsed,
+    toggleSidebar,
   ]);
 
   // Global keyboard listener (Neovim Space leader + tmux Ctrl+b prefix + Alt escape hatches)
@@ -665,16 +642,21 @@ export function ProjectLayout() {
         return;
       }
 
-      // Cmd/Ctrl+\ toggles Docs side panel
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "\\" && !isCodeView) {
+      // Cmd+\ toggles the side panel. Ctrl+\ does too, except in a terminal, where Neovim uses it.
+      if (
+        (e.metaKey || (e.ctrlKey && !isInsideTerminal(document.activeElement))) &&
+        !e.altKey &&
+        e.key === "\\"
+      ) {
         e.preventDefault();
         clearPrefix();
         dispatchDuskCommand({ type: "sidebar:toggle" });
         return;
       }
 
-      // When a modal or palette is open, let it own the keyboard
-      if (helpOpen || paletteKind) return;
+      // When a modal or palette is open, let it own the keyboard. It may already have closed
+      // while handling this key, so also skip keys it marked as handled.
+      if (helpOpen || paletteKind || e.defaultPrevented) return;
 
       // Alt+h/l/z/n/1..9 work everywhere (outside terminal; inside terminal XtermPane handles them)
       const termEsc = matchTerminalEscapeKey(e);
@@ -725,6 +707,7 @@ export function ProjectLayout() {
           clearPrefix();
           if (k === "d") dispatchDuskCommand({ type: "mode:docs" });
           else if (k === "c") dispatchDuskCommand({ type: "mode:code" });
+          else if (k === "r") dispatchDuskCommand({ type: "mode:runtime" });
           else if (k === "e") dispatchDuskCommand({ type: "pane:focus", pane: "sidebar" });
           else if (k === "b") dispatchDuskCommand({ type: "sidebar:toggle" });
           else if (k === "t") dispatchDuskCommand({ type: "terminal:toggle" });
@@ -763,7 +746,7 @@ export function ProjectLayout() {
         if (pendingPrefix === "Space a") {
           clearPrefix();
           if (k === "a") {
-            const path = isCodeView ? activeCodeRef.current?.path : activePagePath;
+            const path = mode === "code" ? code.activePath : activePagePath;
             if (path) sendAgentPrompt(`${path} `, `Sent to Agent: ${path}`);
             else showToast("No active file to send");
           } else if (k === "b") {
@@ -951,6 +934,8 @@ export function ProjectLayout() {
     paletteKind,
     activePane,
     isCodeView,
+    mode,
+    code.activePath,
     navigate,
     codeTargetHref,
     activePagePath,
@@ -969,7 +954,6 @@ export function ProjectLayout() {
       sources,
       activePane,
       setActivePane,
-      setActiveCodeContext,
     }),
     [
       previousPage,
@@ -978,30 +962,76 @@ export function ProjectLayout() {
       treeTick,
       sources,
       activePane,
-      setActiveCodeContext,
     ]
   );
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = searchText.trim();
-    if (!trimmed) return;
-    navigate(`/projects/${encodeURIComponent(slug)}/search?q=${encodeURIComponent(trimmed)}`);
-    searchInputRef.current?.blur();
-    setActivePane("main");
-  };
+  const search = {
+    docs: {
+      value: searchText,
+      placeholder: "Search docs… (/)",
+      onChange: setSearchText,
+      onSubmit: () => {
+        const trimmed = searchText.trim();
+        if (!trimmed) return;
+        navigate(`${projectBase}/search?q=${encodeURIComponent(trimmed)}`);
+        searchInputRef.current?.blur();
+        setActivePane("main");
+      },
+    },
+    code: {
+      value: code.filter,
+      placeholder: "Find files… (/)",
+      onChange: code.setFilter,
+      onSubmit: () => {
+        const first = code.searchResults?.[0];
+        if (first) openCodeFile(first.path);
+        searchInputRef.current?.blur();
+      },
+    },
+    runtime: {
+      value: runtime.filter,
+      placeholder: "Filter services… (/)",
+      onChange: runtime.setFilter,
+      onSubmit: () => searchInputRef.current?.blur(),
+    },
+  }[mode];
 
-  const navClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition ${
-      isActive
-        ? "bg-neutral-200/80 font-medium text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50"
-        : "text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100"
-    }`;
+  const focusSidebar = useCallback(() => setActivePane("sidebar"), []);
+  const onDeletedFile = useCallback(
+    (path: string) => showToast(`Deleted, nothing to open: ${path}`),
+    [showToast]
+  );
+
+  const topBarLocation = activePagePath ? (
+    <>
+      {previousPage && (
+        <button
+          type="button"
+          onClick={goToPreviousPage}
+          title={`Back to ${previousPage} (H)`}
+          aria-label="Back to previous page"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+        </button>
+      )}
+      <span
+        title={activePagePath}
+        className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300"
+      >
+        {activePagePath}
+      </span>
+    </>
+  ) : isCodeView || isRuntimeView ? null : (
+    <span className="truncate text-xs text-neutral-700 dark:text-neutral-300">
+      {projectPage?.label || "Search"}
+    </span>
+  );
 
   const paletteMeta: Record<Exclude<PaletteKind, null>, { title: string; placeholder: string }> = {
     files: {
-      title: isCodeView ? "Repo Files" : "Vault Pages",
-      placeholder: isCodeView ? "Find file in repository…" : "Find page in vault…",
+      title: mode === "code" ? "Repo Files" : "Vault Pages",
+      placeholder: mode === "code" ? "Find file in repository…" : "Find page in vault…",
     },
     projects: {
       title: "Projects",
@@ -1018,448 +1048,115 @@ export function ProjectLayout() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
-      {/* Left sidebar: full sidebar in Docs mode, compact icon rail in Source Code mode */}
-      {isCodeView ? (
-        <aside className="flex w-14 shrink-0 flex-col items-center justify-between border-r border-neutral-200 bg-neutral-50/70 py-3 dark:border-neutral-800/80 dark:bg-neutral-950">
-          <div className="flex flex-col items-center gap-2">
-            <Link
-              to="/"
-              title="All Projects"
-              aria-label="All Projects"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
+    <CodeWorkspaceContext.Provider value={code}>
+      <RuntimeWorkspaceContext.Provider value={runtime}>
+        <TopBarSlotsContext.Provider value={topBarSlots}>
+          <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+            <TopBar
+              projectName={projectName}
+              location={topBarLocation}
+              sidebarCollapsed={sidebarCollapsed}
+              terminalOpen={terminalOpen}
+              runningTerminals={runningTerminals}
+              onLocationSlot={setLocationSlot}
+              onActionsSlot={setActionsSlot}
+            />
 
-            <div className="my-1 h-px w-6 bg-neutral-200 dark:bg-neutral-800" />
-
-            <Link
-              to={docsTargetHref}
-              title="Documentation view (Space d)"
-              aria-label="Documentation view"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <BookOpen className="h-4 w-4" />
-            </Link>
-
-            <Link
-              to={codeTargetHref}
-              title="Source Code view (Space c)"
-              aria-label="Source Code view"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-neutral-900 text-white shadow-2xs dark:bg-neutral-100 dark:text-neutral-950"
-            >
-              <Code2 className="h-4 w-4" />
-            </Link>
-
-            <Link
-              to={`/projects/${encodeURIComponent(slug)}/sources`}
-              title="Manage linked repositories"
-              aria-label="Manage linked repositories"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <FolderGit2 className="h-4 w-4" />
-            </Link>
-          </div>
-
-          <div className="flex flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setHelpOpen(true)}
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <Keyboard className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => dispatchDuskCommand({ type: "terminal:toggle" })}
-              title="Toggle Agent Terminal (Cmd/Ctrl+J or Space t)"
-              aria-label="Toggle Agent Terminal"
-              className={`relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition ${
-                terminalOpen
-                  ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
-                  : "text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              }`}
-            >
-              <Terminal className="h-4 w-4" />
-              {runningTerminals > 0 && (
-                <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              )}
-            </button>
-
-            <Link
-              to="/settings"
-              title="Settings (Space ,)"
-              aria-label="Settings"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
-
-            <button
-              type="button"
-              onClick={toggle}
-              title="Toggle theme"
-              aria-label="Toggle theme"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-            </button>
-          </div>
-        </aside>
-      ) : sidebarCollapsed ? (
-        <aside className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-neutral-200 bg-neutral-50/70 py-3 dark:border-neutral-800/80 dark:bg-neutral-950">
-          <div className="flex flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleDocsSidebar}
-              title="Expand sidebar (Cmd/Ctrl+\ or Space b)"
-              aria-label="Expand sidebar"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <PanelLeftOpen className="h-4 w-4" />
-            </button>
-
-            <Link
-              to="/"
-              title="All Projects"
-              aria-label="All Projects"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-
-            <div className="my-1 h-px w-5 bg-neutral-200 dark:bg-neutral-800" />
-
-            <Link
-              to={docsTargetHref}
-              title="Documentation view (Space d)"
-              aria-label="Documentation view"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-neutral-900 text-white shadow-2xs dark:bg-neutral-100 dark:text-neutral-950"
-            >
-              <BookOpen className="h-4 w-4" />
-            </Link>
-
-            <Link
-              to={codeTargetHref}
-              title="Source Code view (Space c)"
-              aria-label="Source Code view"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <Code2 className="h-4 w-4" />
-            </Link>
-          </div>
-
-          <div className="flex flex-col items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setHelpOpen(true)}
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <Keyboard className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => dispatchDuskCommand({ type: "terminal:toggle" })}
-              title="Toggle Agent Terminal (Cmd/Ctrl+J or Space t)"
-              aria-label="Toggle Agent Terminal"
-              className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
-                terminalOpen
-                  ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
-                  : "text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              }`}
-            >
-              <Terminal className="h-4 w-4" />
-              {runningTerminals > 0 && (
-                <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              )}
-            </button>
-
-            <Link
-              to="/settings"
-              title="Settings (Space ,)"
-              aria-label="Settings"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
-
-            <button
-              type="button"
-              onClick={toggle}
-              title="Toggle theme"
-              aria-label="Toggle theme"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-            </button>
-          </div>
-        </aside>
-      ) : (
-        <aside
-          style={{ width: `${sidebarWidth}px` }}
-          onMouseDownCapture={() => setActivePane("sidebar")}
-          className={`relative flex shrink-0 flex-col bg-neutral-50/70 dark:bg-neutral-950 ${
-            activePane === "sidebar"
-              ? "border-r-2 border-r-[#ff9e64] shadow-[inset_0_2px_0_0_#ff9e64]"
-              : "border-r border-neutral-200 dark:border-neutral-800/80"
-          }`}
-        >
-          {/* Drag-to-resize handle on right border */}
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sidebar"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              setResizingSidebar(true);
-            }}
-            className={`group absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize ${
-              resizingSidebar ? "bg-neutral-400/40 dark:bg-neutral-500/40" : ""
-            }`}
-          >
-            <div className="mx-auto h-full w-px bg-transparent transition group-hover:bg-neutral-400 dark:group-hover:bg-neutral-500" />
-          </div>
-
-          <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-3 dark:border-neutral-800/80">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Projects
-            </Link>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => dispatchDuskCommand({ type: "terminal:toggle" })}
-                title="Toggle Agent Terminal (Cmd/Ctrl+J or Space t)"
-                aria-label="Toggle Agent Terminal"
-                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium transition ${
-                  terminalOpen
-                    ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
-                    : "text-neutral-600 hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                }`}
+            <div className="flex min-h-0 flex-1">
+              <ProjectSidebar
+                slug={slug}
+                mode={mode}
+                modeHrefs={{ docs: docsTargetHref, code: codeTargetHref, runtime: runtimeTargetHref }}
+                sourceCount={sourceCount}
+                collapsed={sidebarCollapsed}
+                width={sidebarWidth}
+                onWidthChange={setSidebarWidth}
+                focused={activePane === "sidebar"}
+                onFocus={focusSidebar}
+                search={search}
+                searchInputRef={searchInputRef}
               >
-                <Terminal className="h-3.5 w-3.5" />
-                <span>Agent</span>
-                {runningTerminals > 0 && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      terminalOpen ? "bg-emerald-400 dark:bg-emerald-600" : "bg-emerald-500"
-                    }`}
+                {mode === "docs" && (
+                  <DocsPanel
+                    slug={slug}
+                    tree={tree}
+                    error={treeError}
+                    activePath={activePagePath}
+                    focused={activePane === "sidebar"}
+                    onFocus={focusSidebar}
                   />
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setHelpOpen(true)}
-                title="Keyboard shortcuts (?)"
-                aria-label="Keyboard shortcuts"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              >
-                <Keyboard className="h-3.5 w-3.5" />
-              </button>
-              <Link
-                to="/settings"
-                title="Settings (Space ,)"
-                aria-label="Settings"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              >
-                <Settings className="h-3.5 w-3.5" />
-              </Link>
-              <button
-                type="button"
-                onClick={toggle}
-                aria-label="Toggle theme"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              >
-                {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={toggleDocsSidebar}
-                title="Collapse sidebar (Cmd/Ctrl+\ or Space b)"
-                aria-label="Collapse sidebar"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              >
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+                {mode === "code" && (
+                  <CodePanel
+                    slug={slug}
+                    focused={activePane === "sidebar"}
+                    onDeletedFile={onDeletedFile}
+                  />
+                )}
+                {mode === "runtime" && (
+                  <RuntimePanel
+                    focused={activePane === "sidebar"}
+                    showError={!isRuntimeView}
+                    onOpenLog={showRuntimePage}
+                  />
+                )}
+              </ProjectSidebar>
 
-          <div className="px-3.5 pt-3.5 pb-2">
-            <div className="truncate text-sm font-semibold text-neutral-950 dark:text-neutral-50">
-              {projectName}
-            </div>
+              <main
+                ref={mainScrollRef}
+                onMouseDownCapture={() => setActivePane("main")}
+                className={`min-w-0 flex-1 border-t-2 ${
+                  isFullBleedMain ? "flex flex-col overflow-hidden" : "overflow-y-auto"
+                } ${activePane === "main" ? "border-t-[#ff9e64]" : "border-t-transparent"}`}
+              >
+                {isFullBleedMain ? (
+                  <Outlet context={outletContext} />
+                ) : (
+                  <div className="mx-auto max-w-5xl px-8 py-9 sm:px-12">
+                    <Outlet context={outletContext} />
+                  </div>
+                )}
+              </main>
 
-            {/* Primary mode switcher: Docs vs Source Code */}
-            <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-neutral-200/70 p-0.5 dark:bg-neutral-900">
-              <Link
-                to={docsTargetHref}
-                className="flex items-center justify-center gap-1.5 rounded-md bg-white py-1 text-xs font-medium text-neutral-950 shadow-2xs dark:bg-neutral-800 dark:text-neutral-50"
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>Docs</span>
-              </Link>
-              <Link
-                to={codeTargetHref}
-                className="flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                <span>Code</span>
-              </Link>
+              {terminalOpen && (
+                <AgentTerminalDrawer
+                  slug={slug}
+                  projectName={projectName}
+                  sources={sources}
+                  activePagePath={activePagePath}
+                  theme={theme}
+                  isActivePane={activePane === "terminal"}
+                  onFocusPane={() => setActivePane("terminal")}
+                  onClose={() => setTerminalOpen(false)}
+                  onSessionCountChange={setRunningTerminals}
+                  onToast={showToast}
+                />
+              )}
             </div>
 
-            <form onSubmit={handleSearchSubmit} className="relative mt-2.5">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    searchInputRef.current?.blur();
-                  }
-                }}
-                placeholder="Search vault… (/)"
-                className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pr-2.5 pl-8 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:focus:border-neutral-600"
-              />
-            </form>
-          </div>
+            <WhichKeyPopup prefix={pendingPrefix} />
 
-          <nav className="space-y-0.5 px-2.5 py-1.5">
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/dashboard`} className={navClass}>
-              <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
-              Dashboard
-            </NavLink>
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/sources`} className={navClass}>
-              <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="flex-1">Sources</span>
-              <span className="font-mono text-[11px] text-neutral-400">{sourceCount}</span>
-            </NavLink>
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/runtime`} className={navClass}>
-              <Server className="h-3.5 w-3.5 shrink-0" />
-              Runtime
-            </NavLink>
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/git`} className={navClass}>
-              <GitBranch className="h-3.5 w-3.5 shrink-0" />
-              Git / Sync
-            </NavLink>
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/audit`} className={navClass}>
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              Audit &amp; Drift
-            </NavLink>
-            <NavLink to={`/projects/${encodeURIComponent(slug)}/diagrams`} className={navClass}>
-              <PenTool className="h-3.5 w-3.5 shrink-0" />
-              Diagrams
-            </NavLink>
-          </nav>
+            {helpOpen && <KeybindingsModal onClose={() => setHelpOpen(false)} />}
 
-          <div className="mt-2 flex-1 overflow-y-auto border-t border-neutral-200/70 px-2 py-2.5 dark:border-neutral-800/70">
-            <div className="mb-1.5 px-2 text-[11px] font-medium tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
-              Files
-            </div>
-            {treeError ? (
-              <p className="px-2 text-xs text-rose-600 dark:text-rose-400">{treeError}</p>
-            ) : (
-              <FileTree
-                nodes={visibleTree}
-                slug={slug}
-                activePath={activePagePath}
-                focused={activePane === "sidebar"}
-                onFocus={() => setActivePane("sidebar")}
+            {paletteKind && (
+              <CommandPalette
+                title={paletteMeta[paletteKind].title}
+                placeholder={paletteMeta[paletteKind].placeholder}
+                items={paletteItems}
+                loading={paletteLoading}
+                onQueryChange={paletteKind === "files" && mode === "code" ? loadCodeFilesForPalette : undefined}
+                onClose={() => setPaletteKind(null)}
               />
             )}
+
+            {toast && (
+              <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-neutral-200 bg-neutral-900 px-3.5 py-2 font-mono text-xs text-white shadow-lg dark:border-neutral-700 dark:bg-neutral-100 dark:text-neutral-950">
+                {toast}
+              </div>
+            )}
           </div>
-
-          {hiddenCount > 0 && (
-            <div className="border-t border-neutral-200/80 px-3.5 py-2.5 dark:border-neutral-800/80">
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-neutral-500 select-none hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200">
-                <input
-                  type="checkbox"
-                  checked={showHidden}
-                  onChange={(e) => setShowHidden(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-700 dark:accent-neutral-100"
-                />
-                <span>Show hidden</span>
-                <span className="ml-auto font-mono text-[11px] text-neutral-400">
-                  {hiddenCount}
-                </span>
-              </label>
-            </div>
-          )}
-        </aside>
-      )}
-
-      {/* Main canvas */}
-      <main
-        ref={mainScrollRef}
-        onMouseDownCapture={() => {
-          if (!isCodeView) setActivePane("main");
-        }}
-        className={`${
-          isFullBleedMain
-            ? "flex min-w-0 flex-1 flex-col overflow-hidden"
-            : "min-w-0 flex-1 overflow-y-auto"
-        } ${
-          !isCodeView && activePane === "main"
-            ? "shadow-[inset_0_2px_0_0_#ff9e64]"
-            : ""
-        }`}
-      >
-        {isFullBleedMain ? (
-          <Outlet context={outletContext} />
-        ) : (
-          <div className="mx-auto max-w-5xl px-8 py-9 sm:px-12">
-            <Outlet context={outletContext} />
-          </div>
-        )}
-      </main>
-
-      {terminalOpen && (
-        <AgentTerminalDrawer
-          slug={slug}
-          projectName={projectName}
-          sources={sources}
-          activePagePath={activePagePath}
-          theme={theme}
-          isActivePane={activePane === "terminal"}
-          onFocusPane={() => setActivePane("terminal")}
-          onClose={() => setTerminalOpen(false)}
-          onSessionCountChange={setRunningTerminals}
-          onToast={showToast}
-        />
-      )}
-
-      <WhichKeyPopup prefix={pendingPrefix} />
-
-      {helpOpen && <KeybindingsModal onClose={() => setHelpOpen(false)} />}
-
-      {paletteKind && (
-        <CommandPalette
-          title={paletteMeta[paletteKind].title}
-          placeholder={paletteMeta[paletteKind].placeholder}
-          items={paletteItems}
-          loading={paletteLoading}
-          onQueryChange={paletteKind === "files" && isCodeView ? loadCodeFilesForPalette : undefined}
-          onClose={() => setPaletteKind(null)}
-        />
-      )}
-
-      {toast && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-neutral-200 bg-neutral-900 px-3.5 py-2 font-mono text-xs text-white shadow-lg dark:border-neutral-700 dark:bg-neutral-100 dark:text-neutral-950">
-          {toast}
-        </div>
-      )}
-    </div>
+        </TopBarSlotsContext.Provider>
+      </RuntimeWorkspaceContext.Provider>
+    </CodeWorkspaceContext.Provider>
   );
 }

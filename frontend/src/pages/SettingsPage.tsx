@@ -218,8 +218,8 @@ export function SettingsPage() {
                   )}
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                  Full-screen embedded Neovim inside the Code view — no extra sidebar or diff pane,
-                  using your own Neovim plugins, LSPs, and git tooling.
+                  Embedded Neovim fills the Code view, using your own plugins, LSPs, and git tooling.
+                  Files open from the side panel; press Cmd+\ to hide it.
                 </p>
               </button>
             </div>

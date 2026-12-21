@@ -515,7 +515,7 @@ export function AgentTerminalDrawer({
     <aside
       style={drawerWidthStyle}
       onMouseDownCapture={() => onFocusPane?.()}
-      className={`relative flex h-screen shrink-0 flex-col bg-white dark:bg-[#0a0a0a] ${
+      className={`relative flex h-full shrink-0 flex-col bg-white dark:bg-[#0a0a0a] ${
         isActivePane
           ? "border-l-2 border-l-[#ff9e64]"
           : "border-l border-neutral-200 dark:border-neutral-800"

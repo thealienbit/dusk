@@ -32,8 +32,8 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
     items: [
       { keys: "Alt+h / Alt+l", desc: "Move focus left / right (works inside Terminal too)" },
       { keys: "Ctrl+h / Ctrl+l", desc: "Move focus left / right (outside Terminal)" },
-      { keys: "Space e", desc: "Focus left Explorer / Changes rail" },
-      { keys: "Space b  or  Cmd+\\", desc: "Collapse / expand Docs side panel" },
+      { keys: "Space e", desc: "Focus the side panel" },
+      { keys: "Space b  or  Cmd+\\", desc: "Collapse / expand the side panel" },
       { keys: "Space t  or  Cmd+J", desc: "Toggle & focus Agent Terminal" },
     ],
   },
@@ -56,7 +56,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space f f", desc: "Fuzzy file finder (Docs pages or Repo files)" },
       { keys: "Space f g", desc: "Search vault content (live grep)" },
       { keys: "Space f p", desc: "Copy current file / page path" },
-      { keys: "Space d  /  Space c", desc: "Switch to Docs view / Source Code view" },
+      { keys: "Space d / c / r", desc: "Switch to Docs, Code, or Runtime" },
       { keys: "Space g s", desc: "Open Source Code → Changes (git status)" },
       { keys: "Space g w", desc: "Switch Git Worktree / Branch" },
       { keys: "Space g r", desc: "Switch Source Repository" },
@@ -93,6 +93,7 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
       { key: "v", label: "+vault views", group: true },
       { key: "d", label: "Docs view" },
       { key: "c", label: "Code view" },
+      { key: "r", label: "Runtime view" },
       { key: "e", label: "Focus Explorer" },
       { key: "b", label: "Toggle Sidebar" },
       { key: "t", label: "Toggle Terminal" },
@@ -168,6 +169,7 @@ export type DuskCommand =
   | { type: "sidebar:toggle" }
   | { type: "mode:docs" }
   | { type: "mode:code"; tab?: "changes" | "files" }
+  | { type: "mode:runtime" }
   | { type: "nav:back" }
   | { type: "nav:settings" }
   | { type: "nav:vault"; view: "audit" | "git" | "dashboard" | "sources" | "diagrams" | "runtime" }

@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FileText, Folder, FolderOpen, PenTool } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder,
+  FolderOpen,
+  PenTool,
+} from "lucide-react";
 import type { TreeNode } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
+import { TREE_INDENT, treeRow } from "./panels/panelStyles";
 
 interface FileTreeProps {
   nodes: TreeNode[];
@@ -175,7 +183,7 @@ export function FileTree({
   }, [focused, rows, cursorPath, openFolders, openPage]);
 
   return (
-    <div ref={containerRef} className="space-y-0.5">
+    <div ref={containerRef} className="space-y-px">
       {rows.map(({ node, depth }) => {
         const isCursor = focused && cursorPath === node.path;
         if (node.kind === "folder") {
@@ -192,29 +200,21 @@ export function FileTree({
                 toggleFolder(node.path);
               }}
               aria-expanded={open}
-              style={{ paddingLeft: `${depth * 12 + 8}px` }}
-              className={`group flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-[13px] font-medium transition hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${
-                hasActiveDescendant
-                  ? "text-neutral-950 dark:text-neutral-100"
-                  : "text-neutral-700 dark:text-neutral-300"
-              } ${
-                isCursor
-                  ? "bg-neutral-200/80 ring-1 ring-[#ff9e64]/80 dark:bg-neutral-800"
-                  : ""
+              style={{ paddingLeft: `${depth * TREE_INDENT + 6}px` }}
+              className={`${treeRow({ cursor: isCursor })} ${
+                hasActiveDescendant ? "!text-neutral-950 dark:!text-neutral-100" : ""
               }`}
             >
-              <span className="relative h-3.5 w-3.5 shrink-0">
-                <Folder
-                  className={`absolute inset-0 h-3.5 w-3.5 text-neutral-400 transition-all duration-150 ease-out group-hover:text-neutral-600 dark:group-hover:text-neutral-300 ${
-                    open ? "scale-75 opacity-0" : "scale-100 opacity-100"
-                  }`}
-                />
-                <FolderOpen
-                  className={`absolute inset-0 h-3.5 w-3.5 text-neutral-600 transition-all duration-150 ease-out dark:text-neutral-300 ${
-                    open ? "scale-100 opacity-100" : "scale-75 opacity-0"
-                  }`}
-                />
-              </span>
+              {open ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              )}
+              {open ? (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+              )}
               <span className="truncate">{node.name}</span>
             </button>
           );
@@ -238,25 +238,13 @@ export function FileTree({
             }}
             title={node.path}
             aria-current={isActive ? "page" : undefined}
-            style={{ paddingLeft: `${depth * 12 + 8}px` }}
-            className={`relative flex items-center gap-2 rounded-md py-1 pr-2 text-[12.5px] transition ${
-              isActive
-                ? "bg-neutral-900 font-medium text-white shadow-2xs dark:bg-neutral-100 dark:text-neutral-950"
-                : "text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100"
-            } ${isCursor ? "ring-1 ring-[#ff9e64]" : ""}`}
+            style={{ paddingLeft: `${depth * TREE_INDENT + 24}px` }}
+            className={treeRow({ active: isActive, cursor: isCursor })}
           >
             {node.kind === "excalidraw" ? (
-              <PenTool
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  isActive ? "text-neutral-200 dark:text-neutral-700" : "text-neutral-400"
-                }`}
-              />
+              <PenTool className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
             ) : (
-              <FileText
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  isActive ? "text-neutral-200 dark:text-neutral-700" : "text-neutral-400"
-                }`}
-              />
+              <FileText className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
             )}
             <span className="truncate">{label}</span>
           </Link>

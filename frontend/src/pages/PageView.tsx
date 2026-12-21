@@ -1,18 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
 import { api, type ExcalidrawScene, type PageData } from "../api";
 import { ExcalidrawViewer } from "../components/ExcalidrawViewer";
 import { MarkdownView } from "../components/MarkdownView";
 import { useProjectHistory } from "./ProjectLayout";
-
-function shortFileName(path: string) {
-  return path
-    .split("/")
-    .slice(-1)[0]
-    .replace(/\.excalidraw\.md$/, "")
-    .replace(/\.md$/, "");
-}
 
 function pageHref(slug: string, path: string) {
   return `/projects/${encodeURIComponent(slug)}/page/${path
@@ -24,7 +15,7 @@ function pageHref(slug: string, path: string) {
 export function PageView() {
   const { slug = "", "*": rawPath = "" } = useParams();
   const path = decodeURIComponent(rawPath);
-  const { previousPage, goToPreviousPage, refreshTick } = useProjectHistory();
+  const { refreshTick } = useProjectHistory();
 
   const [page, setPage] = useState<PageData | null>(null);
   const [scene, setScene] = useState<ExcalidrawScene | null>(null);
@@ -77,18 +68,6 @@ export function PageView() {
     return <p className="text-sm text-neutral-400">Loading…</p>;
   }
 
-  const backButton = previousPage ? (
-    <button
-      type="button"
-      onClick={goToPreviousPage}
-      title={`Back to ${previousPage}`}
-      className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-950 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-50"
-    >
-      <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-      <span className="max-w-[200px] truncate">{shortFileName(previousPage)}</span>
-    </button>
-  ) : null;
-
   if (page.is_excalidraw) {
     if (!scene) {
       return (
@@ -97,7 +76,7 @@ export function PageView() {
         </div>
       );
     }
-    return <ExcalidrawViewer slug={slug} path={page.path} scene={scene} backButton={backButton} />;
+    return <ExcalidrawViewer slug={slug} path={page.path} scene={scene} />;
   }
 
   const fmEntries = Object.entries(page.frontmatter || {}).filter(
@@ -107,10 +86,6 @@ export function PageView() {
   return (
     <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_220px]">
       <article className="min-w-0 max-w-[72ch]">
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          {backButton}
-          <span className="font-mono text-xs text-neutral-400">{page.path}</span>
-        </div>
         <MarkdownView slug={slug} content={page.content || ""} linkMap={page.link_map || {}} />
       </article>
 
