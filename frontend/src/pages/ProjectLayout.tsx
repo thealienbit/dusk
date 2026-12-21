@@ -21,6 +21,7 @@ import { TopBar, TopBarSlotsContext } from "../components/shell/TopBar";
 import {
   dispatchDuskCommand,
   isEditableElement,
+  isInsidePromptBox,
   isInsideTerminal,
   matchTerminalEscapeKey,
   subscribeDuskCommands,
@@ -698,11 +699,13 @@ export function ProjectLayout() {
       if (helpOpen || paletteKind || e.defaultPrevented) return;
 
       // Alt+h/l/z/n/1..9/[/]/-/= work everywhere (inside the terminal XtermPane handles them),
-      // except that text fields keep the symbols macOS types with Option+[ ] - =.
+      // except that text fields keep the symbols macOS types with Option+[ ] - =. The prompt box
+      // still switches tabs.
       const termEsc = matchTerminalEscapeKey(e);
       const typesSymbol =
-        (termEsc?.type === "terminal:cycle" || termEsc?.type === "pane:resize") &&
-        isEditableElement(document.activeElement);
+        isEditableElement(document.activeElement) &&
+        (termEsc?.type === "pane:resize" ||
+          (termEsc?.type === "terminal:cycle" && !isInsidePromptBox(document.activeElement)));
       if (termEsc && !typesSymbol) {
         if (!isInsideTerminal(document.activeElement)) {
           e.preventDefault();

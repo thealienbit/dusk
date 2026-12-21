@@ -583,6 +583,10 @@ export const api = {
     fetchJson<{ project: string; sessions: TerminalSessionInfo[] }>(
       `/api/projects/${encodeURIComponent(slug)}/terminals`
     ),
+  terminalFiles: (slug: string, sessionId: string) =>
+    fetchJson<{ cwd: string; files: string[]; truncated: boolean }>(
+      `/api/projects/${encodeURIComponent(slug)}/terminals/${encodeURIComponent(sessionId)}/files`
+    ),
   terminalHistory: (slug: string, cwd?: string) => {
     const params = new URLSearchParams();
     if (cwd) params.set("cwd", cwd);

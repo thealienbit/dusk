@@ -6,8 +6,18 @@ import "@xterm/xterm/css/xterm.css";
 import { dispatchDuskCommand, matchTerminalEscapeKey } from "../keybindings";
 import { useSettings } from "../settings";
 
+/** "unknown": the connection dropped before the server confirmed, so it may have been sent. */
+export type SubmitResult = "sent" | "failed" | "unknown";
+
 export interface XtermHandle {
+  /** Send text and move keyboard focus to the terminal. */
   sendText: (text: string) => void;
+  /** Send raw keys without moving focus. */
+  sendKeys: (data: string) => void;
+  /** Have the server type a whole prompt and press Enter, without moving focus. */
+  submitPrompt: (text: string) => Promise<SubmitResult>;
+  /** Whether the program asked for application cursor keys, which changes what arrows send. */
+  applicationCursorKeys: () => boolean;
   focus: () => void;
   fit: () => void;
 }
@@ -16,6 +26,9 @@ interface XtermPaneProps {
   slug: string;
   sessionId: string;
   theme: "light" | "dark";
+  /** Take keyboard focus once connected. */
+  autoFocus?: boolean;
+  onConnectionChange?: (connected: boolean) => void;
   onExit?: (exitCode: number | null) => void;
   onReady?: (handle: XtermHandle | null) => void;
 }
@@ -72,6 +85,8 @@ export function XtermPane({
   slug,
   sessionId,
   theme,
+  autoFocus = true,
+  onConnectionChange,
   onExit,
   onReady,
 }: XtermPaneProps) {
@@ -85,11 +100,15 @@ export function XtermPane({
   const themeRef = useRef(theme);
   const fontFamilyRef = useRef(fontFamily);
   const fontSizeRef = useRef(fontSize);
+  const autoFocusRef = useRef(autoFocus);
+  const onConnectionChangeRef = useRef(onConnectionChange);
   const onExitRef = useRef(onExit);
   const onReadyRef = useRef(onReady);
   themeRef.current = theme;
   fontFamilyRef.current = fontFamily;
   fontSizeRef.current = fontSize;
+  autoFocusRef.current = autoFocus;
+  onConnectionChangeRef.current = onConnectionChange;
   onExitRef.current = onExit;
   onReadyRef.current = onReady;
 
@@ -156,6 +175,8 @@ export function XtermPane({
     )}/terminals/${encodeURIComponent(sessionId)}/ws`;
     const ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
+    let nextSubmitId = 1;
+    const pendingSubmits = new Map<number, (result: SubmitResult) => void>();
 
     // Answer OSC 10 (foreground) & OSC 11 (background) color queries so TUIs like
     // agy and opencode detect light/dark mode immediately without waiting for timeout.
@@ -213,7 +234,14 @@ export function XtermPane({
       lastCols = 0;
       lastRows = 0;
       syncSize();
-      term.focus();
+      if (autoFocusRef.current) term.focus();
+      onConnectionChangeRef.current?.(true);
+    };
+
+    ws.onclose = () => {
+      for (const settle of pendingSubmits.values()) settle("unknown");
+      pendingSubmits.clear();
+      onConnectionChangeRef.current?.(false);
     };
 
     ws.onmessage = (event) => {
@@ -230,6 +258,11 @@ export function XtermPane({
               `\r\n\x1b[90m[Process exited${code !== null ? ` with code ${code}` : ""}]\x1b[0m`
             );
             onExitRef.current?.(code);
+            return;
+          }
+          if (parsed && parsed.type === "submitted") {
+            pendingSubmits.get(parsed.id)?.(parsed.ok ? "sent" : "failed");
+            pendingSubmits.delete(parsed.id);
             return;
           }
         } catch {
@@ -250,6 +283,19 @@ export function XtermPane({
         }
         term.focus();
       },
+      sendKeys: (data) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      },
+      submitPrompt: (text) => {
+        if (ws.readyState !== WebSocket.OPEN) return Promise.resolve("failed");
+        const id = nextSubmitId;
+        nextSubmitId += 1;
+        return new Promise((resolve) => {
+          pendingSubmits.set(id, resolve);
+          ws.send(JSON.stringify({ type: "submit", id, text }));
+        });
+      },
+      applicationCursorKeys: () => term.modes.applicationCursorKeysMode,
       focus: () => term.focus(),
       fit: syncSize,
     };
@@ -276,6 +322,8 @@ export function XtermPane({
       binaryDisposable.dispose();
       osc10.dispose();
       osc11.dispose();
+      ws.onclose = null;
+      for (const settle of pendingSubmits.values()) settle("unknown");
       try {
         ws.close();
       } catch {

@@ -16,6 +16,7 @@ import struct
 import subprocess
 import tempfile
 import termios
+import unicodedata
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -32,6 +33,24 @@ from dusk.registry import ProjectEntry
 
 MAX_BUFFER_BYTES = 256 * 1024  # 256 KB replay buffer per terminal tab
 MAX_SAVED_SESSIONS = 200
+
+# A submitted prompt is typed in small pieces, because agents treat a large burst as a paste.
+PROMPT_CHUNK_CHARS = 200
+PROMPT_CHUNK_PAUSE = 0.002
+PROMPT_ENTER_DELAY = 0.05
+WRITE_STALL_TIMEOUT = 10.0
+
+
+def prompt_keystrokes(text: str) -> str:
+    """Convert a prompt to what typing it would send, without the final Enter.
+
+    Line breaks become Ctrl+J, which adds a line instead of submitting. Tabs become spaces and
+    other control characters are dropped, because an agent would act on them as keys.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").rstrip()
+    keys = "".join(ch for ch in text if ch == "\n" or unicodedata.category(ch) != "Cc")
+    # A backslash right before Enter means "new line" to Claude Code
+    return f"{keys} " if keys.endswith("\\") else keys
 
 
 @dataclass(frozen=True)
@@ -370,6 +389,7 @@ class TerminalSession:
     _buffer_size: int = 0
     _subscribers: set[asyncio.Queue[bytes | None]] = field(default_factory=set)
     _closed: bool = False
+    _submit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def start_reader(self) -> None:
         os.set_blocking(self.master_fd, False)
@@ -466,6 +486,42 @@ class TerminalSession:
             except OSError:
                 self._mark_exited()
                 break
+
+    async def write_all(self, data: bytes) -> bool:
+        """Write everything, waiting while the terminal's buffer is full. False if it could not."""
+        view = memoryview(data)
+        deadline = self.loop.time() + WRITE_STALL_TIMEOUT
+        while view:
+            if not self.alive or self._closed:
+                return False
+            try:
+                written = os.write(self.master_fd, view)
+            except BlockingIOError:
+                written = 0
+            except OSError:
+                self._mark_exited()
+                return False
+            if written > 0:
+                view = view[written:]
+                deadline = self.loop.time() + WRITE_STALL_TIMEOUT
+            elif self.loop.time() > deadline:
+                return False
+            else:
+                await asyncio.sleep(0.005)
+        return True
+
+    async def submit_prompt(self, text: str) -> bool:
+        """Type a whole prompt into the agent's input and press Enter."""
+        keys = prompt_keystrokes(text)
+        if not keys:
+            return False
+        async with self._submit_lock:
+            for start in range(0, len(keys), PROMPT_CHUNK_CHARS):
+                if not await self.write_all(keys[start : start + PROMPT_CHUNK_CHARS].encode("utf-8")):
+                    return False
+                await asyncio.sleep(PROMPT_CHUNK_PAUSE)
+            await asyncio.sleep(PROMPT_ENTER_DELAY)
+            return await self.write_all(b"\r")
 
     def resize(self, cols: int, rows: int) -> None:
         if not self.alive or self._closed:

@@ -9,7 +9,8 @@
  *   - `j/k/J/K/gg/G/Ctrl+d/Ctrl+u/h/l/Enter/H/]c/[c///?` drive navigation
  * - Inside `.xterm` (Agent Terminal):
  *   - Only `Alt+h/l` (pane focus), `Alt+1..9` and `Alt+[/]` (tabs), `Alt+-/=` (panel width),
- *     `Alt+z` (zoom), `Alt+n` (new tab), and `Cmd/Ctrl+J` (toggle drawer) are intercepted.
+ *     `Alt+z` (zoom), `Alt+n` (new tab), `Alt+i` (prompt box), and `Cmd/Ctrl+J` (toggle drawer)
+ *     are intercepted.
  *   - `Ctrl+b`, `Esc`, `Ctrl+l`, `Space`, and all normal keys pass straight to the CLI.
  */
 
@@ -78,6 +79,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Ctrl+b 1..9  or  Alt+1..9", desc: "Jump directly to Terminal tab 1..9" },
       { keys: "Ctrl+b z  or  Alt+z", desc: "Zoom / restore Agent Terminal width" },
       { keys: "Ctrl+b x", desc: "Close active Agent Terminal tab" },
+      { keys: "Alt+i", desc: "Switch between the prompt box and the agent's own input" },
       { keys: "Ctrl+b w", desc: "Quick Project switcher (choose-tree)" },
       { keys: "?", desc: "Toggle this Keybindings help modal" },
     ],
@@ -197,7 +199,8 @@ export type DuskCommand =
   | { type: "terminal:resize"; delta: number }
   | { type: "terminal:close-active" }
   | { type: "terminal:send"; text: string; toast?: string }
-  | { type: "terminal:focus" };
+  | { type: "terminal:focus" }
+  | { type: "terminal:toggle-input" };
 
 type Listener = (cmd: DuskCommand) => void;
 const listeners = new Set<Listener>();
@@ -233,6 +236,11 @@ export function isInsideTerminal(el: Element | null): boolean {
   return Boolean(el?.closest(".xterm"));
 }
 
+/** The agent prompt box, where Alt+[ and Alt+] switch tabs instead of typing a symbol. */
+export function isInsidePromptBox(el: Element | null): boolean {
+  return Boolean(el?.closest("[data-prompt-box]"));
+}
+
 /** Pixels one Alt+- or Alt+= press adds to or takes from a panel. */
 const PANE_RESIZE_STEP = 40;
 
@@ -246,6 +254,7 @@ export function matchTerminalEscapeKey(e: KeyboardEvent): DuskCommand | null {
   if (e.code === "KeyL") return { type: "pane:move", dir: "right" };
   if (e.code === "KeyZ") return { type: "terminal:zoom" };
   if (e.code === "KeyN") return { type: "terminal:new" };
+  if (e.code === "KeyI") return { type: "terminal:toggle-input" };
   if (e.code.startsWith("Digit")) {
     const num = Number(e.code.slice(5));
     if (num >= 1 && num <= 9) return { type: "terminal:index", index: num - 1 };

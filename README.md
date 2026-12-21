@@ -21,6 +21,7 @@ It runs on your machine as a web UI, a CLI and an MCP server.
 ### Work with coding agents
 - Run Claude Code, Codex, Cursor Agent, OpenCode, Antigravity or a plain shell in terminal tabs.
 - Start each session in the repository or worktree you choose, and reopen past agent sessions.
+- Write Claude Code prompts in a text box with no typing lag, and point to files with `@`. `Alt+I` switches to Claude's own input.
 - Give agents access to your docs, audits, diagrams and service logs over MCP.
 
 ### Keep docs in step with code

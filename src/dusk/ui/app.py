@@ -43,6 +43,7 @@ from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
 from dusk.registry import ProjectEntry, Registry, SourceSpec
 from dusk.scaffold import add_area, init_project
 from dusk.ui.source_code import (
+    list_folder_files,
     list_repo_dir,
     list_repo_worktrees,
     read_repo_diff,
@@ -1208,6 +1209,19 @@ def create_app(
             raise HTTPException(status_code=404, detail="Terminal session not found")
         return {"deleted": True, "id": session_id}
 
+    @app.get("/api/projects/{slug}/terminals/{session_id}/files")
+    def api_terminal_files(slug: str, session_id: str) -> dict[str, Any]:
+        """Every file an agent can be pointed to, relative to its working directory."""
+        entry = _project_or_404(reg, slug)
+        session = terminals.get(entry.slug, session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Terminal session not found")
+        # The vault's git ignores work/, which is where in-progress docs live
+        files, truncated = list_folder_files(
+            Path(session.cwd), include_ignored=session.cwd_label == "vault"
+        )
+        return {"cwd": session.cwd, "files": files, "truncated": truncated}
+
     @app.post("/api/projects/{slug}/editor/open")
     async def api_open_neovim_editor(
         slug: str,
@@ -1309,6 +1323,11 @@ def create_app(
                                 continue
                             if isinstance(ctrl, dict) and ctrl.get("type") == "input":
                                 session.write(str(ctrl.get("data", "")).encode("utf-8"))
+                                continue
+                            if isinstance(ctrl, dict) and ctrl.get("type") == "submit":
+                                sent = await session.submit_prompt(str(ctrl.get("text", "")))
+                                reply = {"type": "submitted", "id": ctrl.get("id"), "ok": sent}
+                                await websocket.send_text(json.dumps(reply))
                                 continue
                         except (ValueError, TypeError):
                             pass

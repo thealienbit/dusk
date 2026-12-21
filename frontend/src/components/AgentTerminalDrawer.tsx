@@ -36,7 +36,10 @@ import {
 } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
 import { useSettings } from "../settings";
+import { agentProfile } from "../state/agentProfiles";
+import { appendToDraft } from "../state/promptRules";
 import { AgentIcon } from "./AgentIcon";
+import { PromptBox, type PromptBoxHandle, type TerminalConnection } from "./PromptBox";
 import type { XtermHandle } from "./XtermPane";
 
 const XtermPane = lazy(() => import("./XtermPane"));
@@ -58,6 +61,9 @@ const WIDTH_STORAGE_KEY = "dusk.terminal.width";
 const PRESET_STORAGE_KEY = "dusk.terminal.preset";
 const DEFAULT_WIDTH = 560;
 const MIN_WIDTH = 380;
+
+/** Unsent prompts by session, kept here so closing the drawer does not lose them. */
+let savedDrafts: Readonly<Record<string, string>> = {};
 
 function clampWidth(width: number): number {
   const max = Math.max(MIN_WIDTH + 80, window.innerWidth - 320);
@@ -139,6 +145,12 @@ export function AgentTerminalDrawer({
   const [maximized, setMaximized] = useState(false);
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<XtermHandle | null>(null);
+  const promptRef = useRef<PromptBoxHandle | null>(null);
+  const [drafts, setDrafts] = useState(savedDrafts);
+  // Sessions last used through the agent's own input instead of the prompt box
+  const [agentInputIds, setAgentInputIds] = useState<ReadonlySet<string>>(new Set());
+  const [connection, setConnection] = useState<TerminalConnection>("connecting");
+  const [reconnects, setReconnects] = useState(0);
   const drawerRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
 
@@ -294,6 +306,25 @@ export function AgentTerminalDrawer({
     () => sessions.find((s) => s.id === activeId) || null,
     [sessions, activeId]
   );
+  const promptProfile = activeSession?.alive ? agentProfile(activeSession.preset) : null;
+  const usesAgentInput = Boolean(activeId && agentInputIds.has(activeId));
+
+  useEffect(() => setConnection("connecting"), [activeId, reconnects]);
+
+  const updateDraft = useCallback((sessionId: string, update: (draft: string) => string) => {
+    savedDrafts = { ...savedDrafts, [sessionId]: update(savedDrafts[sessionId] ?? "") };
+    setDrafts(savedDrafts);
+  }, []);
+
+  const setUsesAgentInput = useCallback((sessionId: string, value: boolean) => {
+    setAgentInputIds((prev) => {
+      if (prev.has(sessionId) === value) return prev;
+      const next = new Set(prev);
+      if (value) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+  }, []);
 
   const launchTerminal = useCallback(
     async (presetId: string, cwdOverride?: string, nameOverride?: string) => {
@@ -436,10 +467,20 @@ export function AgentTerminalDrawer({
     );
   }, []);
 
-  const insertPrompt = useCallback((text: string) => {
-    if (!handleRef.current) return;
-    handleRef.current.sendText(text);
-  }, []);
+  /** Put text where the user writes to the agent: the prompt box if there is one. */
+  const insertPrompt = useCallback(
+    (text: string): boolean => {
+      if (promptProfile && activeId) {
+        updateDraft(activeId, (draft) => appendToDraft(draft, text));
+        promptRef.current?.focus();
+        return true;
+      }
+      if (!handleRef.current) return false;
+      handleRef.current.sendText(text);
+      return true;
+    },
+    [promptProfile, activeId, updateDraft]
+  );
 
   // Subscribe to tmux/Neovim-style terminal keybinding commands
   useEffect(() => {
@@ -461,7 +502,17 @@ export function AgentTerminalDrawer({
       }
       if (cmd.type === "terminal:focus") {
         onFocusPane?.();
-        window.setTimeout(() => handleRef.current?.focus(), 20);
+        window.setTimeout(() => {
+          if (promptProfile && !usesAgentInput) promptRef.current?.focus();
+          else handleRef.current?.focus();
+        }, 20);
+        return;
+      }
+      if (cmd.type === "terminal:toggle-input") {
+        if (!promptProfile) return;
+        onFocusPane?.();
+        if (promptRef.current?.hasFocus()) handleRef.current?.focus();
+        else promptRef.current?.focus();
         return;
       }
       if (cmd.type === "terminal:cycle") {
@@ -481,8 +532,7 @@ export function AgentTerminalDrawer({
         return;
       }
       if (cmd.type === "terminal:send") {
-        if (handleRef.current) {
-          handleRef.current.sendText(cmd.text);
+        if (insertPrompt(cmd.text)) {
           onFocusPane?.();
           if (cmd.toast) onToast?.(cmd.toast);
         } else {
@@ -490,7 +540,17 @@ export function AgentTerminalDrawer({
         }
       }
     });
-  }, [sessions, activeId, maximized, closeSession, onFocusPane, onToast]);
+  }, [
+    sessions,
+    activeId,
+    maximized,
+    promptProfile,
+    usesAgentInput,
+    insertPrompt,
+    closeSession,
+    onFocusPane,
+    onToast,
+  ]);
 
   const quickActions = useMemo(() => {
     const actions = [
@@ -858,15 +918,17 @@ export function AgentTerminalDrawer({
       {/* Slim quick-action bar when a live session is active */}
       {activeSession && (
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-neutral-200/80 bg-neutral-50/50 px-2.5 py-1.5 dark:border-neutral-800/80 dark:bg-neutral-950">
-          <button
-            type="button"
-            disabled={!activeSession.alive}
-            onClick={() => insertPrompt("\x1b")}
-            title="Send Esc (\x1b) to terminal (tip: Ctrl+[ also sends Esc)"
-            className="inline-flex shrink-0 items-center rounded-md border border-neutral-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-neutral-800"
-          >
-            Esc
-          </button>
+          {!promptProfile && (
+            <button
+              type="button"
+              disabled={!activeSession.alive}
+              onClick={() => insertPrompt("\x1b")}
+              title="Send Esc (\x1b) to terminal (tip: Ctrl+[ also sends Esc)"
+              className="inline-flex shrink-0 items-center rounded-md border border-neutral-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              Esc
+            </button>
+          )}
           {quickActions.map((action) => {
             const Icon = action.icon;
             return (
@@ -875,7 +937,7 @@ export function AgentTerminalDrawer({
                 type="button"
                 disabled={!activeSession.alive}
                 onClick={() => insertPrompt(action.prompt)}
-                title="Insert into terminal input (press Enter to run)"
+                title="Insert into the prompt (press Enter to run)"
                 className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-neutral-800"
               >
                 <Icon className="h-3 w-3 text-neutral-400" />
@@ -903,7 +965,10 @@ export function AgentTerminalDrawer({
       )}
 
       {/* Main terminal viewport or launch screen */}
-      <div className="relative min-h-0 flex-1">
+      <div
+        className="relative min-h-0 flex-1"
+        onFocusCapture={() => activeId && setUsesAgentInput(activeId, true)}
+      >
         {activeSession ? (
           <Suspense
             fallback={
@@ -913,10 +978,12 @@ export function AgentTerminalDrawer({
             }
           >
             <XtermPane
-              key={activeSession.id}
+              key={`${activeSession.id}:${reconnects}`}
               slug={slug}
               sessionId={activeSession.id}
               theme={theme}
+              autoFocus={!promptProfile || usesAgentInput}
+              onConnectionChange={(open) => setConnection(open ? "open" : "lost")}
               onExit={(code) => handleExit(activeSession.id, code)}
               onReady={(h) => {
                 handleRef.current = h;
@@ -1086,6 +1153,24 @@ export function AgentTerminalDrawer({
           </div>
         )}
       </div>
+
+      {activeSession && promptProfile && (
+        <PromptBox
+          key={activeSession.id}
+          ref={promptRef}
+          slug={slug}
+          sessionId={activeSession.id}
+          profile={promptProfile}
+          draft={drafts[activeSession.id] ?? ""}
+          onDraftChange={(update) => updateDraft(activeSession.id, update)}
+          terminal={() => handleRef.current}
+          connection={connection}
+          onReconnect={() => setReconnects((n) => n + 1)}
+          agentFocused={usesAgentInput}
+          autoFocus={!usesAgentInput}
+          onFocus={() => setUsesAgentInput(activeSession.id, false)}
+        />
+      )}
     </aside>
   );
 }

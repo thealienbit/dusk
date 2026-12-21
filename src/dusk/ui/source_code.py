@@ -234,6 +234,27 @@ def search_repo_files(repo_root: Path, query: str = "", limit: int = 80) -> list
     return results
 
 
+def list_folder_files(folder: Path, *, include_ignored: bool = False, limit: int = 20_000) -> tuple[list[str], bool]:
+    """List every file below a folder, relative to it, and whether the list was cut at `limit`.
+
+    Files git ignores are left out unless `include_ignored` is set.
+    """
+    root = folder.resolve()
+    paths: set[str] | None = None
+    if not include_ignored and _is_git_repo(root):
+        listed = _run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        deleted = _run_git(root, ["ls-files", "-z", "--deleted"])
+        if listed.returncode == 0:
+            paths = set(listed.stdout.split("\0")) - set(deleted.stdout.split("\0")) - {""}
+    if paths is None:
+        paths = set()
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP_DIRS]
+            paths.update((Path(dirpath) / name).relative_to(root).as_posix() for name in filenames)
+    ordered = sorted(paths)
+    return ordered[:limit], len(ordered) > limit
+
+
 def _decode_bytes(raw: bytes) -> tuple[str, bool, bool]:
     """Return (text, is_binary, truncated)."""
     truncated = len(raw) > MAX_FILE_BYTES
