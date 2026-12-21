@@ -28,6 +28,7 @@ DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}[-_ ]*")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 FOLDER_NAME = re.compile(r"^_?[a-z0-9]+(-[a-z0-9]+)*$")
+PLAIN_SCALAR = re.compile(r"^[A-Za-z0-9_./][A-Za-z0-9_./-]*$")
 TOP_LEVEL_FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):(.*)$")
 # Required fields whose empty value is meaningful: never validated, or no own paths.
 EMPTY_ALLOWED = {"last_validated_commit", "source_paths"}
@@ -119,6 +120,37 @@ def render_value(value: Any) -> str:
     return text
 
 
+def render_record_value(value: Any) -> str:
+    """One field of a record, in a form that both YAML and `parse_scalar` read back unchanged."""
+    if isinstance(value, bool):
+        return render_value(value)
+    text = "" if value is None else str(value)
+    if PLAIN_SCALAR.match(text) and text not in ("true", "false", "null", "yes", "no"):
+        return text
+    if "\n" not in text:
+        if "'" not in text:
+            return f"'{text}'"
+        if '"' not in text and "\\" not in text:
+            return f'"{text}"'
+    raise VaultError(
+        f"cannot write {text!r} in frontmatter: it mixes quotes or spans lines; "
+        "in a pattern, write a single quote as \\x27"
+    )
+
+
+def render_field(field: str, value: Any) -> list[str]:
+    """The frontmatter lines for a field; a list of records (audit_assertions) becomes a block."""
+    if not (isinstance(value, (list, tuple)) and value and all(isinstance(item, dict) for item in value)):
+        return [f"{field}: {render_value(value)}".rstrip()]
+    lines = [f"{field}:"]
+    for record in value:
+        if not record:
+            raise VaultError(f"{field} has an empty entry")
+        for index, (key, item) in enumerate(record.items()):
+            lines.append(f"{'    ' if index else '  - '}{key}: {render_record_value(item)}")
+    return lines
+
+
 def set_field(frontmatter: list[str], field: str, value: Any) -> list[str]:
     """Replace a top-level field and its indented continuation lines; None removes it."""
     result: list[str] = []
@@ -131,13 +163,13 @@ def set_field(frontmatter: list[str], field: str, value: Any) -> list[str]:
             while index < len(frontmatter) and frontmatter[index].startswith((" ", "\t")):
                 index += 1
             if value is not None and not replaced:
-                result.append(f"{field}: {render_value(value)}".rstrip())
+                result.extend(render_field(field, value))
             replaced = True
             continue
         result.append(line)
         index += 1
     if not replaced and value is not None:
-        result.append(f"{field}: {render_value(value)}".rstrip())
+        result.extend(render_field(field, value))
     return result
 
 

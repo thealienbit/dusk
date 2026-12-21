@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from dusk.core.vault import Vault, VaultError
 from dusk.registry import Registry
@@ -90,6 +91,32 @@ def test_create_rejects_missing_required_and_bad_vocabulary(vault: Vault) -> Non
     vault.create("epic", "Core")
     with pytest.raises(VaultError, match="status 'doing'"):
         vault.create("task", "Bad status", epic="core", frontmatter={"status": "doing"})
+
+
+def test_create_writes_audit_assertions_the_parser_reads_back(vault: Vault) -> None:
+    assertions = [
+        {"kind": "path_exists", "path": "backend/app"},
+        {"kind": "file_contains", "path": "a.py", "pattern": r'@router\.post\("/upload"\)  # x: y'},
+        {"kind": "file_contains", "path": "b.py", "pattern": "name = 'demo'"},
+        {"kind": "file_contains", "path": "c.py", "pattern": "true"},
+    ]
+    frontmatter = {
+        "source_repo": "cross-cutting",
+        "source_paths": ["backend/app"],
+        "last_validated_commit": "abc1234",
+        "ttl_days": 30,
+        "audit_assertions": assertions,
+    }
+    page = vault.create("system", "Agent gateway", area="platform", frontmatter=frontmatter)
+
+    assert vault.read(page["path"])["audit_assertions"] == assertions
+    text = (vault.root / page["path"]).read_text(encoding="utf-8")
+    assert "path/to/file" not in text
+    assert yaml.safe_load(text.split("---\n")[1])["audit_assertions"] == assertions
+
+    frontmatter["audit_assertions"] = [{"kind": "file_contains", "path": "a.py", "pattern": "['\"]x"}]
+    with pytest.raises(VaultError, match="mixes quotes"):
+        vault.create("system", "Mixed quotes", area="platform", frontmatter=frontmatter)
 
 
 def test_update_ops_atomic_hash_and_append_only_decisions(vault: Vault) -> None:
