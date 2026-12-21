@@ -36,6 +36,7 @@ import {
 } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
 import { useSettings } from "../settings";
+import { AgentIcon } from "./AgentIcon";
 import type { XtermHandle } from "./XtermPane";
 
 const XtermPane = lazy(() => import("./XtermPane"));
@@ -57,6 +58,11 @@ const WIDTH_STORAGE_KEY = "dusk.terminal.width";
 const PRESET_STORAGE_KEY = "dusk.terminal.preset";
 const DEFAULT_WIDTH = 560;
 const MIN_WIDTH = 380;
+
+function clampWidth(width: number): number {
+  const max = Math.max(MIN_WIDTH + 80, window.innerWidth - 320);
+  return Math.min(max, Math.max(MIN_WIDTH, width));
+}
 
 function loadStoredWidth(): number {
   try {
@@ -133,6 +139,8 @@ export function AgentTerminalDrawer({
   const [maximized, setMaximized] = useState(false);
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<XtermHandle | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const activeTabRef = useRef<HTMLDivElement | null>(null);
 
   const repoOptions = useMemo(() => {
     const items = Object.entries(sources).map(([name, path]) => ({
@@ -245,10 +253,8 @@ export function AgentTerminalDrawer({
   useEffect(() => {
     if (!dragging) return;
     const onMove = (e: MouseEvent) => {
-      const maxWidth = Math.max(MIN_WIDTH + 80, window.innerWidth - 320);
-      const next = Math.min(maxWidth, Math.max(MIN_WIDTH, window.innerWidth - e.clientX));
       setMaximized(false);
-      setWidth(next);
+      setWidth(clampWidth(window.innerWidth - e.clientX));
     };
     const onUp = () => {
       setDragging(false);
@@ -279,6 +285,10 @@ export function AgentTerminalDrawer({
       // ignore
     }
   }, [width, dragging, maximized]);
+
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, sessions.length]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) || null,
@@ -442,6 +452,13 @@ export function AgentTerminalDrawer({
         setMaximized((m) => !m);
         return;
       }
+      if (cmd.type === "terminal:resize") {
+        // While zoomed, continue from the width on screen instead of the saved one.
+        const zoomedWidth = maximized ? drawerRef.current?.offsetWidth : undefined;
+        setMaximized(false);
+        setWidth((w) => clampWidth((zoomedWidth ?? w) + cmd.delta));
+        return;
+      }
       if (cmd.type === "terminal:focus") {
         onFocusPane?.();
         window.setTimeout(() => handleRef.current?.focus(), 20);
@@ -473,7 +490,7 @@ export function AgentTerminalDrawer({
         }
       }
     });
-  }, [sessions, activeId, closeSession, onFocusPane, onToast]);
+  }, [sessions, activeId, maximized, closeSession, onFocusPane, onToast]);
 
   const quickActions = useMemo(() => {
     const actions = [
@@ -513,6 +530,7 @@ export function AgentTerminalDrawer({
 
   return (
     <aside
+      ref={drawerRef}
       style={drawerWidthStyle}
       onMouseDownCapture={() => onFocusPane?.()}
       className={`relative flex h-full shrink-0 flex-col bg-white dark:bg-[#0a0a0a] ${
@@ -546,75 +564,83 @@ export function AgentTerminalDrawer({
               <span>Agent Terminal</span>
             </div>
           ) : (
-            sessions.map((s) => {
+            sessions.map((s, index) => {
               const isActive = s.id === activeId;
               const isEditing = editingTabId === s.id;
-              const primaryTitle = s.name?.trim() || s.label.split(" ")[0];
-              const subtitle = s.name?.trim()
-                ? `${s.preset} · ${s.cwd_label}`
-                : s.cwd_label;
+              const name = s.name?.trim();
               return (
                 <div
                   key={s.id}
+                  ref={isActive ? activeTabRef : undefined}
                   onClick={() => setActiveId(s.id)}
                   onDoubleClick={() => {
                     setEditingTabId(s.id);
                     setEditingTabName(s.name || "");
                   }}
-                  title={`${primaryTitle} (${s.label} — ${s.cwd})${
+                  title={`${name ? `${name} (${s.label})` : s.label} — ${s.cwd}${
                     s.cli_session_id ? `\nSession ID: ${s.cli_session_id}` : ""
                   }\nDouble-click to rename`}
-                  className={`group flex max-w-[240px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
+                  className={`group flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
                     isActive
                       ? "border-neutral-300 bg-white font-medium text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
                       : "border-transparent text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
                   }`}
                 >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      s.alive ? "bg-emerald-500" : "bg-neutral-400 dark:bg-neutral-600"
-                    }`}
-                  />
-                  {isEditing ? (
-                    <input
-                      autoFocus
-                      type="text"
-                      value={editingTabName}
-                      onChange={(e) => setEditingTabName(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onBlur={() => void commitTabRename(s.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void commitTabRename(s.id);
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setEditingTabId(null);
-                        }
-                      }}
-                      placeholder={s.label.split(" ")[0]}
-                      className="w-28 rounded border border-neutral-300 bg-white px-1 py-0 text-xs text-neutral-900 focus:outline-none dark:border-neutral-600 dark:bg-neutral-950 dark:text-neutral-100"
-                    />
-                  ) : (
-                    <>
-                      <span className="truncate">{primaryTitle}</span>
-                      <span className="truncate font-mono text-[10px] text-neutral-400">
-                        {subtitle}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex h-4 items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-[10px] text-neutral-400">
+                        {index + 1}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingTabId(s.id);
-                          setEditingTabName(s.name || "");
-                        }}
-                        title="Rename session"
-                        className="rounded p-0.5 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-200 hover:text-neutral-900 hover:!opacity-100 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-                      >
-                        <Pencil className="h-2.5 w-2.5" />
-                      </button>
-                    </>
-                  )}
+                      <span className="relative shrink-0">
+                        <AgentIcon preset={s.preset} label={s.label} />
+                        <span
+                          className={`absolute -right-1 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-white dark:ring-neutral-900 ${
+                            s.alive ? "bg-emerald-500" : "bg-neutral-400 dark:bg-neutral-600"
+                          }`}
+                        />
+                      </span>
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          type="text"
+                          value={editingTabName}
+                          onChange={(e) => setEditingTabName(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={() => void commitTabRename(s.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitTabRename(s.id);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setEditingTabId(null);
+                            }
+                          }}
+                          placeholder={s.label.split(" ")[0]}
+                          className="h-4 w-28 rounded border border-neutral-300 bg-white px-1 py-0 text-xs text-neutral-900 focus:outline-none dark:border-neutral-600 dark:bg-neutral-950 dark:text-neutral-100"
+                        />
+                      ) : (
+                        <>
+                          {name && <span className="truncate">{name}</span>}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingTabId(s.id);
+                              setEditingTabName(s.name || "");
+                            }}
+                            title="Rename session"
+                            className="ml-auto rounded p-0.5 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-200 hover:text-neutral-900 hover:!opacity-100 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+                          >
+                            <Pencil className="h-2.5 w-2.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[10px] leading-3.5 font-normal text-neutral-400 dark:text-neutral-500">
+                      {s.cwd_label}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={(e) => {

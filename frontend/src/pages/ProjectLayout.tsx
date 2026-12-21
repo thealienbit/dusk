@@ -514,6 +514,19 @@ export function ProjectLayout() {
         case "pane:focus":
           focusPane(cmd.pane);
           break;
+        case "pane:resize":
+          if (activePane !== "sidebar") {
+            dispatchDuskCommand({ type: "terminal:resize", delta: cmd.delta });
+          } else if (!sidebarCollapsed) {
+            setSidebarWidth((w) => {
+              const max = Math.min(
+                SIDEBAR_MAX_WIDTH,
+                Math.max(SIDEBAR_MIN_WIDTH, window.innerWidth - 360)
+              );
+              return Math.min(max, Math.max(SIDEBAR_MIN_WIDTH, w + cmd.delta));
+            });
+          }
+          break;
         case "sidebar:toggle":
           toggleSidebar();
           break;
@@ -615,6 +628,7 @@ export function ProjectLayout() {
     showToast,
     terminalOpen,
     activePane,
+    sidebarCollapsed,
     toggleSidebar,
   ]);
 
@@ -658,9 +672,13 @@ export function ProjectLayout() {
       // while handling this key, so also skip keys it marked as handled.
       if (helpOpen || paletteKind || e.defaultPrevented) return;
 
-      // Alt+h/l/z/n/1..9 work everywhere (outside terminal; inside terminal XtermPane handles them)
+      // Alt+h/l/z/n/1..9/[/]/-/= work everywhere (inside the terminal XtermPane handles them),
+      // except that text fields keep the symbols macOS types with Option+[ ] - =.
       const termEsc = matchTerminalEscapeKey(e);
-      if (termEsc) {
+      const typesSymbol =
+        (termEsc?.type === "terminal:cycle" || termEsc?.type === "pane:resize") &&
+        isEditableElement(document.activeElement);
+      if (termEsc && !typesSymbol) {
         if (!isInsideTerminal(document.activeElement)) {
           e.preventDefault();
           clearPrefix();

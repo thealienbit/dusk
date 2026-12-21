@@ -8,8 +8,8 @@
  *   - `Ctrl+h/l` and `Alt+h/l` switch active pane focus
  *   - `j/k/J/K/gg/G/Ctrl+d/Ctrl+u/h/l/Enter/H/]c/[c///?` drive navigation
  * - Inside `.xterm` (Agent Terminal):
- *   - Only `Alt+h/l` (pane focus), `Alt+1..9` (tabs), `Alt+z` (zoom),
- *     `Alt+n` (new tab), and `Cmd/Ctrl+J` (toggle drawer) are intercepted.
+ *   - Only `Alt+h/l` (pane focus), `Alt+1..9` and `Alt+[/]` (tabs), `Alt+-/=` (panel width),
+ *     `Alt+z` (zoom), `Alt+n` (new tab), and `Cmd/Ctrl+J` (toggle drawer) are intercepted.
  *   - `Ctrl+b`, `Esc`, `Ctrl+l`, `Space`, and all normal keys pass straight to the CLI.
  */
 
@@ -32,6 +32,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
     items: [
       { keys: "Alt+h / Alt+l", desc: "Move focus left / right (works inside Terminal too)" },
       { keys: "Ctrl+h / Ctrl+l", desc: "Move focus left / right (outside Terminal)" },
+      { keys: "Alt+- / Alt+=", desc: "Narrow / widen the side panel if focused, else Agent Terminal" },
       { keys: "Space e", desc: "Focus the side panel" },
       { keys: "Space b  or  Cmd+\\", desc: "Collapse / expand the side panel" },
       { keys: "Space t  or  Cmd+J", desc: "Toggle & focus Agent Terminal" },
@@ -73,7 +74,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
     title: "Terminal Control (Ctrl+b prefix outside Terminal, Alt+ inside)",
     items: [
       { keys: "Ctrl+b c  or  Alt+n", desc: "Open new Agent Terminal launcher" },
-      { keys: "Ctrl+b n / p", desc: "Next / previous Agent Terminal tab" },
+      { keys: "Ctrl+b n / p  or  Alt+] / Alt+[", desc: "Next / previous Agent Terminal tab" },
       { keys: "Ctrl+b 1..9  or  Alt+1..9", desc: "Jump directly to Terminal tab 1..9" },
       { keys: "Ctrl+b z  or  Alt+z", desc: "Zoom / restore Agent Terminal width" },
       { keys: "Ctrl+b x", desc: "Close active Agent Terminal tab" },
@@ -166,6 +167,7 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
 export type DuskCommand =
   | { type: "pane:move"; dir: "left" | "right" }
   | { type: "pane:focus"; pane: ActivePane }
+  | { type: "pane:resize"; delta: number }
   | { type: "sidebar:toggle" }
   | { type: "mode:docs" }
   | { type: "mode:code"; tab?: "changes" | "files" }
@@ -192,6 +194,7 @@ export type DuskCommand =
   | { type: "terminal:cycle"; delta: 1 | -1 }
   | { type: "terminal:index"; index: number }
   | { type: "terminal:zoom" }
+  | { type: "terminal:resize"; delta: number }
   | { type: "terminal:close-active" }
   | { type: "terminal:send"; text: string; toast?: string }
   | { type: "terminal:focus" };
@@ -230,6 +233,9 @@ export function isInsideTerminal(el: Element | null): boolean {
   return Boolean(el?.closest(".xterm"));
 }
 
+/** Pixels one Alt+- or Alt+= press adds to or takes from a panel. */
+const PANE_RESIZE_STEP = 40;
+
 /**
  * Shared check for terminal-safe Alt shortcuts (uses physical `e.code` so macOS Option symbols
  * like `˙` or `¬` never interfere).
@@ -244,5 +250,10 @@ export function matchTerminalEscapeKey(e: KeyboardEvent): DuskCommand | null {
     const num = Number(e.code.slice(5));
     if (num >= 1 && num <= 9) return { type: "terminal:index", index: num - 1 };
   }
+  if (e.shiftKey) return null;
+  if (e.code === "BracketRight") return { type: "terminal:cycle", delta: 1 };
+  if (e.code === "BracketLeft") return { type: "terminal:cycle", delta: -1 };
+  if (e.code === "Equal") return { type: "pane:resize", delta: PANE_RESIZE_STEP };
+  if (e.code === "Minus") return { type: "pane:resize", delta: -PANE_RESIZE_STEP };
   return null;
 }
