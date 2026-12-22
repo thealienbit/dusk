@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -18,8 +23,11 @@ from dusk.core.runtime import (
     read_service_logs,
     runtime_down,
     runtime_status,
+    runtime_stop,
     runtime_switch,
     runtime_up,
+    service_log_path,
+    service_pid_path,
     shared_env_path,
 )
 from dusk.core.vault import VaultError
@@ -194,3 +202,219 @@ services:
             assert ui_down.json()["status"]["services"][0]["state"] == "DOWN"
     finally:
         runtime_down(entry, include_infra=False)
+
+
+# ---------------------------------------------------------------------------
+# Stopping services
+# ---------------------------------------------------------------------------
+
+# Prints its PID, then one line per SIGTERM, and "clean" after a shutdown lasting argv[1] seconds.
+_GRACEFUL = """import asyncio, os, signal, sys
+
+async def main():
+    stop = asyncio.Event()
+
+    def on_term():
+        print("TERM", flush=True)
+        stop.set()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, on_term)
+    print("ready", os.getpid(), flush=True)
+    await stop.wait()
+    await asyncio.sleep(float(sys.argv[1]))
+    print("clean", flush=True)
+
+asyncio.run(main())
+"""
+
+# Starts graceful.py in its own session, so it is a descendant outside the process group.
+_NEW_SESSION = """import subprocess, sys
+
+subprocess.Popen([sys.executable, "graceful.py", "0"], start_new_session=True).wait()
+"""
+
+
+class _Stack:
+    """A Dusk project whose services run small scripts from a temporary repo."""
+
+    def __init__(self, tmp_path: Path):
+        repo = tmp_path / "app-repo"
+        _make_service_repo(repo)
+        (repo / "graceful.py").write_text(_GRACEFUL, encoding="utf-8")
+        (repo / "new_session.py").write_text(_NEW_SESSION, encoding="utf-8")
+        reg = Registry()
+        init_project(reg, name="demo", sources={"app": repo}, init_git=False, auto_detect_source=False)
+        self.entry = reg.get("demo")
+        self.pids: set[int] = set()
+
+    def up(self, commands: dict[str, str], stop_timeout: int = 10) -> None:
+        services = {
+            name: {"source": "app", "command": command, "stop_timeout": stop_timeout}
+            for name, command in commands.items()
+        }
+        manifest = {"version": 1, "services": services}
+        (self.entry.vault_path / "_meta" / "runtime.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+        runtime_up(self.entry)
+        self.pids.update(self.leader(name) for name in commands)
+
+    def leader(self, name: str = "w") -> int:
+        return int(service_pid_path("demo", name).read_text(encoding="utf-8"))
+
+    def log(self, name: str = "w") -> str:
+        return service_log_path("demo", name).read_text(encoding="utf-8")
+
+    def wait_ready(self, name: str = "w", runs: int = 1) -> int:
+        """Wait until the script has started `runs` times and return its latest PID."""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            ready = [line.split()[1] for line in self.log(name).splitlines() if line.startswith("ready ")]
+            if len(ready) >= runs:
+                self.pids.add(int(ready[-1]))
+                return int(ready[-1])
+            time.sleep(0.05)
+        raise AssertionError(f"{name} never became ready: {self.log(name)}")
+
+    def crash_leader(self, name: str = "w") -> None:
+        pid = self.leader(name)
+        os.kill(pid, signal.SIGKILL)
+        _reap(pid)
+
+
+def _reap(pid: int) -> None:
+    """Collect an exited child, as the system does once the `dusk run` that started it has ended."""
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
+def _running(pid: int) -> bool:
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(stat) and not stat.startswith("Z")
+
+
+@pytest.fixture
+def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DUSK_HOME", str(tmp_path / "dusk-home"))
+    made = _Stack(tmp_path)
+    yield made
+    for pid in made.pids:
+        if _running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_stop_sends_exactly_one_sigterm(stack: _Stack):
+    # Two signals close together can merge into one, so a single stop proves little.
+    names = [f"w{i}" for i in range(20)]
+    stack.up({name: f"exec {sys.executable} graceful.py 0.3" for name in names})
+    for name in names:
+        stack.wait_ready(name)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda name: runtime_stop(stack.entry, name), names))
+
+    assert [stack.log(name).count("TERM\n") for name in names] == [1] * len(names)
+    assert all("clean" in stack.log(name) for name in names)
+
+
+def test_stop_waits_for_the_service_behind_a_shell(stack: _Stack):
+    stack.up({"w": f"{sys.executable} graceful.py 1.5; true"})
+    pid = stack.wait_ready()
+    threading.Thread(target=_reap, args=(stack.leader(),), daemon=True).start()
+
+    runtime_stop(stack.entry, "w")
+
+    assert "clean" in stack.log()
+    assert not _running(pid)
+
+
+def test_stop_does_not_wait_for_an_exited_child_of_dusk(stack: _Stack):
+    # This test process started the service and never reaps it, as the web UI does.
+    stack.up({"w": "exec sleep 300"})
+
+    started = time.monotonic()
+    runtime_stop(stack.entry, "w")
+
+    assert time.monotonic() - started < 5
+
+
+def test_stop_kills_a_service_that_ignores_sigterm(stack: _Stack):
+    stack.up({"w": "trap '' TERM; echo ready $$; while :; do sleep 1; done"}, stop_timeout=1)
+    pid = stack.wait_ready()
+
+    runtime_stop(stack.entry, "w")
+
+    assert not _running(pid)
+    assert not service_pid_path("demo", "w").exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [f"{sys.executable} graceful.py 0.5 & sleep 300", f"exec {sys.executable} new_session.py"],
+    ids=["backgrounded", "own-session"],
+)
+def test_stop_reaches_children(stack: _Stack, command: str):
+    stack.up({"w": command})
+    pid = stack.wait_ready()
+
+    runtime_stop(stack.entry, "w")
+
+    assert stack.log().count("TERM\n") == 1
+    assert not _running(pid)
+
+
+def test_stop_finds_children_of_a_crashed_service(stack: _Stack):
+    stack.up({"w": f"{sys.executable} graceful.py 0; true"})
+    pid = stack.wait_ready()
+    stack.crash_leader()
+    assert _running(pid)
+
+    runtime_stop(stack.entry, "w")
+
+    assert not _running(pid)
+
+
+def test_up_replaces_children_of_a_crashed_service(stack: _Stack):
+    command = f"{sys.executable} graceful.py 0; true"
+    stack.up({"w": command})
+    old = stack.wait_ready()
+    stack.crash_leader()
+
+    stack.up({"w": command})
+    new = stack.wait_ready(runs=2)
+
+    assert not _running(old)
+    assert _running(new)
+    runtime_down(stack.entry)
+    assert not _running(new)
+
+
+def test_stop_leaves_a_reused_pid_alone(stack: _Stack):
+    stack.up({"w": "exec sleep 300"})
+    runtime_stop(stack.entry, "w")
+    stranger = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    stack.pids.add(stranger.pid)
+    pid_file = service_pid_path("demo", "w")
+    pid_file.write_text(f"{stranger.pid}\n", encoding="utf-8")
+    an_hour_ago = time.time() - 3600
+    os.utime(pid_file, (an_hour_ago, an_hour_ago))
+
+    runtime_stop(stack.entry, "w")
+
+    assert _running(stranger.pid)
+    assert not pid_file.exists()
+
+
+def test_failed_stop_is_reported_and_can_be_retried(stack: _Stack, monkeypatch: pytest.MonkeyPatch):
+    stack.up({"w": "exec sleep 300"}, stop_timeout=1)
+    pid = stack.leader()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "kill", lambda *_: None)
+        patched.setattr(os, "killpg", lambda *_: None)
+        with pytest.raises(VaultError, match=f"Still running after SIGKILL: pids {pid}"):
+            runtime_stop(stack.entry, "w")
+    assert stack.leader() == pid
+
+    runtime_stop(stack.entry, "w")
+    assert not _running(pid)

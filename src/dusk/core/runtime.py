@@ -40,6 +40,8 @@ from dusk.registry import ProjectEntry
 
 MANIFEST_REL_PATH = "_meta/runtime.yaml"
 _SHELL_BOUNDARY_RE = re.compile(r"^(-?(zsh|bash|fish|sh)( |$)|tmux|login|/sbin/launchd)")
+_START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
+_KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
 _VAR_TOKEN_RE = re.compile(r"\$\{(ENV|VENV|REPO|WORKTREE|WORKDIR|PORT)(?::([^}]+))?\}")
 
 
@@ -448,6 +450,149 @@ def _kill_tree(pid: int, sig: int = signal.SIGTERM) -> None:
         os.kill(pid, sig)
     except OSError:
         pass
+
+
+@dataclass(frozen=True)
+class _Proc:
+    ppid: int
+    pgid: int
+    started: float
+
+
+def _process_table() -> dict[int, _Proc]:
+    """Every live process on this machine. Zombies are left out: they have already exited."""
+    try:
+        ps = subprocess.Popen(
+            ["ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        )
+        out, _ = ps.communicate()
+    except OSError as exc:
+        raise VaultError(f"Could not list processes with ps: {exc}") from exc
+
+    table: dict[int, _Proc] = {}
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) != 5 or parts[3].startswith("Z"):
+            continue
+        try:
+            started = dt.datetime.strptime(parts[4].strip(), "%a %b %d %H:%M:%S %Y")
+            table[int(parts[0])] = _Proc(
+                ppid=int(parts[1]),
+                pgid=int(parts[2]),
+                started=started.replace(tzinfo=dt.timezone.utc).timestamp(),
+            )
+        except ValueError:
+            continue
+    table.pop(ps.pid, None)
+    # An empty table would read as "everything has stopped", so never return one.
+    if not table:
+        raise VaultError("Could not list processes: ps returned nothing usable")
+    return table
+
+
+def _service_processes(slug: str, service_name: str, table: dict[int, _Proc]) -> set[int]:
+    """Live processes of a service: its process group, plus descendants that left the group.
+
+    The group outlives its leader, so this still finds children of a service that crashed.
+    """
+    leader = _read_pid(slug, service_name)
+    if leader is None or leader <= 1:
+        return set()
+    try:
+        recorded = service_pid_path(slug, service_name).stat().st_mtime
+    except OSError:
+        return set()
+    # PIDs are reused. If the leader, or the machine (PID 1), started after the PID was
+    # recorded, that PID no longer refers to this service.
+    for pid in (leader, 1):
+        if pid in table and table[pid].started > recorded + _START_TIME_SLACK:
+            return set()
+
+    children: dict[int, list[int]] = {}
+    for pid, proc in table.items():
+        children.setdefault(proc.ppid, []).append(pid)
+    found = {pid for pid, proc in table.items() if proc.pgid == leader}
+    if leader in table:
+        found.add(leader)
+    queue = list(found)
+    while queue:
+        for child in children.get(queue.pop(), []):
+            if child not in found:
+                found.add(child)
+                queue.append(child)
+    # Dusk's own UI can run as a Dusk service. It must not wait for itself to exit.
+    found.discard(os.getpid())
+    return found
+
+
+def _signal_pid(pid: int, sig: int) -> None:
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple[list[int], list[int]]:
+    """Stop everything Dusk started for a service. Returns (found, still running) PIDs.
+
+    Each process gets one SIGTERM, because many programs treat a second one as "quit now".
+    Whatever is left after `timeout` seconds gets SIGKILL. The PID file is removed only once
+    everything is gone, so a failed stop can be retried.
+    """
+    table = _process_table()
+    first = _service_processes(slug, service_name, table)
+    pid_file = service_pid_path(slug, service_name)
+    if not first:
+        pid_file.unlink(missing_ok=True)
+        return [], []
+
+    leader = _read_pid(slug, service_name)
+    tracked = {pid: table[pid].started for pid in first}
+    _append_log(
+        service_log_path(slug, service_name),
+        f"Stopping '{service_name}' (pids {', '.join(map(str, sorted(first)))})",
+    )
+
+    def remaining() -> set[int]:
+        now = _process_table()
+        for pid in _service_processes(slug, service_name, now):
+            tracked.setdefault(pid, now[pid].started)
+        return {
+            pid
+            for pid, started in tracked.items()
+            if pid in now and abs(now[pid].started - started) <= _START_TIME_SLACK
+        }
+
+    def wait_until_gone(seconds: float) -> set[int]:
+        deadline = time.monotonic() + seconds
+        left = remaining()
+        while left and time.monotonic() < deadline:
+            time.sleep(0.25)
+            left = remaining()
+        return left
+
+    # One call signals the whole group, so only processes outside it are signalled one by one.
+    if leader is not None and any(table[pid].pgid == leader for pid in first):
+        try:
+            os.killpg(leader, signal.SIGTERM)
+        except OSError:
+            pass
+    for pid in first:
+        if table[pid].pgid != leader:
+            _signal_pid(pid, signal.SIGTERM)
+
+    left = wait_until_gone(max(1, timeout))
+    if left:
+        for pid in left:
+            _signal_pid(pid, signal.SIGKILL)
+        left = wait_until_gone(_KILL_WAIT)
+    if not left:
+        pid_file.unlink(missing_ok=True)
+    return sorted(first), sorted(left)
 
 
 def _matching_root(pid: int, pattern: str) -> int | None:
@@ -1026,6 +1171,16 @@ def start_service(
 
     cmd = _interpolate(svc.command, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
     log_file = service_log_path(entry.slug, svc.name)
+
+    # Children of a crashed run can still be alive. Starting now would overwrite the only
+    # record of them, so stop them first.
+    _, left = _stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
+    if left:
+        reason = f"processes from the previous run would not stop: pids {', '.join(map(str, left))}"
+        if svc.optional:
+            return {"name": svc.name, "action": "skipped_optional", "reason": reason}
+        raise VaultError(f"Service '{svc.name}' not started: {reason}")
+
     _append_log(log_file, f"Starting '{svc.name}' in {workdir} (worktree={wt_path}): {cmd}")
 
     with log_file.open("ab") as lf:
@@ -1091,26 +1246,12 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
                 check=False,
             )
 
-    pid = _read_pid(entry.slug, svc.name)
-    if pid and _pid_alive(pid):
-        _append_log(service_log_path(entry.slug, svc.name), f"Stopping '{svc.name}' (pid {pid})")
-        _kill_tree(pid, signal.SIGTERM)
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except OSError:
-            pass
-        deadline = time.monotonic() + max(1, svc.stop_timeout)
-        while _pid_alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.25)
-        if _pid_alive(pid):
-            _kill_tree(pid, signal.SIGKILL)
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        notes.append(f"Stopped managed pid {pid}")
-
-    service_pid_path(entry.slug, svc.name).unlink(missing_ok=True)
+    stopped, left = _stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
+    if left:
+        notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
+        return {"name": svc.name, "action": "stop_failed", "notes": notes}
+    if stopped:
+        notes.append(f"Stopped managed pids {', '.join(map(str, stopped))}")
 
     if svc.port and port_open(svc.port):
         notes.extend(_stop_port_if_matches(svc.port, svc.process_pattern))
@@ -1193,6 +1334,8 @@ def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     if manifest is None:
         raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
     stop_res = stop_service(entry, manifest, service_name)
+    if stop_res["action"] == "stop_failed":
+        raise VaultError(f"Could not stop '{service_name}': {'; '.join(stop_res['notes'])}")
     return {"stop": stop_res, "status": runtime_status(entry)}
 
 
