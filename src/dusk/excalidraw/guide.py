@@ -144,7 +144,8 @@ _LAYOUTS: dict[str, dict[str, str]] = {
         'edges, without sides. Join fields with {"src": "orders.user_id", "dst": "users.id"}, or tables with their ids. '
         '"type": "many-to-one" | "one-to-many" | "one-to-one" | "many-to-many", read from src to dst, draws the ends '
         "as in a database diagram; without it the relation is an arrow. Relations to the same field join into one "
-        "line. Put related tables in neighbouring cells",
+        "line. Put related tables in neighbouring cells. Split more than about 25 tables into several frames, one per "
+        "area: large frames are hard to read and slow to build",
     },
     "sequence_flow": {
         "use_for": "Messages between people or services in the order they happen, such as an API call.",
@@ -214,13 +215,21 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "tools: this folder is the exception to editing the vault through `create` and `update`.",
             f'Add the drawing to {paths["manifest"]}, listing its frames in order: '
             '{"<drawing>": ["<module>", ...]}. Keep the entries already there.',
-            'Run diagram_check(name="<drawing>") and fix every problem it lists. For text_outside_box, use shorter '
-            "text or a wider box, such as table_width in er_schema. For arrow_through_box and label_on_box, move the "
-            "boxes or leave more space between them.",
+            'Run diagram_check(name="<drawing>") and fix every problem it lists; check_problems explains them.',
             'Run diagram_render(target="<drawing>") and look at the PNG at output_path. It shows the whole drawing. '
             "The check cannot tell whether arrows are easy to follow. If text is too small, render one module.",
             'Run diagram_build(name="<drawing>"). It refuses to write while layout problems remain.',
         ],
+        "check_problems": {
+            "overlap": "Two boxes overlap or nearly touch. Move them apart.",
+            "outside_frame": "Something sticks out of its frame. Make the frame larger, or move it inside.",
+            "text_outside_box": "Text is wider or taller than its box. Shorten it, or use a wider box, such as "
+            "table_width in er_schema.",
+            "arrow_through_box": "An arrow crosses a box. Move the boxes, or give the edge other sides or a via.",
+            "label_on_box": "An arrow's label covers a box. Shorten the label, or leave more space between the boxes.",
+            "grown": "Not a problem, and listed separately: these boxes were made taller to fit their text. Check "
+            "that they still line up with their neighbours.",
+        },
         "rules": [
             "Do not edit the generated .excalidraw.md: the next build overwrites it.",
             "Prefer a layout over placing boxes by hand; layouts size and space everything.",
@@ -229,6 +238,8 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "Box ids and frame ids must be unique across every frame in a drawing.",
             "columns_arch, layered_arch and swimlane_flow silently skip an edge whose src or dst is not a "
             "known box id. The other layouts report it as an error.",
+            "layered_arch draws straight arrows, which can cross boxes. Connect boxes in neighbouring layers, or use "
+            "columns_arch, where arrows go around the boxes.",
             "Hand-placed boxes need ox and oy added to their position, and frame=<frame id>.",
         ],
         "layouts": {
@@ -240,7 +251,9 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "edge": '{"src": id, "dst": id, "label": str, "dashed": bool, "color": stroke, "sides": "r,l", '
             '"label_at": 0.0-1.0}; only src and dst are needed. sides are the exit and entry edges: l, r, t, b. '
             "In columns_arch and swimlane_flow, arrows go around the boxes and labels find their own place, so "
-            "leave out label_at, and give sides only to force them",
+            "leave out label_at, and give sides only to force them. Those two and layered_arch also take "
+            '"head": None | "arrow" and "tail": None | "arrow" for the arrowheads at dst and src, and '
+            '"via": [(x, y), ...] for a path of your own: its corners, placed like boxes, with ox and oy added',
             "legend_items": "[(label, color, shape, dashed), ...]",
         },
         "primitives": {
