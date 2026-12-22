@@ -31,51 +31,87 @@ from dusk.runtime.state import append_log, service_log_path, service_pid_path, s
 from dusk.runtime.worktrees import record_worktree, resolve_worktree, saved_worktree
 
 _LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
+_INFRA_START_LIMIT = 600  # seconds an infra start command may run; a first image download is slow
+_INFRA_STOP_WAIT = 10  # seconds a stuck infra start command gets to exit after SIGTERM
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
+def _infra_cwd(entry: ProjectEntry, inf: InfraSpec) -> Path | None:
+    """The directory infra commands run in, or None if the source is not on this machine."""
+    if not inf.source:
+        return entry.vault_path
+    spec = entry.source_configs.get(inf.source)
+    if spec is None or not spec.path.is_dir():
+        return None
+    return (spec.path / inf.workdir).resolve() if inf.workdir else spec.path.resolve()
+
+
 def start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
+    """Start one infra entry. A failure is returned as a row, so the caller can go on."""
     if inf.port and port_open(inf.port):
         return {"name": inf.name, "action": "already_up", "port": inf.port}
-    cwd = entry.vault_path
-    if inf.source:
-        spec = entry.source_configs.get(inf.source)
-        if spec is None or not spec.path.is_dir():
-            if inf.optional:
-                return {"name": inf.name, "action": "skipped", "reason": f"missing source '{inf.source}'"}
-            raise VaultError(f"infra.{inf.name}: source '{inf.source}' not found")
-        cwd = (spec.path / inf.workdir).resolve() if inf.workdir else spec.path.resolve()
-    log_file = service_log_path(entry.slug, "infra")
-    append_log(log_file, f"Starting infra '{inf.name}': {inf.start}")
-    with log_file.open("ab") as lf:
-        proc = subprocess.run(
-            ["/bin/sh", "-c", inf.start],
-            cwd=str(cwd),
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
-    if proc.returncode != 0:
-        if inf.optional:
-            return {"name": inf.name, "action": "failed_optional", "returncode": proc.returncode}
-        raise VaultError(f"infra '{inf.name}' failed to start (exit {proc.returncode}; see {log_file})")
-    if inf.port:
-        wait_port(inf.port, inf.timeout, f"infra.{inf.name}")
+    cwd = _infra_cwd(entry, inf)
+    if cwd is None and inf.optional:
+        return {"name": inf.name, "action": "skipped", "reason": f"missing source '{inf.source}'"}
+    try:
+        if cwd is None:
+            raise VaultError(f"{inf.name} needs source '{inf.source}', which was not found")
+        if not cwd.is_dir():
+            raise VaultError(f"{inf.name} needs directory {cwd}, which does not exist")
+        _run_infra_start(entry.slug, inf, cwd)
+    except VaultError as exc:
+        return {"name": inf.name, "action": failed_action(inf), "reason": str(exc)}
     return {"name": inf.name, "action": "started", "port": inf.port}
+
+
+def _run_infra_start(slug: str, inf: InfraSpec, cwd: Path) -> None:
+    log_file = service_log_path(slug, "infra")
+    append_log(log_file, f"Starting infra '{inf.name}': {inf.start}")
+    log_start = log_file.stat().st_size
+    with log_file.open("ab") as lf:
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", inf.start], cwd=str(cwd), stdout=lf, stderr=subprocess.STDOUT
+        )
+    try:
+        code = proc.wait(_INFRA_START_LIMIT)
+    except subprocess.TimeoutExpired:
+        error = _start_error(
+            inf.name,
+            f"start command was stopped after {_INFRA_START_LIMIT / 60:g} minutes without finishing",
+            log_file,
+            log_start,
+        )
+        terminate(lambda table: with_descendants({proc.pid} & set(table), table), _INFRA_STOP_WAIT)
+        proc.poll()
+        raise error from None
+    if code != 0:
+        raise _start_error(inf.name, f"start command exited with code {code}", log_file, log_start)
+    if inf.port:
+        try:
+            wait_port(inf.port, inf.timeout, inf.name)
+        except VaultError as exc:
+            raise _start_error(inf.name, str(exc).removeprefix(f"{inf.name} "), log_file, log_start) from None
 
 
 def stop_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
     if not inf.stop:
         return {"name": inf.name, "action": "no_stop_command"}
-    cwd = entry.vault_path
-    if inf.source and inf.source in entry.source_configs and entry.source_configs[inf.source].path.is_dir():
-        spec = entry.source_configs[inf.source]
-        cwd = (spec.path / inf.workdir).resolve() if inf.workdir else spec.path.resolve()
+    cwd = _infra_cwd(entry, inf) or entry.vault_path
     log_file = service_log_path(entry.slug, "infra")
     append_log(log_file, f"Stopping infra '{inf.name}': {inf.stop}")
     with log_file.open("ab") as lf:
-        subprocess.run(["/bin/sh", "-c", inf.stop], cwd=str(cwd), stdout=lf, stderr=subprocess.STDOUT, check=False)
+        code = subprocess.run(
+            ["/bin/sh", "-c", inf.stop], cwd=str(cwd), stdout=lf, stderr=subprocess.STDOUT, check=False
+        ).returncode
+    # A stop command may complain that there was nothing to stop. A closed port settles it.
+    if code != 0 and not (inf.port and not port_open(inf.port)):
+        note = f"stop command exited with code {code}. Log: {log_file}"
+        return {"name": inf.name, "action": "stop_failed", "notes": [note]}
     return {"name": inf.name, "action": "stopped"}
+
+
+def failed_action(spec: InfraSpec | ServiceSpec) -> str:
+    return "failed_optional" if spec.optional else "failed"
 
 
 @dataclass
@@ -89,14 +125,14 @@ class Launch:
     log_start: int
 
 
-def _start_error(launch: Launch, problem: str) -> VaultError:
-    """What went wrong, the last lines the service logged in this run, and where the log is."""
-    with launch.log_file.open("rb") as fh:
+def _start_error(name: str, problem: str, log_file: Path, log_start: int) -> VaultError:
+    """What went wrong, the last lines logged since `log_start`, and where the log is."""
+    with log_file.open("rb") as fh:
         size = fh.seek(0, os.SEEK_END)
-        fh.seek(max(launch.log_start, size - 8192))
+        fh.seek(max(log_start, size - 8192))
         text = _ANSI_RE.sub("", fh.read().decode("utf-8", errors="replace"))
     tail = [line.strip()[:200] for line in text.splitlines() if line.strip()][-_LOG_TAIL_LINES:]
-    return VaultError("\n  ".join([f"{launch.svc.name} {problem}", *tail, f"Log: {launch.log_file}"]))
+    return VaultError("\n  ".join([f"{name} {problem}", *tail, f"Log: {log_file}"]))
 
 
 def _raise_if_exited(slug: str, launch: Launch) -> None:
@@ -108,11 +144,15 @@ def _raise_if_exited(slug: str, launch: Launch) -> None:
     if has_port and service_processes(slug, launch.svc.name, process_table()):
         return  # the command left the real server in the background, so keep waiting for its port
     how = f"was killed by {signal.Signals(-code).name}" if code < 0 else f"exited with code {code}"
-    raise _start_error(launch, f"{how} after {time.monotonic() - launch.started:.1f}s")
+    problem = f"{how} after {time.monotonic() - launch.started:.1f}s"
+    raise _start_error(launch.svc.name, problem, launch.log_file, launch.log_start)
 
 
 def _wait_until_started(slug: str, launch: Launch) -> None:
-    """Wait for a service's health URL or port; without either, watch that it stays up for a while."""
+    """Wait for a service's health URL or port; without either, watch that it stays up for a while.
+
+    A service that takes too long is stopped. Left running, it would look like one that works.
+    """
     svc = launch.svc
     if svc.health_url or svc.port:
         deadline = launch.started + max(1, svc.start_timeout)
@@ -122,7 +162,16 @@ def _wait_until_started(slug: str, launch: Launch) -> None:
                 return
             if time.monotonic() >= deadline:
                 missing = f"respond at {svc.health_url}" if svc.health_url else f"open port :{svc.port}"
-                raise _start_error(launch, f"did not {missing} within {svc.start_timeout}s")
+                problem = (
+                    f"did not {missing} within {svc.start_timeout}s, so Dusk stopped it. "
+                    "Raise start_timeout if it needs longer."
+                )
+                error = _start_error(svc.name, problem, launch.log_file, launch.log_start)
+                _, left = stop_managed_processes(slug, svc.name, svc.stop_timeout)
+                if left:
+                    pids = ", ".join(map(str, left))
+                    raise VaultError(f"{error}\n  Still running after SIGKILL: pids {pids}")
+                raise error
             time.sleep(0.5)
 
     deadline = launch.started + svc.start_grace
@@ -144,19 +193,13 @@ def confirm_dependencies(
 
 
 def confirm_workers(slug: str, pending: list[Launch], rows: list[dict[str, Any]]) -> None:
-    """Watch workers that were started together, so the wait is shared. Updates rows of optional ones."""
-    failures: list[str] = []
+    """Watch workers that were started together, so the wait is shared. Updates the rows of failed ones."""
     for launch in pending:
         try:
             _wait_until_started(slug, launch)
         except VaultError as exc:
-            if not launch.svc.optional:
-                failures.append(str(exc))
-                continue
             row = next(row for row in rows if row["name"] == launch.svc.name)
-            row.update(action="failed_optional", reason=str(exc))
-    if failures:
-        raise VaultError("\n".join(failures))
+            row.update(action=failed_action(launch.svc), reason=str(exc))
 
 
 def start_service(

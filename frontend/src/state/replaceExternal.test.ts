@@ -47,6 +47,21 @@ describe("notStartedNotice", () => {
     expect(notStartedNotice(results, new Set(["api"]))).toBeNull();
   });
 
+  it("lists what failed and what needed it", () => {
+    const rows = [
+      { name: "db", action: "failed", reason: "db start command exited with code 1" },
+      { name: "extras", action: "skipped", reason: "missing source 'extras'" },
+      { name: "api", action: "skipped", reason: "needs db, which failed" },
+      { name: "web", action: "failed", reason: "Missing shared env file 'web.env'" },
+      { name: "docs", action: "started" },
+    ];
+    expect(notStartedNotice(rows)?.split("\n")).toEqual([
+      "db start command exited with code 1",
+      "api was not started: needs db, which failed",
+      "web failed: Missing shared env file 'web.env'",
+    ]);
+  });
+
   it("passes on why an optional service failed", () => {
     const failed = [{ name: "w", action: "failed_optional", reason: "w exited with code 3 after 0.4s" }];
     expect(notStartedNotice(failed)).toBe("w exited with code 3 after 0.4s");

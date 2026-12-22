@@ -9,16 +9,18 @@ from dusk.registry import ProjectEntry
 from dusk.runtime.envs import ensure_service_links
 from dusk.runtime.manifest import (
     MANIFEST_REL_PATH,
+    ServiceSpec,
     load_manifest,
     load_valid_manifest,
     switch_targets,
     with_dependencies,
 )
-from dusk.runtime.ownership import Replace, refuse_unapproved
+from dusk.runtime.ownership import Replace, observe, refuse_unapproved
 from dusk.runtime.services import (
     Launch,
     confirm_dependencies,
     confirm_workers,
+    failed_action,
     start_infra_one,
     start_service,
     stop_infra_one,
@@ -42,6 +44,9 @@ def runtime_up(
     """Start infra and services in the order the manifest lists them.
 
     With `services`, start only those and what they depend on, or just those without `with_deps`.
+
+    A failure does not end the command. Everything gets a row, and only what depends on a failed
+    entry is skipped. `ok` is False if anything required failed or was skipped for that reason.
     """
     manifest = load_valid_manifest(entry)
 
@@ -66,25 +71,45 @@ def runtime_up(
         if name not in wanted:
             continue
         confirm_dependencies(entry.slug, svc, pending, service_results)
+        reason = _missing_dependencies(svc, infra_results, service_results)
+        if reason and observe(entry, svc).state == "DOWN":
+            action = "skipped_optional" if svc.optional else "skipped"
+            service_results.append({"name": name, "action": action, "reason": reason})
+            continue
         wt_override = overrides.get(name) or overrides.get(svc.source)
-        service_results.append(
-            start_service(
+        try:
+            row = start_service(
                 entry,
                 manifest,
                 name,
                 worktree_arg=wt_override,
-                replace=(replace or {}).get(name),
+                replace=None if reason else (replace or {}).get(name),
                 pending=pending,
             )
-        )
+        except VaultError as exc:
+            row = {"name": name, "action": failed_action(svc), "reason": str(exc)}
+        service_results.append(row)
     confirm_workers(entry.slug, pending, service_results)
 
     return {
         "project": entry.slug,
+        "ok": not any(row["action"] == "failed" for row in infra_results)
+        and not any(row["action"] in ("failed", "skipped") for row in service_results),
         "infra": infra_results,
         "services": service_results,
         "status": runtime_status(entry),
     }
+
+
+def _missing_dependencies(
+    svc: ServiceSpec, infra_rows: list[dict[str, Any]], service_rows: list[dict[str, Any]]
+) -> str:
+    """Why a service cannot start, or an empty string. Optional dependencies do not hold it back."""
+    unavailable = {row["name"]: "failed" for row in infra_rows if row["action"] == "failed"}
+    for row in service_rows:
+        if row["action"] in ("failed", "skipped"):
+            unavailable[row["name"]] = "failed" if row["action"] == "failed" else "was skipped"
+    return "; ".join(f"needs {dep}, which {unavailable[dep]}" for dep in svc.depends_on if dep in unavailable)
 
 
 @exclusive("down")
@@ -104,6 +129,7 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
 
     return {
         "project": entry.slug,
+        "ok": not any(row["action"] == "stop_failed" for row in [*service_results, *infra_results]),
         "services": service_results,
         "infra": infra_results,
         "status": runtime_status(entry),
@@ -163,6 +189,7 @@ def runtime_switch(
     pending: list[Launch] = []
     for svc in targets:
         confirm_dependencies(entry.slug, svc, pending, switched)
+        _raise_failed(switched)
         stop_service(entry, manifest, svc.name)
         res = start_service(
             entry,
@@ -176,6 +203,7 @@ def runtime_switch(
             raise VaultError(f"'{svc.name}' was not started: {res['reason']}")
         switched.append(res)
     confirm_workers(entry.slug, pending, switched)
+    _raise_failed(switched)
 
     return {
         "project": entry.slug,
@@ -183,3 +211,9 @@ def runtime_switch(
         "switched": switched,
         "status": runtime_status(entry),
     }
+
+
+def _raise_failed(rows: list[dict[str, Any]]) -> None:
+    failures = [row["reason"] for row in rows if row["action"] == "failed"]
+    if failures:
+        raise VaultError("\n".join(failures))

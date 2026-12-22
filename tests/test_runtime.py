@@ -304,7 +304,7 @@ class _Stack:
         self.write_manifest(
             **{name: {"command": command, "stop_timeout": stop_timeout} for name, command in commands.items()}
         )
-        runtime_up(self.entry)
+        assert runtime_up(self.entry)["ok"]
         self.pids.update(self.leader(name) for name in commands)
 
     def hold_up(self) -> None:
@@ -797,11 +797,11 @@ def test_up_reports_a_worker_that_crashes(stack: _Stack):
     stack.write_manifest(w={"command": f"sleep 0.7; {_CRASH}", "start_grace": 10})
 
     started = time.monotonic()
-    with pytest.raises(VaultError) as error:
-        runtime_up(stack.entry)
+    row = runtime_up(stack.entry)["services"][0]
 
     assert time.monotonic() - started < 6
-    first, *quoted, log = str(error.value).splitlines()
+    assert row["action"] == "failed"
+    first, *quoted, log = row["reason"].splitlines()
     assert first.startswith("w exited with code 3 after ")
     assert [line.strip() for line in quoted] == ["noise", "redis: connection refused"]
     assert log.strip() == f"Log: {service_log_path('demo', 'w')}"
@@ -830,9 +830,9 @@ def test_a_crash_is_reported_without_waiting_for_the_timeout(stack: _Stack, heal
     stack.write_manifest(api=service)
 
     started = time.monotonic()
-    with pytest.raises(VaultError, match="api exited with code 3"):
-        runtime_up(stack.entry)
+    row = runtime_up(stack.entry)["services"][0]
 
+    assert row["action"] == "failed" and row["reason"].startswith("api exited with code 3")
     assert time.monotonic() - started < 6
 
 
@@ -860,8 +860,7 @@ def test_workers_are_watched_together(stack: _Stack):
 
 def test_the_error_quotes_only_this_run(stack: _Stack):
     stack.write_manifest(w={"command": "echo old failure; exit 1", "start_grace": 2})
-    with pytest.raises(VaultError, match="old failure"):
-        runtime_up(stack.entry)
+    assert "old failure" in runtime_up(stack.entry)["services"][0]["reason"]
 
     stack.write_manifest(w={"command": "kill -9 $$", "start_grace": 2})
     with pytest.raises(VaultError) as error:
@@ -960,9 +959,10 @@ def test_a_service_waits_for_the_worker_it_depends_on(stack: _Stack):
         web={**_SLEEP, "depends_on": ["worker"]},
     )
 
-    with pytest.raises(VaultError, match="worker exited with code 3"):
-        runtime_up(stack.entry)
+    worker, web = runtime_up(stack.entry)["services"]
 
+    assert worker["action"] == "failed" and "worker exited with code 3" in worker["reason"]
+    assert (web["action"], web["reason"]) == ("skipped", "needs worker, which failed")
     assert not service_pid_path("demo", "web").exists()
 
 
@@ -973,4 +973,172 @@ def test_a_group_switches_in_the_order_of_the_file(stack: _Stack):
     result = runtime_switch(stack.entry, "web", include_group=True)
 
     assert [row["name"] for row in result["switched"]] == ["api", "web"]
+    runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Failures during up and down
+# ---------------------------------------------------------------------------
+
+
+def _actions(rows: list[dict]) -> dict[str, str]:
+    return {row["name"]: row["action"] for row in rows}
+
+
+def test_up_skips_only_what_needs_a_failed_service(stack: _Stack, capsys: pytest.CaptureFixture):
+    stack.write_manifest(
+        api={"command": _CRASH, "port": _find_free_port()},
+        web={**_SLEEP, "depends_on": ["api"]},
+        e2e={**_SLEEP, "depends_on": ["web", "api"]},
+        extra={**_SLEEP, "depends_on": ["api"], "optional": True},
+        other=_SLEEP,
+    )
+
+    assert cli_main(["run", "up", "-p", "demo"]) == 1
+
+    out = capsys.readouterr().out
+    assert "[svc]   api: failed — exited with code 3" in out
+    assert "[svc]   web: skipped — needs api, which failed\n" in out
+    assert "[svc]   e2e: skipped — needs web, which was skipped; needs api, which failed\n" in out
+    assert "[svc]   extra: skipped_optional — needs api, which failed\n" in out
+    assert "[svc]   other: started (pid" in out
+    runtime_down(stack.entry)
+
+
+def test_up_skips_only_what_needs_failed_infra(stack: _Stack):
+    stack.write_manifest(
+        infra={
+            "db": {"start": "echo no space left; exit 4"},
+            "cache": {"start": "exit 1", "optional": True},
+            "queue": {"start": "true", "port": _find_free_port(), "timeout": 1, "optional": True},
+        },
+        api={**_SLEEP, "depends_on": ["db"]},
+        web={**_SLEEP, "depends_on": ["cache", "queue"]},
+    )
+
+    result = runtime_up(stack.entry)
+
+    assert not result["ok"]
+    assert _actions(result["infra"]) == {"db": "failed", "cache": "failed_optional", "queue": "failed_optional"}
+    reason = result["infra"][0]["reason"]
+    assert reason.startswith("db start command exited with code 4\n  no space left\n  Log: ")
+    assert result["infra"][2]["reason"].startswith("queue did not open port")
+    # An optional dependency does not hold a service back.
+    assert _actions(result["services"]) == {"api": "skipped", "web": "started"}
+    runtime_down(stack.entry)
+
+
+def test_a_failed_optional_service_does_not_fail_up(stack: _Stack):
+    stack.write_manifest(
+        bad={"command": _CRASH, "port": _find_free_port(), "optional": True},
+        web={**_SLEEP, "depends_on": ["bad"]},
+    )
+
+    result = runtime_up(stack.entry)
+
+    assert result["ok"]
+    assert _actions(result["services"]) == {"bad": "failed_optional", "web": "started"}
+    runtime_down(stack.entry)
+
+
+def test_what_already_runs_is_left_alone_when_its_dependency_fails(stack: _Stack):
+    port = _find_free_port()
+    outside = stack.outside_on(port)
+    stack.write_manifest(web=_SLEEP)
+    runtime_up(stack.entry)
+    pid = stack.leader("web")
+    stack.pids.add(pid)
+    stack.write_manifest(
+        api={"command": _CRASH, "port": _find_free_port()},
+        web={**_SLEEP, "depends_on": ["api"]},
+        by_hand={**_SLEEP, "port": port, "depends_on": ["api"]},
+        needs_by_hand={**_SLEEP, "depends_on": ["by_hand"]},
+    )
+    agreed = {row["service"]: row["processes"] for row in runtime_externals(stack.entry, None)}
+    assert list(agreed) == ["by_hand"]
+
+    result = runtime_up(stack.entry, replace=agreed)
+
+    # The copy started by hand still works, so it is not stopped and what needs it can start.
+    assert _actions(result["services"]) == {
+        "api": "failed",
+        "web": "already_running",
+        "by_hand": "skipped_external",
+        "needs_by_hand": "started",
+    }
+    assert _running(pid) and _running(outside)
+    runtime_down(stack.entry)
+
+
+@pytest.mark.parametrize("optional", [False, True], ids=["required", "optional"])
+def test_a_service_that_takes_too_long_is_stopped(stack: _Stack, optional: bool):
+    port = _find_free_port()
+    stack.write_manifest(
+        api={
+            "command": f"echo loading; sleep 300 & exec {sys.executable} graceful.py 0",
+            "port": port,
+            "start_timeout": 1,
+            "optional": optional,
+        }
+    )
+
+    result = runtime_up(stack.entry)
+
+    row = result["services"][0]
+    assert row["action"] == ("failed_optional" if optional else "failed")
+    assert f"api did not open port :{port} within 1s, so Dusk stopped it. Raise start_timeout" in row["reason"]
+    assert "loading" in row["reason"]
+    assert result["status"]["services"][0]["state"] == "DOWN"
+    assert stack.log("api").count("TERM\n") <= 1
+    assert not service_pid_path("demo", "api").exists()
+
+
+def test_restart_stops_a_service_that_takes_too_long(stack: _Stack):
+    stack.write_manifest(api={**_SLEEP, "port": _find_free_port(), "start_timeout": 1})
+
+    with pytest.raises(VaultError, match="so Dusk stopped it"):
+        runtime_restart(stack.entry, "api")
+
+    assert runtime_status(stack.entry)["services"][0]["state"] == "DOWN"
+
+
+def test_a_stuck_infra_command_is_stopped(stack: _Stack, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("dusk.runtime.services._INFRA_START_LIMIT", 1)
+    stack.write_manifest(infra={"db": {"start": "echo pulling; sleep 301 & echo $! > child; wait"}}, web=_SLEEP)
+
+    result = runtime_up(stack.entry)
+
+    assert _actions(result["infra"]) == {"db": "failed"}
+    assert "db start command was stopped after" in result["infra"][0]["reason"]
+    assert "pulling" in result["infra"][0]["reason"]
+    assert not _running(int((stack.entry.vault_path / "child").read_text()))
+    assert _actions(result["services"]) == {"web": "started"}
+    runtime_down(stack.entry)
+
+
+def test_down_fails_when_something_would_not_stop(stack: _Stack, capsys: pytest.CaptureFixture):
+    stack.write_manifest(
+        infra={
+            "gone": {"start": "true", "stop": "exit 1", "port": _find_free_port()},
+            "stuck": {"start": "true", "stop": "exit 5"},
+        },
+        w=_SLEEP,
+    )
+
+    assert cli_main(["run", "down", "-p", "demo"]) == 0
+    assert cli_main(["run", "down", "--infra", "-p", "demo"]) == 1
+
+    out = capsys.readouterr().out
+    assert "[infra] gone: stopped" in out
+    assert "[infra] stuck: stop_failed" in out and "stop command exited with code 5" in out
+
+
+def test_a_failed_worker_fails_a_group_switch(stack: _Stack):
+    stack.write_manifest(
+        w={"command": _CRASH, "start_grace": 2, "switch_group": "all"},
+        web={**_SLEEP, "switch_group": "all"},
+    )
+
+    with pytest.raises(VaultError, match="w exited with code 3"):
+        runtime_switch(stack.entry, "web", include_group=True)
     runtime_down(stack.entry)

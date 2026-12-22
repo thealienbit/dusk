@@ -369,7 +369,7 @@ def _print_runtime_status(st: dict[str, object]) -> None:
 
 
 def _reason_suffix(row: dict[str, object]) -> str:
-    reason = str(row.get("reason") or "")
+    reason = str(row.get("reason") or "").removeprefix(f"{row['name']} ")
     return " — " + reason.replace("\n", "\n        ") if reason else ""
 
 
@@ -463,12 +463,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
             replace=replace,
         )
         for row in res["infra"]:
-            print(f"[infra] {row['name']}: {row['action']}")
+            print(f"[infra] {row['name']}: {row['action']}{_reason_suffix(row)}")
         for row in res["services"]:
-            extra = f" (pid {row['pid']})" if row.get("pid") else ""
+            running = row["action"] in ("started", "already_running")
+            extra = f" (pid {row['pid']})" if running and row.get("pid") else ""
             reason = _reason_suffix(row)
             print(f"[svc]   {row['name']}: {row['action']}{extra}{reason}")
-        return 1 if unanswered else 0
+        return 1 if unanswered or not res["ok"] else 0
 
     if sub == "down":
         res = runtime_down(entry, include_infra=args.infra)
@@ -479,7 +480,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     print(f"          {note}")
         for row in res["infra"]:
             print(f"[infra] {row['name']}: {row['action']}")
-        return 0
+            for note in row.get("notes", []):
+                print(f"          {note}")
+        return 0 if res["ok"] else 1
 
     if sub == "switch":
         replace, _ = _ask_to_replace(

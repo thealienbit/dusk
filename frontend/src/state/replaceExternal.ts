@@ -28,8 +28,8 @@ export function agreedProcesses(rows: RuntimeExternalRow[], agreed: ReadonlySet<
 }
 
 /**
- * Services that are not running after a command that otherwise succeeded: blocked ones, except
- * those the user just chose to skip, and optional ones that failed to start.
+ * Services and infra that a command could not start: blocked ones, except those the user just
+ * chose to skip, ones that failed, and ones that need something that failed.
  */
 export function notStartedNotice(
   results: RuntimeStartRow[],
@@ -38,7 +38,13 @@ export function notStartedNotice(
   const lines = results.flatMap((row) => {
     if (row.action === "skipped_external" && !declined.has(row.name))
       return [`${row.name} was not started: ${row.reason}`];
-    if (row.action === "failed_optional") return [row.reason || `${row.name} failed to start`];
+    // Infra uses "skipped" for optional entries whose source is missing; those need no message
+    if (row.action === "skipped" && row.reason?.startsWith("needs "))
+      return [`${row.name} was not started: ${row.reason}`];
+    if (row.action === "failed" || row.action === "failed_optional") {
+      const reason = row.reason || "failed to start";
+      return [reason.startsWith(`${row.name} `) ? reason : `${row.name} ${row.reason ? "failed: " : ""}${reason}`];
+    }
     return [];
   });
   return lines.length > 0 ? lines.join("\n") : null;

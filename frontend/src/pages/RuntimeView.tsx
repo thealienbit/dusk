@@ -176,7 +176,8 @@ export function RuntimeView() {
               command: "up",
               run: async (replace, declined) => {
                 const res = await api.runtimeUp(slug, { replace });
-                return { status: res.status, notice: notStartedNotice(res.services, declined) };
+                const notice = notStartedNotice([...res.infra, ...res.services], declined);
+                return { status: res.status, notice };
               },
             })
           }
