@@ -139,8 +139,12 @@ _LAYOUTS: dict[str, dict[str, str]] = {
     },
     "er_schema": {
         "use_for": "Database tables or entities and how they relate.",
-        "content": 'tables=[{"id": str, "name": str, "fields": [str, ...], "fill": color, '
-        '"row": int, "col": int}]; relations takes a list of edges',
+        "content": 'tables=[{"id": str, "name": str, "fields": [{"name": str, "type": str, "key": "PK" | "FK"}, ...], '
+        '"fill": color, "row": int, "col": int}], where a field can also be plain text; relations takes a list of '
+        'edges, without sides. Join fields with {"src": "orders.user_id", "dst": "users.id"}, or tables with their ids. '
+        '"type": "many-to-one" | "one-to-many" | "one-to-one" | "many-to-many", read from src to dst, draws the ends '
+        "as in a database diagram; without it the relation is an arrow. Relations to the same field join into one "
+        "line. Put related tables in neighbouring cells",
     },
     "sequence_flow": {
         "use_for": "Messages between people or services in the order they happen, such as an API call.",
@@ -221,7 +225,7 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "Return the layout's result from build() so the next frame is placed below it. With hand-placed "
             "boxes, return (width, height).",
             "Box ids and frame ids must be unique across every frame in a drawing.",
-            "columns_arch, layered_arch, swimlane_flow and er_schema silently skip an edge whose src or dst is not a "
+            "columns_arch, layered_arch and swimlane_flow silently skip an edge whose src or dst is not a "
             "known box id. The other layouts report it as an error.",
             "Hand-placed boxes need ox and oy added to their position, and frame=<frame id>.",
         ],

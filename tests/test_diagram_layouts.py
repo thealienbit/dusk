@@ -205,6 +205,21 @@ STATES = [{"id": "a"}, {"id": "b"}]
         (deployment_map, {"zones": [{"nodes": STATES}], "edges": [{"src": "x", "dst": "a"}]}, "unknown src 'x'"),
         (decision_tree, {"root": {"id": "a", "answers": [{"label": "yes", "to": {"id": "a"}}]}}, "used twice"),
         (decision_tree, {"root": {"id": "a", "answers": [{"label": "yes"}]}}, "needs a 'to'"),
+        (er_schema, {"tables": []}, "at least one table"),
+        (er_schema, {"tables": [{"id": "a"}, {"id": "a"}]}, "used twice"),
+        (er_schema, {"tables": [{"id": "a", "col": 1}, {"id": "b"}]}, "two tables at row 0, col 1"),
+        (er_schema, {"tables": [{"id": "a", "fields": [{"name": "x", "typ": "int"}]}]}, r"unknown \['typ'\]"),
+        (er_schema, {"tables": [{"id": "a"}], "relations": [{"src": "a", "dst": "b.id"}]}, "'b.id' is not a table"),
+        (
+            er_schema,
+            {"tables": [{"id": "a", "fields": ["id"]}], "relations": [{"src": "a.idd", "dst": "a"}]},
+            r"no field 'idd'; fields: \['id'\]",
+        ),
+        (
+            er_schema,
+            {"tables": [{"id": "a"}], "relations": [{"src": "a", "dst": "a", "type": "1:n"}]},
+            "unknown type '1:n'",
+        ),
         (timeline, {"periods": [], "lanes": []}, "at least one period"),
         (timeline, {"periods": ["Q1"], "lanes": [{"items": [{"text": "x", "start": 0, "end": 2}]}]}, "from 0 to 1"),
         (timeline, {"periods": ["Q1"], "lanes": [], "milestones": [{"at": 3}]}, "use 0 to 1"),
@@ -243,12 +258,68 @@ def test_er_schema_divider_stays_inside_its_card() -> None:
     assert len(lines) == 2  # no divider without fields
     for name, line in zip(("short", "long"), lines):
         card = d.by_id[name]
-        text = next(e for e in d.els if e.get("containerId") == card["id"])
+        title, fields = [e for e in d.els if e["type"] == "text" and e["groupIds"] == card["groupIds"]]
         assert line["x"] == pytest.approx(card["x"]) and line["width"] == pytest.approx(card["width"])
-        line_h = text["height"] / (text["text"].count("\n") + 1)
-        row = (line["y"] - text["y"]) / line_h
-        assert text["text"].split("\n")[int(row)] == ""  # it crosses the empty line, not the words
-        assert card["groupIds"] == text["groupIds"] == line["groupIds"] != []
+        assert title["y"] + title["height"] < line["y"] < fields["y"]
+        assert card["groupIds"] == line["groupIds"] != []
+
+
+SHOP = [
+    {"id": "users", "fields": [{"name": "id", "type": "uuid", "key": "PK"}, {"name": "email", "type": "text"}]},
+    {"id": "orders", "fields": [{"name": "id", "type": "uuid", "key": "PK"}, {"name": "user_id", "type": "uuid", "key": "FK"}]},
+    {"id": "public.reviews", "fields": ["PK id: int", "stars, user_id (FK)"]},
+]
+
+
+def field_y(d: Diagram, table: str, row: int) -> float:
+    """The middle of a field, read from the text of the last column that has the names."""
+    group = d.by_id[table]["groupIds"]
+    column = next(e for e in d.els if e["type"] == "text" and e["groupIds"] == group and "id" in e["text"].split("\n")[0])
+    return column["y"] + (row + 0.5) * column["height"] / (column["text"].count("\n") + 1)
+
+
+def test_er_schema_links_fields_and_joins_links_to_the_same_field() -> None:
+    relations = [
+        {"src": "orders.user_id", "dst": "users.id", "type": "many-to-one"},
+        {"src": "public.reviews.user_id", "dst": "users.id", "type": "many-to-one"},
+    ]
+    d = draw(er_schema, tables=SHOP, relations=relations)
+    assert_readable(d, ["users", "orders", "public.reviews"])
+    first, second = arrows(d)
+    assert first[0][1] == pytest.approx(field_y(d, "orders", 1), abs=1)
+    assert second[0][1] == pytest.approx(field_y(d, "public.reviews", 1), abs=1)
+    assert first[-1] == pytest.approx(second[-1])
+    assert first[-1][1] == pytest.approx(field_y(d, "users", 0), abs=1)
+
+
+def test_er_schema_shows_fields_in_columns() -> None:
+    d = draw(er_schema, tables=SHOP[:2])
+    group = d.by_id["orders"]["groupIds"]
+    texts = [e for e in d.els if e["type"] == "text" and e["groupIds"] == group]
+    assert [t["text"] for t in texts] == ["ORDERS", "PK\nFK", "id\nuser_id", "uuid\nuuid"]
+    keys, names, types = texts[1:]
+    assert keys["x"] + keys["width"] < names["x"] and names["x"] + names["width"] < types["x"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "symbol_lines", "head"),
+    [(None, 0, "arrow"), ("one-to-one", 2, None), ("many-to-one", 3, None), ("many-to-many", 4, None)],
+)
+def test_er_schema_relation_ends(kind: str | None, symbol_lines: int, head: str | None) -> None:
+    d = draw(er_schema, tables=SHOP[:2], relations=[{"src": "orders", "dst": "users", "type": kind}])
+    dividers = 2
+    assert sum(e["type"] == "line" for e in d.els) == dividers + symbol_lines
+    assert [e["endArrowhead"] for e in d.els if e["type"] == "arrow"] == [head]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_er_schema_relations_go_around_tables(seed: int) -> None:
+    r = random.Random(seed)
+    ids = [f"t{n}" for n in range(r.randint(2, 7))]
+    tables = [{"id": i, "fields": ["id", *(f"f{n}" for n in range(r.randint(1, 6)))]} for i in ids]
+    relations = [{"src": f"{r.choice(ids)}.f0", "dst": f"{r.choice(ids)}.id"} for _ in range(6)]
+    relations += [{"src": r.choice(ids), "dst": r.choice(ids), "label": "owns"}]
+    assert_readable(draw(er_schema, tables=tables, relations=relations), ids)
 
 
 def test_layered_arch_boxes_fill_their_layer() -> None:
