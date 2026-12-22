@@ -299,8 +299,8 @@ class DuskSession:
         self,
         target: str,
         out_path: str | None = None,
-        width: int = 2400,
-        height: int = 1600,
+        width: int | None = None,
+        height: int | None = None,
         font_scale: float = 1.6,
     ) -> dict[str, Any]:
         entry, _ = self.require_active()
@@ -519,7 +519,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         font_scale: float = 1.6,
     ) -> dict[str, Any]:
         """Validate Excalidraw diagram layout (grown boxes, overlapping shapes, elements outside
-        frames) without writing files."""
+        frames, arrows through boxes, text sticking out of boxes) without writing files."""
         return state.diagram_check(name=name, modules=modules, font_scale=font_scale)
 
     @server.tool()
@@ -535,12 +535,12 @@ def build_server(session: DuskSession | None = None) -> Any:
     def diagram_render(
         target: str,
         out_path: str | None = None,
-        width: int = 2400,
-        height: int = 1600,
+        width: int | None = None,
+        height: int | None = None,
         font_scale: float = 1.6,
     ) -> dict[str, Any]:
         """Render a diagram drawing or frame module to PNG using headless Chrome/Chromium
-        for visual inspection."""
+        for visual inspection. Shows the whole drawing, scaled down to fit width and height if given."""
         return state.diagram_render(
             target=target,
             out_path=out_path,

@@ -214,9 +214,11 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "tools: this folder is the exception to editing the vault through `create` and `update`.",
             f'Add the drawing to {paths["manifest"]}, listing its frames in order: '
             '{"<drawing>": ["<module>", ...]}. Keep the entries already there.',
-            'Run diagram_check(name="<drawing>") and fix every problem it lists.',
-            'Run diagram_render(target="<drawing>") and look at the PNG at output_path. The check does not '
-            "catch arrows or labels that cross boxes.",
+            'Run diagram_check(name="<drawing>") and fix every problem it lists. For text_outside_box, use shorter '
+            "text or a wider box, such as table_width in er_schema. For arrow_through_box and label_on_box, move the "
+            "boxes or leave more space between them.",
+            'Run diagram_render(target="<drawing>") and look at the PNG at output_path. It shows the whole drawing. '
+            "The check cannot tell whether arrows are easy to follow. If text is too small, render one module.",
             'Run diagram_build(name="<drawing>"). It refuses to write while layout problems remain.',
         ],
         "rules": [
@@ -236,7 +238,9 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "node": '{"id": str, "text": str, "fill": color, "shape": shape, "dashed": bool, "sw": line width}; '
             "only id and text are needed",
             "edge": '{"src": id, "dst": id, "label": str, "dashed": bool, "color": stroke, "sides": "r,l", '
-            '"label_at": 0.0-1.0}; only src and dst are needed. sides are the exit and entry edges: l, r, t, b',
+            '"label_at": 0.0-1.0}; only src and dst are needed. sides are the exit and entry edges: l, r, t, b. '
+            "In columns_arch and swimlane_flow, arrows go around the boxes and labels find their own place, so "
+            "leave out label_at, and give sides only to force them",
             "legend_items": "[(label, color, shape, dashed), ...]",
         },
         "primitives": {

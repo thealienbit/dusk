@@ -159,7 +159,7 @@ def finalize_frame(
 
 
 def wrap_label(text: str, width_px: float, font_px: int) -> str:
-    """Wrap without the hanging indent, which would push centered lines off center."""
+    """Wrap, and drop spaces around each line, which would push centered lines off center."""
     return "\n".join(line.strip() for line in wrap(text, width_px, font_px).split("\n"))
 
 

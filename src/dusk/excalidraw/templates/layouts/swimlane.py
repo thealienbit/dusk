@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.excalidraw.exlib import Diagram
+from dusk.excalidraw.exlib import Diagram, text_size, wrap
 from dusk.excalidraw.templates.building_blocks import (
+    LABEL_SIZE,
     draw_edges,
     draw_header,
     draw_legend_row,
     finalize_frame,
     fit_height,
+    label_px,
+    wrap_label,
+)
+from dusk.excalidraw.templates.routing import (
+    Placement,
+    Rect,
+    bounds,
+    draw_routes,
+    place_and_route,
+    split_edges,
+    wanted_sides,
 )
 
 
@@ -33,7 +45,10 @@ def swimlane_flow(
     lane_gap: float = 34,
     min_step_h: float = 104,
 ) -> tuple[float, float]:
-    """Build a horizontal swimlane pipeline diagram aligned on a clean column grid."""
+    """Build a horizontal swimlane diagram on a grid, with arrows that go around the steps.
+
+    Gaps widen when the arrows or their labels need room.
+    """
     margin_x = 48.0
     max_col = 0
     normalized_lanes: list[tuple[dict[str, Any], list[tuple[int, dict[str, Any]]]]] = []
@@ -47,34 +62,62 @@ def swimlane_flow(
             placed.append((col, step_def))
         normalized_lanes.append((lane, placed))
 
-    n_cols = max_col + 1
-    steps_area_w = n_cols * step_width + max(0, n_cols - 1) * step_gap + 60
-    total_w = margin_x * 2 + lane_label_w + steps_area_w
+    font_px = round(LABEL_SIZE * d.fs)
+    steps = [step_def for _, placed in normalized_lanes for _, step_def in placed]
+    heights = {
+        st["id"]: fit_height(
+            d,
+            st.get("text", ""),
+            step_width,
+            st.get("h", min_step_h),
+            st.get("shape", "rectangle"),
+            st.get("size", 14),
+        )
+        for st in steps
+    }
+    names = [
+        wrap(lane.get("label", lane.get("id", f"Lane {li + 1}")), (lane_label_w - 30) * d.sp, round(15 * d.fs))
+        for li, lane in enumerate(lanes)
+    ]
 
+    def steps_width(grow: float) -> float:
+        return (max_col + 1) * step_width + max_col * step_gap * grow + 60
+
+    def arrange(grow: float) -> Placement:
+        place = Placement({}, touch_cost=400.0, straight=True, sides=wanted_sides(routed))
+        y = 0.0
+        for (_, placed), name in zip(normalized_lanes, names):
+            lane_h = max([min_step_h, *(heights[st["id"]] for _, st in placed)]) + 56 * grow
+            place.borders.append(Rect(0, y * d.sp, (lane_label_w + steps_width(grow)) * d.sp, lane_h * d.sp))
+            place.keep_clear.append(Rect(18 * d.sp, (y + lane_h / 2 - 14) * d.sp, *text_size(name, round(15 * d.fs))))
+            for col, st in placed:
+                x, h = lane_label_w + 28 + col * (step_width + step_gap * grow), heights[st["id"]] * d.ss
+                place.boxes[st["id"]] = Rect(x * d.sp, (y + lane_h / 2) * d.sp - h / 2, step_width * d.ss, h)
+                if st.get("shape", "rectangle") != "rectangle":
+                    place.one_port.add(st["id"])
+            y += lane_h + lane_gap * grow
+        return place
+
+    routed, others = split_edges(edges or [], heights)
+    between = step_width * (d.sp - d.ss) + step_gap * d.sp
+    labels = [wrap_label(e.get("label") or "", max(between - 50, 200), font_px) for e in routed]
+    place, routes, _ = place_and_route(arrange, routed, [label_px(text, font_px) if text else None for text in labels])
+
+    area = bounds(place, routes)
+    total_w = max(area.w / d.sp, lane_label_w + steps_width(1)) + margin_x * 2
     frame_el = d.frame(frame_id, ox, oy, total_w, 400, frame_name)
-    y = draw_header(d, ox, oy, frame_id, title, subtitle, total_w - margin_x * 2) + 20
+    top = draw_header(d, ox, oy, frame_id, title, subtitle, total_w - margin_x * 2) + 20
+    dx, dy = (ox + margin_x) * d.sp - area.x, top * d.sp - area.y
 
     for li, (lane, placed) in enumerate(normalized_lanes):
-        step_heights = [
-            fit_height(
-                d,
-                st.get("text", ""),
-                step_width,
-                st.get("h", min_step_h),
-                st.get("shape", "rectangle"),
-                st.get("size", 14),
-            )
-            for _, st in placed
-        ]
-        lane_h = max([min_step_h + 56] + [h + 56 for h in step_heights])
-
+        band, name_at = place.borders[li], place.keep_clear[li]
         # Outline-only swimlane band
         d.box(
             f"{frame_id}_lane_{li}",
-            ox + margin_x,
-            y,
-            total_w - margin_x * 2,
-            lane_h,
+            (band.x + dx) / d.sp,
+            (band.y + dy) / d.sp,
+            band.w / d.sp,
+            band.h / d.sp,
             fill="none",
             stroke="grey",
             sw=1,
@@ -82,24 +125,22 @@ def swimlane_flow(
             grow="pos",
         )
         d.text(
-            ox + margin_x + 18,
-            y + lane_h / 2 - 14,
-            lane.get("label", lane.get("id", f"Lane {li + 1}")),
+            (name_at.x + dx) / d.sp,
+            (name_at.y + dy) / d.sp,
+            names[li],
             size=15,
             color=lane.get("color", "dark"),
             w=lane_label_w - 30,
             frame=frame_id,
         )
-
-        for (col, st), sh in zip(placed, step_heights):
-            sx = ox + margin_x + lane_label_w + 28 + col * (step_width + step_gap)
-            sy = y + (lane_h - sh) / 2
+        for _, st in placed:
+            box = place.boxes[st["id"]]
             d.box(
                 st["id"],
-                sx,
-                sy,
+                (box.x + dx) / d.sp,
+                (box.y + dy) / d.sp,
                 step_width,
-                sh,
+                heights[st["id"]],
                 st.get("text", ""),
                 fill=st.get("fill", lane.get("fill", "blue")),
                 shape=st.get("shape", "rectangle"),
@@ -110,11 +151,10 @@ def swimlane_flow(
                 frame=frame_id,
             )
 
-        y += lane_h + lane_gap
+    draw_routes(d, routed, routes, labels, dx, dy, font_px, frame_id)
+    draw_edges(d, others, frame_id)
 
-    draw_edges(d, edges or [], frame_id)
-
-    cur_y = y + 10
+    cur_y = top + area.h / d.sp + lane_gap + 10
     if legend_items:
         cur_y, _ = draw_legend_row(d, ox, cur_y, frame_id, frame_id, legend_items, total_w)
 

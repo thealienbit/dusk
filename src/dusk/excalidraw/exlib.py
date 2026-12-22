@@ -41,6 +41,7 @@ STROKE = {
     "grey": "#868e96",
     "teal": "#0c8599",
 }
+DIGITS = string.digits + string.ascii_uppercase + string.ascii_lowercase
 FONT = 2  # Helvetica
 LINE_H = 1.25
 CHAR_W = 0.5  # avg glyph width / font size (Helvetica)
@@ -49,6 +50,22 @@ WIDTH_FUDGE = 1.12
 
 def _id(n: int = 8) -> str:
     return "".join(random.choice(string.ascii_letters + string.digits) for _ in range(n))
+
+
+def _order_key(n: int) -> str:
+    """Return the key that Excalidraw itself gives the element at place n: a0, a1, ... az, b00, b01, ...
+
+    Its editor adds missing keys when it opens a drawing, and that counts as an edit.
+    """
+    width = 1
+    while n >= len(DIGITS) ** width:
+        n -= len(DIGITS) ** width
+        width += 1
+    key = ""
+    for _ in range(width):
+        n, digit = divmod(n, len(DIGITS))
+        key = DIGITS[digit] + key
+    return string.ascii_lowercase[width - 1] + key
 
 
 def _base(t: str, x: float, y: float, w: float, h: float, **kw: Any) -> dict[str, Any]:
@@ -120,7 +137,7 @@ def wrap(text: str, width_px: float, size: float) -> str:
                 cur = cand
             else:
                 out.append(cur)
-                cur = indent + "  " + word
+                cur = indent + word
         out.append(cur)
     return "\n".join(out)
 
@@ -442,7 +459,7 @@ class Diagram:
             "type": "excalidraw",
             "version": 2,
             "source": "https://github.com/zsviczian/obsidian-excalidraw-plugin/releases/tag/2.25.3",
-            "elements": self.els,
+            "elements": [{**e, "index": _order_key(n)} for n, e in enumerate(self.els)],
             "appState": {
                 "gridSize": 20,
                 "gridStep": 5,

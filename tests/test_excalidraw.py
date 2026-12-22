@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from dusk.core.vault import VaultError
+from dusk.excalidraw import runner
 from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_layout
-from dusk.excalidraw.exlib import Diagram
+from dusk.excalidraw.exlib import Diagram, wrap
 from dusk.excalidraw.reader import load_excalidraw_scene
 from dusk.excalidraw.runner import build_diagrams, check_diagrams, discover_diagrams
 from dusk.excalidraw.templates import (
@@ -99,6 +101,97 @@ def test_diagram_direct_primitives() -> None:
     md = d.render_md()
     assert "# Excalidraw Data" in md
     assert "```json" in md
+
+
+def _problems(d: Diagram) -> list[tuple[str, str | None, str | None]]:
+    return [(p.kind, p.element, p.other) for p in check_layout(d)]
+
+
+def _row(*names: str, shape: str = "rectangle") -> Diagram:
+    d = Diagram()
+    d.frame("f", 0, 0, 1600, 600, "Demo")
+    for n, name in enumerate(names):
+        d.box(name, 50 + 400 * n, 200, 200, 100, name, shape=shape, frame="f")
+    return d
+
+
+@pytest.mark.parametrize("frame", ["f", None])
+def test_check_finds_arrows_through_boxes(frame: str | None) -> None:
+    d = _row("a", "b", "c")
+    d.arrow("a", "b", frame=frame)
+    d.arrow("a", "c", sides="b,b", via=[(150, 400), (950, 400)], frame=frame)
+    assert _problems(d) == []
+    d.arrow("a", "c", frame=frame)
+    assert _problems(d) == [("arrow_through_box", "a -> c", "b")]
+
+
+@pytest.mark.parametrize(("shape", "hits"), [("rectangle", 1), ("ellipse", 0), ("diamond", 0)])
+def test_check_knows_the_real_shape_of_a_box(shape: str, hits: int) -> None:
+    d = _row("a", "b", "c", shape=shape)
+    d.arrow("a", "c", sides="t,t", via=[(150, 150), (420, 250), (490, 180), (950, 150)], frame="f")  # cuts a corner
+    assert [p for p in _problems(d) if p[2] == "b"] == [("arrow_through_box", "a -> c", "b")] * hits
+
+
+def test_check_finds_text_and_labels_in_the_wrong_place() -> None:
+    d = _row("a", "b")
+    d.text(60, 210, "fits", frame="f")
+    d.text(200, 260, "too long for the box", frame="f")
+    d.arrow("a", "b", label="x", label_dx=180, frame="f")
+    assert _problems(d) == [("text_outside_box", "too long for the box", "a"), ("label_on_box", "x", "b")]
+
+
+def test_check_finds_a_table_too_narrow_for_its_types() -> None:
+    tables = [{"id": "t", "fields": [{"name": "created_at", "type": "timestamp_with_time_zone_and_some_more_words"}]}]
+    for width, kinds in ((460, ["text_outside_box"]), (900, [])):
+        d = Diagram(sp=DEFAULT_SP, ss=DEFAULT_SS, fs=DEFAULT_FS)
+        er_schema(d, 0, 0, title="T", tables=tables, table_width=width)
+        assert [kind for kind, _, _ in _problems(d)] == kinds
+
+
+def test_wrapped_lines_keep_only_the_indent_of_the_text() -> None:
+    assert wrap("one two three", 40, 10) == "one two\nthree"
+    assert wrap("  one two\nthree", 30, 10) == "  one\n  two\nthree"
+
+
+def test_elements_have_the_order_keys_that_the_editor_would_add() -> None:
+    d = Diagram()
+    for _ in range(62 + 62 * 62 + 2):
+        d.text(0, 0, "x")
+    keys = [e["index"] for e in d.scene()["elements"]]
+    assert [keys[n] for n in (0, 9, 10, 61, 62, 63, 3905, 3906, 3907)] == (
+        ["a0", "a9", "aA", "az", "b00", "b01", "bzz", "c000", "c001"]
+    )
+    assert keys == sorted(keys)
+    assert json.loads(d.render_md().split("```json")[1].split("```")[0])["elements"][1]["index"] == "a1"
+
+
+@pytest.mark.parametrize(
+    ("asked", "size", "scale", "hint"),
+    [
+        ({}, (1840, 821), 1.0, False),  # the frame, 10 pixels around it, and its name on top
+        ({"width": 920}, (920, 411), 0.5, True),
+        ({"width": 5000, "height": 401}, (900, 401), 0.489, True),
+    ],
+)
+def test_render_shows_the_whole_drawing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: dict, size: tuple[int, int], scale: float, hint: bool
+) -> None:
+    monkeypatch.setenv("DUSK_HOME", str(tmp_path / "home"))
+    vault_root = init_project(Registry(), name="viz", init_git=False, auto_detect_source=False).project.vault_path
+    _write_sample_module(vault_root / "_meta" / "diagrams")
+    commands = []
+
+    def fake_chrome(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        (tmp_path / "out.png").write_bytes(b"png")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(runner, "find_chrome", lambda: "chrome")
+    monkeypatch.setattr(runner.subprocess, "run", fake_chrome)
+    result = runner.render_diagram(vault_root, "architecture", tmp_path / "out.png", **asked)
+    assert (result["width"], result["height"]) == size
+    assert result["scale"] == pytest.approx(scale, abs=0.001) and ("hint" in result) == hint
+    assert f"--window-size={size[0]},{size[1]}" in commands[0]
 
 
 def test_high_level_templates_pass_layout_checks_without_overlaps() -> None:

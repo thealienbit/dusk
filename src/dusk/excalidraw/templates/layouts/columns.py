@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.excalidraw.exlib import Diagram
+from dusk.excalidraw.exlib import Diagram, text_size
 from dusk.excalidraw.templates.building_blocks import (
+    LABEL_SIZE,
     draw_edges,
     draw_header,
     draw_legend_row,
     finalize_frame,
     fit_height,
+    label_px,
+    wrap_label,
+)
+from dusk.excalidraw.templates.routing import (
+    Placement,
+    Rect,
+    bounds,
+    draw_routes,
+    place_and_route,
+    split_edges,
+    wanted_sides,
 )
 
 
@@ -34,80 +46,101 @@ def columns_arch(
     min_node_h: float = 110,
     align: str = "top",
 ) -> tuple[float, float]:
-    """Build a left-to-right column architecture diagram with automatic spacing.
+    """Build a left-to-right column architecture diagram, with arrows that go around the boxes.
+
+    Gaps widen when the arrows or their labels need room.
 
     Each column dict: {"title": "CLIENTS", "nodes": [{"id", "text", "fill", "shape", ...}]}
     Optional `foundation`: {"id": "found", "text": "...", "fill": "grey"}
     """
-    n_cols = max(1, len(columns))
     margin_x = 48.0
-    est_w = margin_x * 2 + n_cols * col_width + (n_cols - 1) * col_gap
-    frame_el = d.frame(frame_id, ox, oy, est_w, 400, frame_name)
-
-    content_w = est_w - margin_x * 2
-    y_start = draw_header(d, ox, oy, frame_id, title, subtitle, content_w) + 18
-
-    # Precompute node heights per column
-    col_heights: list[tuple[list[float], float]] = []
-    max_col_h = 0.0
-    for col in columns:
-        heights: list[float] = []
-        for node in col.get("nodes", []):
-            shape = node.get("shape", "rectangle")
-            size = node.get("size", 14)
-            h = fit_height(d, node.get("text", ""), col_width, node.get("h", min_node_h), shape, size)
-            heights.append(h)
-        total = sum(heights) + max(0, len(heights) - 1) * row_gap
-        col_heights.append((heights, total))
-        max_col_h = max(max_col_h, total)
-
-    node_col_index: dict[str, int] = {}
-    body_top = y_start + 38
-    for ci, col in enumerate(columns):
-        cx = ox + margin_x + ci * (col_width + col_gap)
-        if col.get("title"):
-            d.text(cx, y_start, col["title"], size=14, color=col.get("color", "grey"), frame=frame_id)
-        heights, total = col_heights[ci]
-        cy = body_top + ((max_col_h - total) / 2 if align == "center" else 0.0)
-        for node, nh in zip(col.get("nodes", []), heights):
-            node_col_index[node["id"]] = ci
-            d.box(
-                node["id"],
-                cx,
-                cy,
-                col_width,
-                nh,
-                node.get("text", ""),
-                fill=node.get("fill", "blue"),
-                shape=node.get("shape", "rectangle"),
-                size=node.get("size", 14),
-                dashed=bool(node.get("dashed", False)),
-                stroke=node.get("stroke", "dark"),
-                sw=node.get("sw", 1),
-                align=node.get("align", "center"),
-                valign=node.get("valign", "middle"),
-                frame=frame_id,
-            )
-            cy += nh + row_gap
-
-    cur_y = body_top + max_col_h + 44
-
-    if foundation:
-        fw = content_w
-        fh = fit_height(
+    title_h = 38.0
+    font_px = round(LABEL_SIZE * d.fs)
+    n_cols = max(1, len(columns))
+    least_w = margin_x * 2 + n_cols * col_width + (n_cols - 1) * col_gap
+    heights = {
+        node["id"]: fit_height(
             d,
-            foundation.get("text", ""),
-            fw,
-            foundation.get("h", 96),
-            "rectangle",
-            foundation.get("size", 14),
+            node.get("text", ""),
+            col_width,
+            node.get("h", min_node_h),
+            node.get("shape", "rectangle"),
+            node.get("size", 14),
         )
+        for col in columns
+        for node in col.get("nodes", [])
+    }
+    base_id = foundation.get("id", f"{frame_id}_foundation") if foundation else ""
+
+    def arrange(grow: float) -> Placement:
+        place = Placement({}, touch_cost=400.0, straight=True)
+        totals = [
+            sum(heights[node["id"]] for node in col.get("nodes", []))
+            + max(0, len(col.get("nodes", [])) - 1) * row_gap * grow
+            for col in columns
+        ]
+        tallest = max(totals, default=0.0)
+        for ci, (col, total) in enumerate(zip(columns, totals)):
+            x = ci * (col_width + col_gap * grow)
+            if col.get("title"):
+                tw, th = text_size(col["title"], round(14 * d.fs))
+                place.keep_clear.append(Rect(x * d.sp, 0, tw, th))
+            y = title_h + ((tallest - total) / 2 if align == "center" else 0.0)
+            for node in col.get("nodes", []):
+                h = heights[node["id"]]
+                place.boxes[node["id"]] = Rect(x * d.sp, y * d.sp, col_width * d.ss, h * d.ss)
+                if node.get("shape", "rectangle") != "rectangle":
+                    place.one_port.add(node["id"])
+                y += h + row_gap * grow
+        if foundation:
+            w = n_cols * col_width + (n_cols - 1) * col_gap * grow
+            h = fit_height(d, foundation.get("text", ""), w, foundation.get("h", 96), "rectangle", foundation.get("size", 14))
+            place.boxes[base_id] = Rect(0, (title_h + tallest + 44 * grow) * d.sp, w * d.sp, h * d.sp)
+        place.sides = wanted_sides(routed)
+        return place
+
+    routed, others = split_edges(edges or [], {*heights, base_id} - {""})
+    between = col_width * (d.sp - d.ss) + col_gap * d.sp
+    labels = [wrap_label(e.get("label") or "", between - 50, font_px) for e in routed]
+    place, routes, _ = place_and_route(arrange, routed, [label_px(text, font_px) if text else None for text in labels])
+
+    area = bounds(place, routes)
+    total_w = max(margin_x * 2 + area.w / d.sp, least_w)
+    frame_el = d.frame(frame_id, ox, oy, total_w, 400, frame_name)
+    top = draw_header(d, ox, oy, frame_id, title, subtitle, total_w - margin_x * 2) + 18
+    dx, dy = (ox + margin_x) * d.sp - area.x, top * d.sp - area.y
+
+    titled = [col for col in columns if col.get("title")]
+    for col, spot in zip(titled, place.keep_clear):
+        x, y = (spot.x + dx) / d.sp, (spot.y + dy) / d.sp
+        d.text(x, y, col["title"], size=14, color=col.get("color", "grey"), frame=frame_id)
+    for node in [node for col in columns for node in col.get("nodes", [])]:
+        box = place.boxes[node["id"]]
         d.box(
-            foundation.get("id", f"{frame_id}_foundation"),
-            ox + margin_x,
-            cur_y,
-            fw,
-            fh,
+            node["id"],
+            (box.x + dx) / d.sp,
+            (box.y + dy) / d.sp,
+            col_width,
+            heights[node["id"]],
+            node.get("text", ""),
+            fill=node.get("fill", "blue"),
+            shape=node.get("shape", "rectangle"),
+            size=node.get("size", 14),
+            dashed=bool(node.get("dashed", False)),
+            stroke=node.get("stroke", "dark"),
+            sw=node.get("sw", 1),
+            align=node.get("align", "center"),
+            valign=node.get("valign", "middle"),
+            frame=frame_id,
+        )
+    if foundation:
+        box = place.boxes[base_id]
+        d.box(
+            base_id,
+            (box.x + dx) / d.sp,
+            (box.y + dy) / d.sp,
+            box.w / d.sp,
+            box.h / d.sp,
             foundation.get("text", ""),
             fill=foundation.get("fill", "grey"),
             stroke=foundation.get("stroke", "dark"),
@@ -117,23 +150,12 @@ def columns_arch(
             frame=frame_id,
             grow="pos",
         )
-        cur_y += fh + 42
 
-    # Connect edges with column-aware defaults
-    for edge in edges or []:
-        src, dst = edge["src"], edge["dst"]
-        if src not in d.by_id or dst not in d.by_id:
-            continue
-        sides = edge.get("sides")
-        if sides is None and src in node_col_index and dst in node_col_index:
-            sc, dc = node_col_index[src], node_col_index[dst]
-            if sc < dc:
-                sides = "r,l"
-            elif sc > dc:
-                sides = "l,r"
-        draw_edges(d, [{**edge, "sides": sides}], frame_id)
+    draw_routes(d, routed, routes, labels, dx, dy, font_px, frame_id)
+    draw_edges(d, others, frame_id)
 
+    cur_y = top + area.h / d.sp + 42
     if legend_items:
-        cur_y, _ = draw_legend_row(d, ox, cur_y, frame_id, frame_id, legend_items, est_w)
+        cur_y, _ = draw_legend_row(d, ox, cur_y, frame_id, frame_id, legend_items, total_w)
 
-    return finalize_frame(d, frame_el, ox, oy, est_w, cur_y, mod)
+    return finalize_frame(d, frame_el, ox, oy, total_w, cur_y, mod)

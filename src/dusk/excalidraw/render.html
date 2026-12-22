@@ -30,13 +30,15 @@
           },
           files: {}
         });
+        for (const side of ['width', 'height']) svg.setAttribute(side, parseFloat(svg.getAttribute(side)) * SCALE);
+        svg.style.display = 'block';
         document.getElementById('out').appendChild(svg);
         await Promise.all(live.map(({ fill, border, html }) => new Promise((loaded) => {
           const box = svg.querySelector(`[fill="${fill}"]`).getBoundingClientRect();
           const page = document.createElement('iframe');
           page.setAttribute('sandbox', '');
           page.style.cssText = `position:absolute;border:0;outline:1px solid ${border};left:${box.left + scrollX}px;top:${box.top + scrollY}px;` +
-            `width:${box.width}px;height:${box.height}px`;
+            `width:${box.width / SCALE}px;height:${box.height / SCALE}px;transform-origin:0 0;transform:scale(${SCALE})`;
           page.onload = loaded;
           page.srcdoc = html;
           document.body.appendChild(page);

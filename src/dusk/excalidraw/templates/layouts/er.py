@@ -213,7 +213,7 @@ def er_schema(
         for row in range(max(row_h) + 1):
             row_y[row] = y
             y += row_h.get(row, 110 * d.ss) + row_gap * d.sp * grow
-        place = Placement({}, touch_cost=400.0, level_gap=0.0)
+        place = Placement({}, touch_cost=1200.0, level_gap=0.0)
         for t in shown.values():
             place.boxes[t.id] = Rect(t.col * (table_width + col_gap * grow) * d.sp, row_y[t.row], t.w, t.h)
         for n, pair in enumerate(ends):

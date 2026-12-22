@@ -699,7 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dl.add_argument("project", nargs="?")
     p_dl.set_defaults(func=_cmd_diagram)
 
-    p_dc = dsub.add_parser("check", help="Validate diagram layout for overlaps and frame bounds")
+    p_dc = dsub.add_parser("check", help="Find overlaps, arrows through boxes, and text or boxes that stick out")
     p_dc.add_argument("project", nargs="?")
     p_dc.add_argument("name", nargs="?")
     p_dc.add_argument("--modules", nargs="*")
@@ -714,8 +714,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("project")
     p_dr.add_argument("target")
     p_dr.add_argument("--out")
-    p_dr.add_argument("--width", type=int, default=2400)
-    p_dr.add_argument("--height", type=int, default=1600)
+    p_dr.add_argument("--width", type=int, help="Scale the picture down to at most this width")
+    p_dr.add_argument("--height", type=int, help="Scale the picture down to at most this height")
     p_dr.set_defaults(func=_cmd_diagram)
 
     # ui

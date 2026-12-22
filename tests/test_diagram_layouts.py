@@ -9,11 +9,13 @@ import pytest
 
 from dusk.core.vault import VaultError
 from dusk.excalidraw import (
+    columns_arch,
     decision_tree,
     deployment_map,
     er_schema,
     layered_arch,
     state_machine,
+    swimlane_flow,
     timeline,
 )
 from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_layout
@@ -54,7 +56,7 @@ def passes_through(points: list[tuple[float, float]], box: dict[str, Any]) -> bo
 
 
 def assert_readable(d: Diagram, ids: list[str]) -> None:
-    """The layout check does not look at arrows or labels, so look at them here."""
+    """Look at arrows and labels here too, more strictly than the layout check does."""
     assert check_layout(d) == []
     boxes = [d.by_id[i] for i in ids]
     for path in arrows(d):
@@ -320,6 +322,67 @@ def test_er_schema_relations_go_around_tables(seed: int) -> None:
     relations = [{"src": f"{r.choice(ids)}.f0", "dst": f"{r.choice(ids)}.id"} for _ in range(6)]
     relations += [{"src": r.choice(ids), "dst": r.choice(ids), "label": "owns"}]
     assert_readable(draw(er_schema, tables=tables, relations=relations), ids)
+
+
+def same_line_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> float:
+    """The smallest gap between two paths where they run on one straight line. Below 0, they overlap."""
+    gaps = [float("inf")]
+    for p, q in zip(a, a[1:]):
+        for r, s in zip(b, b[1:]):
+            for along, across in ((0, 1), (1, 0)):
+                if max(abs(p[across] - v[across]) for v in (q, r, s)) < 0.5:
+                    gaps.append(max(min(p[along], q[along]), min(r[along], s[along]))
+                                - min(max(p[along], q[along]), max(r[along], s[along])))  # fmt: skip
+    return min(gaps)
+
+
+@pytest.mark.parametrize("seed", (6, 8, 9, 13, 15, 16))
+def test_er_schema_unrelated_links_do_not_look_joined(seed: int) -> None:
+    r = random.Random(seed)
+    ids = [f"t{n}" for n in range(9)]
+    tables = [{"id": i, "fields": ["id", *(f"f{n}" for n in range(5))]} for i in ids]
+    relations = [{"src": f"{r.choice(ids)}.f{r.randrange(5)}", "dst": f"{r.choice(ids)}.id"} for _ in range(14)]
+    paths = arrows(draw(er_schema, tables=tables, relations=relations))
+    for n, (path, link) in enumerate(zip(paths, relations)):
+        for other, other_link in zip(paths[:n], relations):
+            if not {link["src"], link["dst"]} & {other_link["src"], other_link["dst"]}:
+                assert same_line_gap(path, other) > 20
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_columns_and_lanes_arrows_go_around_boxes(seed: int) -> None:
+    r = random.Random(seed)
+    ids = [f"n{n}" for n in range(r.randint(4, 12))]
+    edges = random_edges(r, ids)
+    nodes = [{"id": i, "text": r.choice(["Short", "Two\nlines", "Text that wraps over a few lines in its box"])} for i in ids]
+    columns = [{"title": f"COLUMN {n}", "nodes": nodes[n::3]} for n in range(3)]
+    d = draw(columns_arch, columns=columns, edges=edges, foundation={"id": "base", "text": "Base"})
+    assert len(arrows(d)) == len(edges)
+    assert_readable(d, [*ids, "base"])
+    lanes = [{"label": f"Lane {n}", "steps": nodes[n::3]} for n in range(3)]
+    d = draw(swimlane_flow, lanes=lanes, edges=edges)
+    assert len(arrows(d)) == len(edges)
+    assert_readable(d, ids)
+
+
+def test_columns_and_lanes_keep_what_an_edge_asks_for() -> None:
+    nodes = [{"id": "a", "text": "One line"}, {"id": "b", "text": "Three\nlines\nof text"}]
+    edges = [
+        {"src": "a", "dst": "b", "label": "goes"},
+        {"src": "a", "dst": "b", "sides": "b,b", "head": None, "tail": "arrow"},
+        {"src": "a", "dst": "b", "via": [(300, 900)]},
+        {"src": "a", "dst": "typo"},
+    ]
+    columns = {"columns": [{"nodes": [node]} for node in nodes]}
+    for layout, content in ((columns_arch, columns), (swimlane_flow, {"lanes": [{"label": "L", "steps": nodes}]})):
+        d = draw(layout, **content, edges=edges)
+        level, below, own_path = arrows(d)
+        assert len(level) == 2 and level[0][1] == pytest.approx(level[1][1])  # no small step between the boxes
+        assert below[0][1] == pytest.approx(d.by_id["a"]["y"] + d.by_id["a"]["height"])
+        assert below[-1][1] == pytest.approx(d.by_id["b"]["y"] + d.by_id["b"]["height"])
+        assert len(own_path) == 3
+        heads = [(e["startArrowhead"], e["endArrowhead"]) for e in d.els if e["type"] == "arrow"]
+        assert heads == [(None, "arrow"), ("arrow", None), (None, "arrow")]
 
 
 def test_layered_arch_boxes_fill_their_layer() -> None:

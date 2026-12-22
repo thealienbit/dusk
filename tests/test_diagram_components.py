@@ -122,7 +122,11 @@ def test_live_html_keeps_css_pixels_takes_arrows_and_is_checked(ui: Path) -> Non
 
     d.html("over", 100, 100, 390, 200, "components/button", {"label": "C"}, frame="F")
     d.html("out", 800, 300, 390, 200, "components/button", {"label": "D"}, frame="F")
-    assert [(p.kind, p.element, p.other) for p in check_layout(d)] == [("overlap", "one", "over"), ("outside_frame", "out", "F")]
+    assert [(p.kind, p.element, p.other) for p in check_layout(d)] == [
+        ("overlap", "one", "over"),
+        ("outside_frame", "out", "F"),
+        ("arrow_through_box", "one -> two", "over"),
+    ]
 
 
 def test_live_html_needs_a_ui_folder() -> None:

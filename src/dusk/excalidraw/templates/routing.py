@@ -11,7 +11,7 @@ from __future__ import annotations
 import heapq
 import itertools
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -23,9 +23,12 @@ STUB = 36.0  # straight run at each end, long enough for the arrowhead
 TRACK = 18.0  # distance between neighbouring arrows
 CLEAR = 20.0  # no arrow comes closer to a box than this
 BEND, CROSS = 80.0, 60.0
+BLOCK = 300.0  # for passing right in front of a spot where another arrow has to start or end
 SHARE = 50000.0  # running on top of another arrow is worse than any detour
 SPREAD = 60.0  # wide spaces get a line at least this often
 GROW = (1.0, 1.3, 1.7, 2.2, 3.0)
+MEET = 40.0  # two arrows on one straight line look like a single one when the gap is smaller than this
+UNCLEAR = 10  # how bad that is, on the scale of the next line
 SERIOUS = 100  # an unreadable label or a doubled arrow, against 1 for a label that hides part of an arrow
 STEPS = ((1, 0), (0, 1), (-1, 0), (0, -1))  # right, down, left, up
 SIDES = {"r": 0, "b": 1, "l": 2, "t": 3}
@@ -64,6 +67,8 @@ class Placement:
     level_gap: float = TRACK  # moves a second arrow from one spot up or down; 0 keeps each exactly level instead
     joins: dict[int, frozenset[str]] = field(default_factory=dict)  # edges with a name in common may share a line
     touch_cost: float = 0.0  # for a corner on another arrow, where it is unclear which arrow goes where
+    straight: bool = False  # arrows may also leave a box level with the other one, to avoid a small step
+    sides: dict[int, tuple[str, str]] = field(default_factory=dict)  # edge number: sides to leave and arrive at
 
 
 @dataclass
@@ -99,7 +104,9 @@ class _Grid:
         self.used: dict[tuple[int, int, int], list[frozenset[str]]] = {}
         self.visited: dict[tuple[int, int], list[frozenset[str]]] = {}
         self.corners: dict[Point, list[frozenset[str]]] = {}
+        self.ahead: dict[tuple[int, int, int], list[frozenset[str]]] = {}  # (x, y, way): who runs there in line
         self.ports_used: dict[tuple[str, str, float], list[frozenset[str]]] = {}
+        self.exits: dict[tuple[int, int], list[frozenset[str]]] = {}  # spots in front of the boxes: who needs them
         self.names: frozenset[str] = frozenset()  # of the arrow being routed
 
     @staticmethod
@@ -162,12 +169,21 @@ class _Grid:
         """Whether an arrow that this one may not join is there."""
         return users is not None and any(self.names.isdisjoint(names) for names in users)
 
-    def ports(self, box: str) -> list[_Port]:
+    def _level_parts(self, box: str, other: str, side: str) -> list[float]:
+        """Return how far along a side the usual spots of the other box are, if they are level with this side."""
+        a, b = self.place.boxes[box], self.place.boxes[other]
+        start, size, from_, length = (a.y, a.h, b.y, b.h) if side in "lr" else (a.x, a.w, b.x, b.w)
+        spots = [from_ + length * part for part in ((0.5,) if other in self.place.one_port else (0.5, 0.25, 0.75))]
+        return [(spot - start) / size for spot in spots if start + CLEAR <= spot <= start + size - CLEAR]
+
+    def ports(self, box: str, other: str) -> list[_Port]:
         r = self.place.boxes[box]
         single = box in self.place.one_port
+        usual = (0.5,) if single else (0.5, 0.25, 0.75)
         found = []
         for side in SIDES:
-            for part in (0.5,) if single else (0.5, 0.25, 0.75):
+            more = self._level_parts(box, other, side) if self.place.straight and not single and box != other else []
+            for part in (*usual, *more):
                 at, cost = part, 0.0 if part == 0.5 else 30.0
                 if side in "lr":
                     line = self.ys[self._nearest(self.ys, r.y + r.h * at)]
@@ -175,6 +191,8 @@ class _Grid:
                         at = (line - r.y) / r.h
                 if self._taken(self.ports_used.get((box, side, at))):
                     cost += 150.0 if single else SHARE
+                elif more and self._is_near_used(box, side, at):
+                    cost += SHARE
                 if side in "tb":
                     point = (r.x + r.w * at, r.y if side == "t" else r.y + r.h)
                     out = point[1] + (-STUB if side == "t" else STUB)
@@ -183,10 +201,21 @@ class _Grid:
                     point = (r.x if side == "l" else r.x + r.w, r.y + r.h * at)
                     out = point[0] + (-STUB if side == "l" else STUB)
                     node = (self._nearest(self.xs, out), self._nearest(self.ys, point[1]))
+                if self._taken(self.exits.get(node)):
+                    cost += BLOCK
                 end = Rect(self.xs[node[0]], self.ys[node[1]], 0, 0)
                 if not any(end.overlaps(k.grown(4.0)) for k in self.place.keep_clear):
                     found.append(_Port(side, at, point, node, cost))
         return found
+
+    def _is_near_used(self, box: str, side: str, at: float) -> bool:
+        r = self.place.boxes[box]
+        size = r.h if side in "lr" else r.w
+        return any(
+            abs(used - at) * size < TRACK and self._taken(names)
+            for (name, used_side, used), names in self.ports_used.items()
+            if (name, used_side) == (box, side)
+        )
 
     def ports_level_with(self, box: str, spot: Point) -> list[_Port]:
         """Return the ports left and right of a spot in the box, and just above and below those."""
@@ -206,6 +235,13 @@ class _Grid:
                 found.setdefault((side, at), _Port(side, at, (x, line), node, cost))
         return list(found.values())
 
+    def keep_exits(self, edges: list[dict[str, Any]]) -> None:
+        """Note the spots that arrows with a fixed height need, so that others leave them free."""
+        for spots, end in ((self.place.starts, "src"), (self.place.ends, "dst")):
+            for n, spot in spots.items():
+                for port in self.ports_level_with(edges[n][end], spot):
+                    self.exits.setdefault(port.node, []).append(self.place.joins.get(n, frozenset()))
+
     def _step(self, x: int, y: int, way: int) -> tuple[int, int, tuple[int, int, int], float] | None:
         dx, dy = STEPS[way]
         nx, ny = x + dx, y + dy
@@ -220,19 +256,46 @@ class _Grid:
             cost += SHARE
         if self._taken(self.visited.get((nx, ny))):
             cost += CROSS
+        if self._taken(self.exits.get((nx, ny))):
+            cost += BLOCK
         return nx, ny, key, cost
 
-    def _touch(self, x: int, y: int, turns: bool) -> float:
+    def _touch(self, x: int, y: int, way: int, new_way: int) -> float:
         """Return the cost of a corner on another arrow. Two arrows that go straight across are fine."""
+        if not self.place.touch_cost:
+            return 0.0
+        turns = way != new_way
         others = self.visited.get((x, y)) if turns else self.corners.get((self.xs[x], self.ys[y]))
-        return self.place.touch_cost if self._taken(others) else 0.0
+        unclear = self._taken(others) or (turns and self._meets(x, y, way, new_way))
+        return self.place.touch_cost if unclear else 0.0
 
-    def find(self, src: str, dst: str, n: int) -> tuple[Route, bool]:
-        """Return the best path for edge `n`, and whether it had to run on top of another one."""
+    def _meets(self, x: int, y: int, way: int, new_way: int) -> bool:
+        """Whether another arrow goes on where this one turns off, or came from where it turns to.
+
+        Both then look like one straight line that has a branch.
+        """
+        return self._taken(self.ahead.get((x, y, way))) or self._taken(self.ahead.get((x, y, (new_way + 2) % 4)))
+
+    def _note_ahead(self, x: int, y: int, way: int) -> None:
+        """Note at every spot up to MEET before this one, in line with it, that an arrow goes on from here."""
+        dx, dy = STEPS[way]
+        start_x, start_y = self.xs[x], self.ys[y]
+        while 0 <= x < len(self.xs) and 0 <= y < len(self.ys):
+            if abs(self.xs[x] - start_x) + abs(self.ys[y] - start_y) >= MEET:
+                break
+            self.ahead.setdefault((x, y, way), []).append(self.names)
+            x, y = x - dx, y - dy
+
+    def find(self, src: str, dst: str, n: int) -> tuple[Route, int]:
+        """Return the best path for edge `n`, and how bad it is: 0 if it is clear which way it goes."""
         self.names = self.place.joins.get(n, frozenset())
         start, end_at = self.place.starts.get(n), self.place.ends.get(n)
-        starts = self.ports(src) if start is None else self.ports_level_with(src, start)
-        goals = self.ports(dst) if end_at is None else self.ports_level_with(dst, end_at)
+        starts = self.ports(src, dst) if start is None else self.ports_level_with(src, start)
+        goals = self.ports(dst, src) if end_at is None else self.ports_level_with(dst, end_at)
+        if n in self.place.sides:
+            leave, arrive = self.place.sides[n]
+            starts = [port for port in starts if port.side == leave] or starts
+            goals = [port for port in goals if port.side == arrive] or goals
         target = self.place.boxes[dst].grown(STUB + TRACK)
         at_goal: dict[tuple[int, int], list[_Port]] = {}
         for port in goals:
@@ -265,7 +328,7 @@ class _Grid:
                 inward = (SIDES[port.side] + 2) % 4
                 if (inward - way) % 4 == 2 or (first and (first.side, first.at) == (port.side, port.at)):
                     continue
-                total = cost + port.cost + (BEND if inward != way else 0.0) + self._touch(x, y, inward != way)
+                total = cost + port.cost + (BEND if inward != way else 0.0) + self._touch(x, y, way, inward)
                 end = ("end", port)
                 if total < best.get(end, float("inf")):
                     best[end], came[end] = total, (state, port)
@@ -276,7 +339,7 @@ class _Grid:
                 if step is None:
                     continue
                 nx, ny, _, extra = step
-                total = cost + extra + (BEND if turn else 0.0) + self._touch(x, y, turn != 0)
+                total = cost + extra + (BEND if turn else 0.0) + self._touch(x, y, way, new_way)
                 new = (nx, ny, new_way, first)
                 if total < best.get(new, float("inf")):
                     best[new], came[new] = total, (state, None)
@@ -285,7 +348,7 @@ class _Grid:
 
     def _finish(
         self, src: str, dst: str, end: tuple[Any, ...], came: dict[tuple[Any, ...], tuple[Any, ...]]
-    ) -> tuple[Route, bool]:
+    ) -> tuple[Route, int]:
         state, last = came[end]
         nodes = []
         while True:
@@ -296,14 +359,22 @@ class _Grid:
                 break
             state = before
         nodes.reverse()
+        ways = [SIDES[first.side], *(_way(a, b) for a, b in zip(nodes, nodes[1:])), (SIDES[last.side] + 2) % 4]
+        unclear = sum(self._touch(*node, *turn) > 0 for node, turn in zip(nodes, zip(ways, ways[1:])))
         shared = False
         for (ax, ay), (bx, by) in zip(nodes, nodes[1:]):
             key = (min(ax, bx), min(ay, by), 0 if ay == by else 1)
             shared = shared or self._taken(self.used.get(key))
             self.used.setdefault(key, []).append(self.names)
+            if self.place.touch_cost:
+                way = _way((ax, ay), (bx, by))
+                self._note_ahead(ax, ay, way)
+                self._note_ahead(bx, by, (way + 2) % 4)
         for node in nodes:
             self.visited.setdefault(node, []).append(self.names)
         for box, port in ((src, first), (dst, last)):
+            if self.place.touch_cost:
+                self._note_ahead(*port.node, (SIDES[port.side] + 2) % 4)
             key = (box, port.side, port.at)
             shared = shared or (box not in self.place.one_port and self._taken(self.ports_used.get(key)))
             self.ports_used.setdefault(key, []).append(self.names)
@@ -311,7 +382,25 @@ class _Grid:
         corners = _corners(points)
         for corner in corners[1:-1]:
             self.corners.setdefault(corner, []).append(self.names)
-        return Route(corners, f"{first.side}:{first.at},{last.side}:{last.at}"), shared
+        return Route(corners, f"{first.side}:{first.at},{last.side}:{last.at}"), SERIOUS * shared + UNCLEAR * unclear
+
+
+def _way(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return STEPS.index(((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1])))
+
+
+def split_edges(edges: list[dict[str, Any]], boxes: Container[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the edges to route between these boxes, and the others.
+
+    The others have a path of their own in `via`, or an end that is not one of the boxes.
+    """
+    routed = [e for e in edges if e["src"] in boxes and e["dst"] in boxes and not e.get("via")]
+    return routed, [e for e in edges if e not in routed]
+
+
+def wanted_sides(edges: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
+    """Return the sides that edges ask for, such as "r,l", by edge number."""
+    return {n: tuple(s.strip()[0] for s in e["sides"].split(",")) for n, e in enumerate(edges) if e.get("sides")}
 
 
 def _corners(points: list[Point]) -> list[Point]:
@@ -383,6 +472,8 @@ def _route_all(
     place: Placement, edges: list[dict[str, Any]], sizes: list[tuple[float, float] | None]
 ) -> tuple[list[Route], int]:
     grid = _Grid(place, max((size[0] for size in sizes if size), default=0.0))
+    if place.joins:
+        grid.keep_exits(edges)
 
     def distance(n: int) -> float:
         a, b = place.boxes[edges[n]["src"]], place.boxes[edges[n]["dst"]]
@@ -407,8 +498,8 @@ def _route_all(
     order = sorted(range(len(edges)), key=distance)
     loops = [n for n in order if edges[n]["src"] == edges[n]["dst"]]
     for n in order:
-        found[n], shared = grid.find(edges[n]["src"], edges[n]["dst"], n)
-        problems += SERIOUS * shared
+        found[n], badness = grid.find(edges[n]["src"], edges[n]["dst"], n)
+        problems += badness
         if n in loops:
             # A loop is too short to offer its label a second spot, so keep this one free.
             add_label(n)
@@ -478,6 +569,8 @@ def draw_routes(
             dashed=bool(edge.get("dashed", False)),
             color=edge.get("color", "dark"),
             sw=edge.get("sw", 1),
+            head=edge.get("head", "arrow"),
+            tail=edge.get("tail"),
             frame=frame_id,
         )
     for n, (edge, route, text) in enumerate(zip(edges, routes, labels)):
