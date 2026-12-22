@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from dusk.excalidraw import exlib, templates
 from dusk.excalidraw.exlib import Diagram
-from dusk.excalidraw.templates.helpers import cards, legend, ui
+from dusk.excalidraw.templates.helpers import legend
 
 DEFAULT_SP = 1.3
 DEFAULT_SS = 1.12
@@ -31,12 +31,10 @@ class LayoutProblem:
 
 @contextmanager
 def _module_import_env(diagrams_dir: Path) -> Iterator[None]:
-    """Allow diagram modules to import sibling helpers and shorthand `exlib`/`uilib`/`cardlib`/`legend`."""
+    """Allow diagram modules to import sibling helpers and shorthand `exlib`/`legend`/`templates`."""
     added_path = str(diagrams_dir)
     shorthands = {
         "exlib": exlib,
-        "uilib": ui,
-        "cardlib": cards,
         "legend": legend,
         "templates": templates,
     }

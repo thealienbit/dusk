@@ -6,7 +6,7 @@ Dusk, so a vault's diagram modules only declare their nodes and edges.
 Modules, lowest first. `helpers` and `layouts` do not import from each other:
     building_blocks.py  what the layouts share: box sizing, header, arrows, legend row and frame
     routing.py          paths for arrows that go around boxes, used by some layouts
-    helpers/            step-flow cards, UI mock-ups and a legend row, for frames drawn by hand
+    helpers/            a legend row, for frames drawn by hand
     layouts/            the ready-made layouts, one module each
 """
 
