@@ -35,6 +35,7 @@ from dusk.core.runtime import (
     service_pid_path,
     shared_env_path,
     stop_service,
+    validate_manifest,
 )
 from dusk.core.vault import VaultError
 from dusk.mcp.server import DuskSession, build_server
@@ -268,11 +269,11 @@ class _Stack:
         self.entry = reg.get("demo")
         self.pids: set[int] = set()
 
-    def write_manifest(self, **services: dict) -> None:
+    def write_manifest(self, infra: dict[str, dict] | None = None, **services: dict) -> None:
         # Most tests are not about slow crashes, so workers are not watched unless a test asks for it.
         defaults = {"source": "app", "stop_timeout": 5, "start_grace": 0}
         full = {name: {**defaults, **svc} for name, svc in services.items()}
-        manifest = {"version": 1, "services": full}
+        manifest = {"version": 1, "infra": infra or {}, "services": full}
         (self.entry.vault_path / "_meta" / "runtime.yaml").write_text(json.dumps(manifest), encoding="utf-8")
 
     def server(self, port: int) -> dict:
@@ -868,3 +869,108 @@ def test_the_error_quotes_only_this_run(stack: _Stack):
 
     assert "w was killed by SIGKILL" in str(error.value)
     assert "old failure" not in str(error.value)
+
+
+# ---------------------------------------------------------------------------
+# Order and dependencies
+# ---------------------------------------------------------------------------
+
+_SLEEP = {"command": "exec sleep 300"}
+
+
+def _errors(stack: _Stack) -> list[str]:
+    manifest = load_manifest(stack.entry.vault_path)
+    assert manifest is not None
+    return validate_manifest(stack.entry, manifest)
+
+
+def test_a_service_must_be_listed_below_what_it_depends_on(stack: _Stack):
+    infra = {"db": {"start": "true"}}
+    stack.write_manifest(infra=infra, web={**_SLEEP, "depends_on": ["api", "db"]}, api=_SLEEP)
+    assert _errors(stack) == [
+        "services.web: depends on 'api', which is listed below it. Move 'api' above 'web'."
+    ]
+    assert cli_main(["run", "validate", "-p", "demo"]) == 1
+    assert runtime_status(stack.entry)["errors"] == _errors(stack)
+    with pytest.raises(VaultError, match="Move 'api' above 'web'"):
+        runtime_up(stack.entry)
+
+    stack.write_manifest(infra=infra, api=_SLEEP, web={**_SLEEP, "depends_on": ["api", "db"]})
+    assert _errors(stack) == []
+
+
+def test_circular_dependencies_are_shown_once_as_a_loop(stack: _Stack):
+    stack.write_manifest(
+        a={**_SLEEP, "depends_on": ["b"]},
+        b={**_SLEEP, "depends_on": ["c"]},
+        c={**_SLEEP, "depends_on": ["a"]},
+        d={**_SLEEP, "depends_on": ["d"]},
+    )
+    assert _errors(stack) == [
+        "services.a: circular dependency a → b → c → a",
+        "services.d: circular dependency d → d",
+    ]
+
+
+def test_a_bad_manifest_blocks_starting_but_never_stopping(stack: _Stack):
+    stack.write_manifest(api=_SLEEP, web=_SLEEP)
+    runtime_up(stack.entry)
+    pids = [stack.leader("api"), stack.leader("web")]
+    stack.pids.update(pids)
+    stack.write_manifest(web={**_SLEEP, "depends_on": ["api"]}, api=_SLEEP)
+
+    with pytest.raises(VaultError, match="Invalid runtime manifest"):
+        runtime_restart(stack.entry, "api")
+    with pytest.raises(VaultError, match="Invalid runtime manifest"):
+        runtime_switch(stack.entry, "api")
+    assert all(_running(pid) for pid in pids)
+
+    runtime_stop(stack.entry, "api")
+    runtime_down(stack.entry)
+    assert not any(_running(pid) for pid in pids)
+
+
+def test_up_service_brings_what_it_depends_on(stack: _Stack):
+    stack.write_manifest(
+        infra={"db": {"start": "true"}, "redis": {"start": "true"}, "other-db": {"start": "true"}},
+        api={**_SLEEP, "depends_on": ["db"]},
+        unrelated={**_SLEEP, "depends_on": ["other-db"]},
+        web={**_SLEEP, "depends_on": ["api"]},
+    )
+
+    result = runtime_up(stack.entry, services=["web"])
+    assert [row["name"] for row in result["infra"]] == ["db"]
+    assert [row["name"] for row in result["services"]] == ["api", "web"]
+    runtime_down(stack.entry)
+
+    result = runtime_up(stack.entry, services=["web"], with_deps=False)
+    assert (result["infra"], [row["name"] for row in result["services"]]) == ([], ["web"])
+    runtime_down(stack.entry)
+
+    assert len(runtime_up(stack.entry)["infra"]) == 3
+    runtime_down(stack.entry)
+    with pytest.raises(VaultError, match="Unknown service 'nope'"):
+        runtime_up(stack.entry, services=["nope"])
+    assert cli_main(["run", "up", "--no-deps", "-p", "demo"]) == 1
+
+
+def test_a_service_waits_for_the_worker_it_depends_on(stack: _Stack):
+    stack.write_manifest(
+        worker={"command": f"sleep 0.5; {_CRASH}", "start_grace": 5},
+        web={**_SLEEP, "depends_on": ["worker"]},
+    )
+
+    with pytest.raises(VaultError, match="worker exited with code 3"):
+        runtime_up(stack.entry)
+
+    assert not service_pid_path("demo", "web").exists()
+
+
+def test_a_group_switches_in_the_order_of_the_file(stack: _Stack):
+    group = {**_SLEEP, "switch_group": "all"}
+    stack.write_manifest(api=group, web={**group, "depends_on": ["api"]})
+
+    result = runtime_switch(stack.entry, "web", include_group=True)
+
+    assert [row["name"] for row in result["switched"]] == ["api", "web"]
+    runtime_down(stack.entry)

@@ -380,6 +380,7 @@ def _ask_to_replace(
     replace_all: bool,
     before_restart: bool = False,
     include_group: bool = False,
+    include_deps: bool = False,
 ) -> tuple[dict[str, list[dict[str, object]]], bool]:
     """Ask about processes Dusk did not start that are in the way of these services.
 
@@ -388,7 +389,9 @@ def _ask_to_replace(
     """
     agreed: dict[str, list[dict[str, object]]] = {}
     unanswered = False
-    rows = runtime_externals(entry, services, before_restart=before_restart, include_group=include_group)
+    rows = runtime_externals(
+        entry, services, before_restart=before_restart, include_group=include_group, include_deps=include_deps
+    )
     for row in rows:
         name = row["service"]
         if not row["stoppable"]:
@@ -445,12 +448,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if sub == "up":
         overrides = _parse_kv_pairs(args.worktree, "--worktree")
-        replace, unanswered = _ask_to_replace(entry, args.service or None, replace_all=args.replace_external)
+        if args.no_deps and not args.service:
+            raise VaultError("--no-deps only makes sense with --service")
+        with_deps = not args.no_deps
+        replace, unanswered = _ask_to_replace(
+            entry, args.service or None, replace_all=args.replace_external, include_deps=with_deps
+        )
         res = runtime_up(
             entry,
             services=args.service or None,
             worktree_overrides=overrides or None,
             start_infra=not args.no_infra,
+            with_deps=with_deps,
             replace=replace,
         )
         for row in res["infra"]:
@@ -729,7 +738,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rup = rsub.add_parser("up", help="Start infra (if down) and services from _meta/runtime.yaml")
     p_rup.add_argument("-p", "--project")
-    p_rup.add_argument("--service", action="append", default=[], help="Start only specific service(s)")
+    p_rup.add_argument("--service", action="append", default=[], help="Start only these services and what they depend on")
+    p_rup.add_argument("--no-deps", action="store_true", help="With --service, leave out what it depends on")
     p_rup.add_argument(
         "--worktree",
         action="append",

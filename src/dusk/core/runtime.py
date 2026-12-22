@@ -402,8 +402,14 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
 
 
 def validate_manifest(entry: ProjectEntry, manifest: RuntimeManifest) -> list[str]:
-    """Validate manifest references against registered project sources. Returns error strings."""
+    """Check a manifest against the project's sources and its own order. Returns error strings.
+
+    Services start in the order the file lists them, and infra starts before all of them. So a
+    service must be listed below everything it depends on.
+    """
     errors: list[str] = []
+    listed = set(manifest.infra)
+    loops: set[frozenset[str]] = set()
     sources = entry.source_configs
 
     for inf in manifest.infra.values():
@@ -421,7 +427,58 @@ def validate_manifest(entry: ProjectEntry, manifest: RuntimeManifest) -> list[st
         for dep in svc.depends_on:
             if dep not in manifest.infra and dep not in manifest.services:
                 errors.append(f"services.{svc.name}: depends_on unknown target '{dep}'")
+            elif dep not in listed:
+                loop = _dependency_path(manifest, dep, svc.name)
+                if not loop:
+                    errors.append(
+                        f"services.{svc.name}: depends on '{dep}', which is listed below it. "
+                        f"Move '{dep}' above '{svc.name}'."
+                    )
+                elif frozenset(loop) not in loops:
+                    loops.add(frozenset(loop))
+                    errors.append(f"services.{svc.name}: circular dependency {' → '.join([svc.name, *loop])}")
+        listed.add(svc.name)
     return errors
+
+
+def _dependency_path(manifest: RuntimeManifest, start: str, goal: str) -> list[str]:
+    """Services from `start` to `goal`, following depends_on, or an empty list if there is no way."""
+    paths = [[start]]
+    seen = {start}
+    while paths:
+        path = paths.pop(0)
+        if path[-1] == goal:
+            return path
+        svc = manifest.services.get(path[-1])
+        for dep in svc.depends_on if svc else []:
+            if dep not in seen:
+                seen.add(dep)
+                paths.append([*path, dep])
+    return []
+
+
+def _load_valid_manifest(entry: ProjectEntry) -> RuntimeManifest:
+    """The manifest, for commands that start services. Stopping must work with a broken one too."""
+    manifest = load_manifest(entry.vault_path)
+    if manifest is None:
+        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+    errors = validate_manifest(entry, manifest)
+    if errors:
+        raise VaultError("Invalid runtime manifest:\n- " + "\n- ".join(errors))
+    return manifest
+
+
+def _with_dependencies(manifest: RuntimeManifest, names: list[str]) -> set[str]:
+    """These services and everything they depend on, directly or not. Includes infra names."""
+    needed: set[str] = set()
+    queue = list(names)
+    while queue:
+        name = queue.pop()
+        if name not in needed:
+            needed.add(name)
+            svc = manifest.services.get(name)
+            queue.extend(svc.depends_on if svc else [])
+    return needed
 
 
 # ---------------------------------------------------------------------------
@@ -809,7 +866,8 @@ def _switch_targets(manifest: RuntimeManifest, service_name: str, include_group:
         for svc in manifest.services.values():
             if svc.name != primary.name and svc.switch_group == primary.switch_group and svc.source == primary.source:
                 targets.append(svc)
-    return targets
+    order = list(manifest.services)
+    return sorted(targets, key=lambda svc: order.index(svc.name))
 
 
 def runtime_externals(
@@ -818,6 +876,7 @@ def runtime_externals(
     *,
     before_restart: bool = False,
     include_group: bool = False,
+    include_deps: bool = False,
 ) -> list[dict[str, Any]]:
     """Processes Dusk did not start that are in the way of these services (default: all).
 
@@ -831,6 +890,9 @@ def runtime_externals(
     names = services or list(manifest.services)
     if include_group:
         names = [svc.name for name in names for svc in _switch_targets(manifest, name, True)]
+    if include_deps:
+        needed = _with_dependencies(manifest, names)
+        names = [name for name in manifest.services if name in needed]
     table = _process_table()
     rows: list[dict[str, Any]] = []
     for name in names:
@@ -1343,6 +1405,15 @@ def _wait_until_started(slug: str, launch: _Launch) -> None:
         time.sleep(min(0.2, left))
 
 
+def _confirm_dependencies(
+    slug: str, svc: ServiceSpec, pending: list[_Launch], rows: list[dict[str, Any]]
+) -> None:
+    """Finish watching the workers a service depends on, before that service starts."""
+    needed = [launch for launch in pending if launch.svc.name in svc.depends_on]
+    pending[:] = [launch for launch in pending if launch not in needed]
+    _confirm_workers(slug, needed, rows)
+
+
 def _confirm_workers(slug: str, pending: list[_Launch], rows: list[dict[str, Any]]) -> None:
     """Watch workers that were started together, so the wait is shared. Updates rows of optional ones."""
     failures: list[str] = []
@@ -1544,28 +1615,36 @@ def runtime_up(
     services: list[str] | None = None,
     worktree_overrides: dict[str, str] | None = None,
     start_infra: bool = True,
+    with_deps: bool = True,
     replace: Replace | None = None,
 ) -> dict[str, Any]:
-    manifest = load_manifest(entry.vault_path)
-    if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
-    errors = validate_manifest(entry, manifest)
-    if errors:
-        raise VaultError("Invalid runtime manifest:\n- " + "\n- ".join(errors))
+    """Start infra and services in the order the manifest lists them.
+
+    With `services`, start only those and what they depend on, or just those without `with_deps`.
+    """
+    manifest = _load_valid_manifest(entry)
+
+    for name in services or []:
+        if name not in manifest.services:
+            raise VaultError(f"Unknown service '{name}'. Available: {', '.join(manifest.services)}")
+    wanted = {*manifest.infra, *manifest.services}
+    if services:
+        wanted = _with_dependencies(manifest, services) if with_deps else set(services)
 
     infra_results: list[dict[str, Any]] = []
     if start_infra:
         for inf in manifest.infra.values():
+            if inf.name not in wanted:
+                continue
             infra_results.append(_start_infra_one(entry, inf))
 
-    targets = services or list(manifest.services.keys())
     overrides = worktree_overrides or {}
     service_results: list[dict[str, Any]] = []
     pending: list[_Launch] = []
-    for name in targets:
-        svc = manifest.services.get(name)
-        if svc is None:
-            raise VaultError(f"Unknown service '{name}'")
+    for name, svc in manifest.services.items():
+        if name not in wanted:
+            continue
+        _confirm_dependencies(entry.slug, svc, pending, service_results)
         wt_override = overrides.get(name) or overrides.get(svc.source)
         service_results.append(
             start_service(
@@ -1614,9 +1693,7 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
 def runtime_restart(
     entry: ProjectEntry, service_name: str, *, replace: Replace | None = None
 ) -> dict[str, Any]:
-    manifest = load_manifest(entry.vault_path)
-    if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+    manifest = _load_valid_manifest(entry)
     _refuse_unapproved(entry, _switch_targets(manifest, service_name, False), replace)
     stop_res = stop_service(entry, manifest, service_name)
     start_res = start_service(entry, manifest, service_name, replace=(replace or {}).get(service_name))
@@ -1646,12 +1723,10 @@ def runtime_switch(
     replace: Replace | None = None,
 ) -> dict[str, Any]:
     """Switch one service (or its entire switch_group) to a different git worktree."""
-    manifest = load_manifest(entry.vault_path)
-    if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+    manifest = _load_valid_manifest(entry)
 
     targets = _switch_targets(manifest, service_name, include_group)
-    primary = targets[0]
+    primary = manifest.services[service_name]
     wt_path = _resolve_worktree(entry, primary.source, worktree_arg)
 
     # Validate links and workdirs BEFORE stopping any running service!
@@ -1666,6 +1741,7 @@ def runtime_switch(
     switched: list[dict[str, Any]] = []
     pending: list[_Launch] = []
     for svc in targets:
+        _confirm_dependencies(entry.slug, svc, pending, switched)
         stop_service(entry, manifest, svc.name)
         res = start_service(
             entry,

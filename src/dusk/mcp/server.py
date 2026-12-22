@@ -55,6 +55,8 @@ Runtime:
 - Runtime observability (`runtime_manifest`, `runtime_status`, `runtime_logs`) is strictly read-only:
   agents may help author `_meta/runtime.yaml` and read service logs for debugging, but never start,
   stop, or switch runtime services — instruct the user to run `dusk run ...` CLI commands instead.
+- Services start in the order `_meta/runtime.yaml` lists them, so list each service below everything in
+  its `depends_on`. After editing the file, call `runtime_manifest` and fix any `errors` it returns.
 """
 
 
