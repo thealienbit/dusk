@@ -12,6 +12,9 @@ import string
 from pathlib import Path
 from typing import Any
 
+from dusk.core.vault import VaultError
+from dusk.excalidraw.components import build_page
+
 random.seed(42)
 
 FILL = {
@@ -123,8 +126,9 @@ def wrap(text: str, width_px: float, size: float) -> str:
 
 
 class Diagram:
-    def __init__(self, sp: float = 1.0, ss: float = 1.0, fs: float = 1.0) -> None:
+    def __init__(self, sp: float = 1.0, ss: float = 1.0, fs: float = 1.0, ui_dir: Path | None = None) -> None:
         self.sp, self.ss, self.fs = sp, ss, fs  # position, size, font scale
+        self.ui_dir = ui_dir  # where `html` finds the project's screens and components
         self.grown: list[tuple[str, int, int]] = []
         self.els: list[dict[str, Any]] = []
         self.by_id: dict[str, dict[str, Any]] = {}
@@ -264,6 +268,39 @@ class Diagram:
             self.texts.append((te["id"], t))
             self._add(te)
         return e
+
+    def html(
+        self,
+        id: str,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        source: str,
+        values: dict[str, str] | None = None,
+        frame: str | None = None,
+    ) -> dict[str, Any]:
+        """Show a screen or component from the project's ui folder as live HTML.
+
+        `w` and `h` are CSS pixels and are not scaled, so a 390 wide phone screen is laid out as one.
+        """
+        if self.ui_dir is None:
+            raise VaultError(f"cannot show {source!r}: this Diagram was made without a ui_dir")
+        return self._add(
+            _base(
+                "iframe",
+                x * self.sp,
+                y * self.sp,
+                w,
+                h,
+                strokeColor="#ced4da",
+                backgroundColor=FILL["white"],
+                frameId=self._fid(frame),
+                # Excalidraw's own field for an element that holds HTML.
+                customData={"generationData": {"status": "done", "html": build_page(self.ui_dir, source, values)}},
+            ),
+            id,
+        )
 
     def frame(self, id: str, x: float, y: float, w: float, h: float, name: str) -> dict[str, Any]:
         sp = self.sp

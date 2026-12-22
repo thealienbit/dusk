@@ -17,6 +17,7 @@ from dusk.excalidraw.templates.helpers import legend
 DEFAULT_SP = 1.3
 DEFAULT_SS = 1.12
 DEFAULT_FS = 1.6
+UI_DIR = "ui"  # the project's screens and components, inside its diagrams folder
 
 
 @dataclasses.dataclass
@@ -86,7 +87,7 @@ def build_diagram(
 ) -> Diagram:
     """Execute one or more frame modules in sequence and return the assembled Diagram."""
     exlib.random.seed(seed)
-    d = Diagram(sp=sp, ss=ss, fs=fs)
+    d = Diagram(sp=sp, ss=ss, fs=fs, ui_dir=diagrams_dir / UI_DIR)
     y = 0.0
     loaded_names: list[str] = []
     with _module_import_env(diagrams_dir):
@@ -117,7 +118,7 @@ def check_layout(d: Diagram) -> list[LayoutProblem]:
     shapes = [
         e
         for e in d.els
-        if e["type"] in ("rectangle", "ellipse", "diamond")
+        if e["type"] in ("rectangle", "ellipse", "diamond", "iframe")
         and e["strokeColor"] != "transparent"
         and e["backgroundColor"] != "transparent"
     ]

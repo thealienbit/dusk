@@ -12,8 +12,17 @@
   <script>
     (async () => {
       try {
+        // The export cannot draw live HTML. Draw a rectangle in a color of its own for each such element,
+        // so that it can be found in the SVG, and lay the HTML over it.
+        const live = [];
+        const elements = SCENE.elements.map((el) => {
+          if (el.type !== 'iframe') return el;
+          const fill = '#fe' + live.length.toString(16).padStart(4, '0');
+          live.push({ fill, border: el.strokeColor, html: el.customData.generationData.html });
+          return { ...el, type: 'rectangle', backgroundColor: fill, customData: undefined };
+        });
         const svg = await ExcalidrawLib.exportToSvg({
-          elements: SCENE.elements,
+          elements,
           appState: {
             exportBackground: true,
             viewBackgroundColor: '#fff',
@@ -22,6 +31,16 @@
           files: {}
         });
         document.getElementById('out').appendChild(svg);
+        await Promise.all(live.map(({ fill, border, html }) => new Promise((loaded) => {
+          const box = svg.querySelector(`[fill="${fill}"]`).getBoundingClientRect();
+          const page = document.createElement('iframe');
+          page.setAttribute('sandbox', '');
+          page.style.cssText = `position:absolute;border:0;outline:1px solid ${border};left:${box.left + scrollX}px;top:${box.top + scrollY}px;` +
+            `width:${box.width}px;height:${box.height}px`;
+          page.onload = loaded;
+          page.srcdoc = html;
+          document.body.appendChild(page);
+        })));
         document.title = 'done';
       } catch (e) {
         document.body.innerText = 'ERR ' + e.stack;

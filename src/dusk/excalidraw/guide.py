@@ -58,6 +58,44 @@ def build(d, ox, oy):
     return W, H
 '''
 
+EXAMPLE_UI = {
+    "ui/tokens.css": """\
+:root { --brand: #4f46e5; --ink: #1f2937; --line: #e5e7eb; --radius: 8px; }
+body { font: 16px/1.4 system-ui; color: var(--ink); }
+""",
+    "ui/components/button.html": """\
+<style>
+.button { border: 0; border-radius: var(--radius); padding: 10px 18px; font: 600 15px system-ui; }
+.button-primary { background: var(--brand); color: #fff; }
+.button-plain { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+</style>
+<button class="button button-{{kind|primary}}">{{label}}</button>
+""",
+    "ui/components/card.html": """\
+<style>.card { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); }</style>
+<div class="card"><h3>{{title}}</h3>{{content}}</div>
+""",
+    "ui/screens/orders.html": """\
+<style>.orders { padding: 24px; }</style>
+<main class="orders">
+  <use-component name="card" title="Order 1001">
+    <p>Waiting for payment</p>
+    <use-component name="button" label="Open" kind="plain"></use-component>
+  </use-component>
+</main>
+""",
+    "orders_ui.py": """\
+W, H = 900, 480
+
+
+def build(d, ox, oy):
+    d.frame("F_orders", ox, oy, W, H, "Orders")
+    d.html("ui_button", ox + 60, oy + 80, 160, 60, "components/button", {"label": "New order"}, frame="F_orders")
+    d.html("ui_orders", ox + 300, oy + 80, 520, 340, "screens/orders", frame="F_orders")
+    return W, H
+""",
+}
+
 _LAYOUTS: dict[str, dict[str, str]] = {
     "columns_arch": {
         "use_for": "Architecture read left to right, such as clients, interfaces, core, storage.",
@@ -165,7 +203,41 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "legend_items": "[(label, color, shape, dashed), ...]",
         },
         "primitives": {
-            name: _signature(getattr(Diagram, name), method=True) for name in ("frame", "box", "text", "arrow")
+            name: _signature(getattr(Diagram, name), method=True) for name in ("frame", "box", "text", "arrow", "html")
+        },
+        "ui_design": {
+            "use_for": "Designing an app's screens and components in HTML and CSS. The drawing shows them live: "
+            "sharp at any zoom, with CSS animations.",
+            "files": {
+                f"{paths['modules']}/ui/tokens.css": "The project's colors, fonts and spacing, as CSS variables",
+                f"{paths['modules']}/ui/components/<name>.html": "One component: its HTML, and its CSS in <style>",
+                f"{paths['modules']}/ui/screens/<name>.html": "One screen, built from components",
+            },
+            "steps": [
+                "Read the components that exist, and reuse them before writing a new one.",
+                "Set the look in tokens.css, then write each missing component.",
+                "Write the screen from components, and only add the HTML and CSS that places them.",
+                'Show it from a frame module with d.html(..., "screens/<name>"), or d.html(..., "components/<name>", '
+                "values). Then check, render and build the drawing as usual.",
+            ],
+            "syntax": {
+                '<use-component name="button" label="Save"></use-component>': "Inserts a component. The other "
+                "attributes fill its placeholders. Components can use components",
+                "{{label}}": "A placeholder that must be given a value",
+                "{{kind|primary}}": "A placeholder with a default. {{kind|}} is empty by default",
+                "{{content}}": "Where the HTML between the <use-component> tags goes",
+            },
+            "rules": [
+                "HTML and CSS only. Scripts do not run, and nothing loads from other files or the internet: use "
+                "inline SVG or data: URLs for images.",
+                "Start class names with the component's name. All the CSS of a page is shared.",
+                "w and h of d.html are CSS pixels, so use the real size of the device, such as 390 x 844 for a phone. "
+                "Positions and frames are larger: 100 of them take 130 pixels.",
+                "Content taller than h is cut off in the PNG, and diagram_check cannot see that. Look at the PNG.",
+                "Nothing can be drawn on top of a live screen, so keep labels and arrows beside it.",
+                "Rebuild the drawing after changing a component: the drawing keeps a copy of the HTML.",
+            ],
+            "example_files": EXAMPLE_UI,
         },
         "colors": list(FILL),
         "strokes": list(STROKE),
