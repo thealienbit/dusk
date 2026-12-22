@@ -16,6 +16,7 @@ from dusk.runtime.manifest import (
     with_dependencies,
 )
 from dusk.runtime.ownership import Replace, observe, refuse_unapproved
+from dusk.runtime.processes import lost_services, process_table
 from dusk.runtime.services import (
     Launch,
     confirm_dependencies,
@@ -27,7 +28,7 @@ from dusk.runtime.services import (
     stop_service,
 )
 from dusk.runtime.state import exclusive
-from dusk.runtime.status import runtime_status
+from dusk.runtime.status import lost_warnings, runtime_status
 from dusk.runtime.worktrees import resolve_worktree
 
 
@@ -97,6 +98,7 @@ def runtime_up(
         and not any(row["action"] in ("failed", "skipped") for row in service_results),
         "infra": infra_results,
         "services": service_results,
+        "warnings": lost_warnings(entry, manifest, process_table()),
         "status": runtime_status(entry),
     }
 
@@ -119,7 +121,8 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
         raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
 
     service_results: list[dict[str, Any]] = []
-    for name in reversed(list(manifest.services.keys())):
+    lost = lost_services(entry.slug, manifest.services, process_table())
+    for name in [*lost, *reversed(manifest.services)]:
         service_results.append(stop_service(entry, manifest, name))
 
     infra_results: list[dict[str, Any]] = []

@@ -10,11 +10,11 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 
 from dusk.core.vault import VaultError
-from dusk.runtime.state import append_log, service_log_path, service_pid_path
+from dusk.runtime.state import append_log, runtime_root, service_log_path, service_pid_path
 
 START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
 _KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
@@ -122,6 +122,15 @@ def service_processes(slug: str, service_name: str, table: dict[int, Proc]) -> s
     if leader in table:
         found.add(leader)
     return with_descendants(found, table)
+
+
+def lost_services(slug: str, known: Container[str], table: dict[int, Proc]) -> list[str]:
+    """Services Dusk started that still run, but are not in `known`, the names in the manifest.
+
+    This happens when a service is renamed or removed from the manifest while it runs.
+    """
+    names = sorted(path.stem for path in (runtime_root(slug) / "pids").glob("*.pid"))
+    return [name for name in names if name not in known and service_processes(slug, name, table)]
 
 
 def with_descendants(pids: set[int], table: dict[int, Proc]) -> set[int]:

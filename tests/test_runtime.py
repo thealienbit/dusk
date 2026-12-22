@@ -1262,3 +1262,67 @@ def test_a_large_log_is_set_aside_on_the_next_start(stack: _Stack, monkeypatch: 
         "infra.log", "infra.log.1", "w.log", "w.log.1",
     ]  # fmt: skip
     runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Services removed from the manifest while they run
+# ---------------------------------------------------------------------------
+
+
+def test_a_renamed_service_is_reported_and_stopped(stack: _Stack, capsys: pytest.CaptureFixture):
+    command = {"command": f"exec {sys.executable} graceful.py 0.3"}
+    stack.write_manifest(web=command, worker=command)
+    runtime_up(stack.entry)
+    pids = {name: stack.wait_ready(name) for name in ("web", "worker")}
+    stack.write_manifest(frontend=_SLEEP)
+
+    warnings = runtime_status(stack.entry)["warnings"]
+    assert warnings[0] == (
+        "web is still running, but it is no longer in _meta/runtime.yaml. "
+        "Stop it with: dusk run stop web -p demo"
+    )
+    assert len(warnings) == 2 and warnings[1].startswith("worker is still running")
+
+    assert cli_main(["run", "up", "-p", "demo"]) == 0
+    assert "WARN: web is still running" in capsys.readouterr().err
+    assert _running(pids["web"]) and _running(pids["worker"])
+
+    assert cli_main(["run", "stop", "web", "-p", "demo"]) == 0
+    assert not _running(pids["web"]) and _running(pids["worker"])
+
+    assert _actions(runtime_down(stack.entry)["services"]) == {"worker": "stopped", "frontend": "stopped"}
+    assert not _running(pids["worker"])
+    for name in ("web", "worker"):
+        assert stack.log(name).count("TERM\n") == 1 and "clean" in stack.log(name)
+    assert runtime_status(stack.entry)["warnings"] == []
+
+
+def test_a_stale_pid_file_is_not_a_lost_service(stack: _Stack):
+    stack.write_manifest(web=_SLEEP)
+    outside = stack.outside("sleep", "300")
+    pid_file = service_pid_path("demo", "old")
+    pid_file.write_text(f"{outside}\n", encoding="utf-8")
+    long_ago = time.time() - 3600
+    os.utime(pid_file, (long_ago, long_ago))  # recorded before this process started, so the PID was reused
+
+    assert runtime_status(stack.entry)["warnings"] == []
+    with pytest.raises(VaultError, match="Unknown service 'old'. Available: web"):
+        runtime_stop(stack.entry, "old")
+    runtime_down(stack.entry)
+    assert _running(outside)
+
+
+def test_a_lost_service_frees_its_port(stack: _Stack):
+    port = _find_free_port()
+    service = {"command": f"exec {sys.executable} server.py {port} dusk", "port": port}
+    stack.write_manifest(web=service)
+    runtime_up(stack.entry)
+    stack.pids.add(stack.leader("web"))
+    stack.write_manifest(frontend=service)
+
+    row = runtime_up(stack.entry)["services"][0]
+    assert row["action"] == "skipped_external" and "`dusk run stop web -p demo` frees it" in row["reason"]
+
+    runtime_stop(stack.entry, "web")
+    assert runtime_up(stack.entry)["services"][0]["action"] == "started"
+    runtime_down(stack.entry)

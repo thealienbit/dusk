@@ -9,9 +9,15 @@ from typing import Any
 
 from dusk.registry import ProjectEntry
 from dusk.runtime.envs import list_shared_envs
-from dusk.runtime.manifest import load_manifest, manifest_path, validate_manifest
+from dusk.runtime.manifest import (
+    MANIFEST_REL_PATH,
+    RuntimeManifest,
+    load_manifest,
+    manifest_path,
+    validate_manifest,
+)
 from dusk.runtime.ownership import observe
-from dusk.runtime.processes import port_open, process_table
+from dusk.runtime.processes import Proc, lost_services, port_open, process_table
 from dusk.runtime.state import runtime_root, service_log_path
 from dusk.runtime.worktrees import saved_worktree, worktree_git_info
 
@@ -34,6 +40,14 @@ def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
         if observe(entry, svc, table).state == "up":
             active[svc.source] = str(saved_worktree(entry, entry.slug, svc).resolve())
     return active
+
+
+def lost_warnings(entry: ProjectEntry, manifest: RuntimeManifest, table: dict[int, Proc]) -> list[str]:
+    return [
+        f"{name} is still running, but it is no longer in {MANIFEST_REL_PATH}. "
+        f"Stop it with: dusk run stop {name} -p {entry.slug}"
+        for name in lost_services(entry.slug, manifest.services, table)
+    ]
 
 
 def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
@@ -70,6 +84,7 @@ def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
     service_rows: list[dict[str, Any]] = []
     group_worktrees: dict[str, set[str]] = {}
     table = process_table()
+    warnings.extend(lost_warnings(entry, manifest, table))
     for svc in manifest.services.values():
         observed = observe(entry, svc, table)
         state = observed.state

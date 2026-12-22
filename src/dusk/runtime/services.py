@@ -14,7 +14,7 @@ from typing import Any
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
 from dusk.runtime.envs import ensure_service_links, interpolate
-from dusk.runtime.manifest import InfraSpec, RuntimeManifest, ServiceSpec
+from dusk.runtime.manifest import MANIFEST_REL_PATH, InfraSpec, RuntimeManifest, ServiceSpec
 from dusk.runtime.ownership import is_approved, observe
 from dusk.runtime.processes import (
     http_answers,
@@ -326,10 +326,18 @@ def start_service(
 
 def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: str) -> dict[str, Any]:
     svc = manifest.services.get(service_name)
-    if svc is None:
-        raise VaultError(f"Unknown service '{service_name}'")
-
     notes: list[str] = []
+    if svc is None:
+        if not service_processes(entry.slug, service_name, process_table()):
+            raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
+        # It was removed from the manifest while it ran, and its settings went with it.
+        stopped, left = stop_managed_processes(entry.slug, service_name, ServiceSpec.stop_timeout)
+        if left:
+            notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
+            return {"name": service_name, "action": "stop_failed", "notes": notes}
+        notes.append(f"Stopped pids {', '.join(map(str, stopped))}. It is no longer in {MANIFEST_REL_PATH}")
+        return {"name": service_name, "action": "stopped", "notes": notes}
+
     if svc.stop_command:
         wt_path = saved_worktree(entry, entry.slug, svc)
         workdir = (wt_path / svc.workdir).resolve() if svc.workdir else wt_path

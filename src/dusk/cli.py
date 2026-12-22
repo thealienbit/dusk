@@ -469,6 +469,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             extra = f" (pid {row['pid']})" if running and row.get("pid") else ""
             reason = _reason_suffix(row)
             print(f"[svc]   {row['name']}: {row['action']}{extra}{reason}")
+        for warn in res["warnings"]:
+            print(f"WARN: {warn}", file=sys.stderr)
         return 1 if unanswered or not res["ok"] else 0
 
     if sub == "down":
