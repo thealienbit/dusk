@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { AlertTriangle, Play, RefreshCw, Search, Server, Sparkles, Square } from "lucide-react";
+import { AlertTriangle, FileCog, Play, RefreshCw, Search, Server, Sparkles, Square } from "lucide-react";
 import { api } from "../api";
 import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
 import { dispatchDuskCommand } from "../keybindings";
@@ -13,7 +13,7 @@ const barButton =
 /** Runtime mode's main area: live logs for the service selected in the side panel. */
 export function RuntimeView() {
   const { slug = "" } = useParams();
-  const { status, selectedLog, busyKey, error, refresh, runAction, runReplacing } =
+  const { status, selectedLog, busyKey, error, refresh, runAction, runReplacing, openFile } =
     useRuntimeWorkspace();
 
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -167,6 +167,15 @@ export function RuntimeView() {
           />
           Follow
         </label>
+        <button
+          type="button"
+          onClick={() => void openFile()}
+          title="Edit _meta/runtime.yaml"
+          className={barButton}
+        >
+          <FileCog className="h-3 w-3" />
+          runtime.yaml
+        </button>
         <button
           type="button"
           disabled={busyKey !== null}

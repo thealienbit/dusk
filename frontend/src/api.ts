@@ -199,6 +199,14 @@ export interface RuntimeExternalRow extends RuntimeExternal {
 /** Processes the user agreed to stop, per service. */
 export type RuntimeReplace = Record<string, Pick<RuntimeExternalProcess, "pid" | "started">[]>;
 
+/** A text file as it was read. `hash` lets the server refuse a save if the file changed since. */
+export interface EditableText {
+  name: string;
+  path: string;
+  content: string;
+  hash: string;
+}
+
 /** What happened to one service or infra entry in an `up`, restart or switch. */
 export interface RuntimeStartRow {
   name: string;
@@ -887,17 +895,28 @@ export const api = {
       `/api/projects/${encodeURIComponent(slug)}/runtime/envs/init`,
       { method: "POST" }
     ),
+  runtimeManifestRead: (slug: string) =>
+    fetchJson<EditableText>(`/api/projects/${encodeURIComponent(slug)}/runtime/manifest`),
+  runtimeManifestWrite: (slug: string, content: string, baseHash: string) =>
+    fetchJson<{ status: RuntimeStatusData }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/manifest`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, base_hash: baseHash }),
+      }
+    ),
   runtimeEnvRead: (slug: string, envName: string) =>
-    fetchJson<{ name: string; path: string; exists: boolean; content: string }>(
+    fetchJson<EditableText>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/envs/${encodeURIComponent(envName)}`
     ),
-  runtimeEnvWrite: (slug: string, envName: string, content: string) =>
-    fetchJson<{ name: string; path: string; saved: boolean; status: RuntimeStatusData }>(
+  runtimeEnvWrite: (slug: string, envName: string, content: string, baseHash: string) =>
+    fetchJson<{ status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/envs/${encodeURIComponent(envName)}`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, base_hash: baseHash }),
       }
     ),
 };

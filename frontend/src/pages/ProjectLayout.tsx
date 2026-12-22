@@ -35,6 +35,7 @@ import {
 import { useSettings } from "../settings";
 import { pageCache } from "../state/pageCache";
 import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
+import { FileEditorDialog } from "../components/FileEditorDialog";
 import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { useTheme } from "../theme";
@@ -1209,6 +1210,20 @@ export function ProjectLayout() {
             {helpOpen && <KeybindingsModal onClose={() => setHelpOpen(false)} />}
             {runtime.question && (
               <ReplaceExternalDialog question={runtime.question} onAnswer={runtime.answerQuestion} />
+            )}
+            {runtime.edited && (
+              <FileEditorDialog
+                file={runtime.edited.file}
+                language={runtime.edited.kind === "env" ? "shell" : "yaml"}
+                note={
+                  runtime.edited.kind === "env"
+                    ? "Shared by every worktree. Restart a service to use the changes."
+                    : "Changes apply the next time a service starts."
+                }
+                onSave={runtime.saveFile}
+                onReload={runtime.reloadFile}
+                onClose={runtime.closeFile}
+              />
             )}
 
             {paletteKind && (

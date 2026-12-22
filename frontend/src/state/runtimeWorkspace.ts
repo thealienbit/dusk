@@ -7,7 +7,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, type RuntimeReplace, type RuntimeStatusData, type WorktreeInfo } from "../api";
+import {
+  api,
+  type EditableText,
+  type RuntimeReplace,
+  type RuntimeStatusData,
+  type WorktreeInfo,
+} from "../api";
 import { agreedProcesses, rowsToAsk, type ReplaceCommand, type ReplaceQuestion } from "./replaceExternal";
 
 interface ActionResult {
@@ -25,6 +31,12 @@ interface ReplacingAction {
   run: (replace: RuntimeReplace, declined: ReadonlySet<string>) => Promise<ActionResult>;
 }
 
+/** The file open in the editor: the project's runtime.yaml, or one of its shared env files. */
+export interface EditedFile {
+  kind: "manifest" | "env";
+  file: EditableText;
+}
+
 interface RuntimeWorkspaceOptions {
   slug: string;
   /** Poll runtime status only while the Runtime panel is in use. */
@@ -40,6 +52,7 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [question, setQuestion] = useState<ReplaceQuestion | null>(null);
+  const [edited, setEdited] = useState<EditedFile | null>(null);
 
   // Reset during render so one project's services never show under another
   const [loadedSlug, setLoadedSlug] = useState(slug);
@@ -52,6 +65,7 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
     setBusyKey(null);
     setError(null);
     setQuestion(null);
+    setEdited(null);
   }
 
   const [tick, setTick] = useState(0);
@@ -157,6 +171,38 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
     [slug, runAction]
   );
 
+  /** Open runtime.yaml, or a shared env file by name, in the editor. */
+  const openFile = useCallback(
+    async (envName?: string) => {
+      setError(null);
+      try {
+        const file = envName
+          ? await api.runtimeEnvRead(slug, envName)
+          : await api.runtimeManifestRead(slug);
+        if (slugRef.current === slug) setEdited({ kind: envName ? "env" : "manifest", file });
+      } catch (err) {
+        if (slugRef.current === slug) setError((err as Error).message);
+      }
+    },
+    [slug]
+  );
+  const closeFile = useCallback(() => setEdited(null), []);
+
+  const envName = edited?.kind === "env" ? edited.file.name : null;
+  const reloadFile = useCallback(
+    () => (envName ? api.runtimeEnvRead(slug, envName) : api.runtimeManifestRead(slug)),
+    [slug, envName]
+  );
+  const saveFile = useCallback(
+    async (content: string, baseHash: string) => {
+      const res = envName
+        ? await api.runtimeEnvWrite(slug, envName, content, baseHash)
+        : await api.runtimeManifestWrite(slug, content, baseHash);
+      if (slugRef.current === slug) setStatus(res.status);
+    },
+    [slug, envName]
+  );
+
   return useMemo(
     () => ({
       slug,
@@ -175,6 +221,11 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
       runReplacing,
       question,
       answerQuestion,
+      edited,
+      openFile,
+      closeFile,
+      reloadFile,
+      saveFile,
     }),
     [
       slug,
@@ -189,6 +240,11 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
       runReplacing,
       question,
       answerQuestion,
+      edited,
+      openFile,
+      closeFile,
+      reloadFile,
+      saveFile,
     ]
   );
 }

@@ -1326,3 +1326,69 @@ def test_a_lost_service_frees_its_port(stack: _Stack):
     runtime_stop(stack.entry, "web")
     assert runtime_up(stack.entry)["services"][0]["action"] == "started"
     runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Editing files in the web UI
+# ---------------------------------------------------------------------------
+
+
+def test_the_web_api_saves_only_a_valid_manifest(stack: _Stack):
+    path = stack.entry.vault_path / "_meta" / "runtime.yaml"
+    good = "# keep this comment\nservices:\n  api: {source: app, command: exec sleep 300}\n"
+    path.write_text(good, encoding="utf-8")
+    path.chmod(0o640)
+    url = "/api/projects/demo/runtime/manifest"
+
+    with TestClient(create_app(registry=Registry())) as client:
+        opened = client.get(url).json()
+        assert (opened["name"], opened["path"], opened["content"]) == ("runtime.yaml", str(path), good)
+
+        def save(content: str, base_hash: str = opened["hash"]) -> tuple[int, str]:
+            res = client.put(url, json={"content": content, "base_hash": base_hash})
+            return res.status_code, res.json().get("detail", "")
+
+        web = "  web: {source: app, command: x, depends_on: [db]}\n  db: {source: nope, command: x}\n"
+        status, detail = save("services:\n" + web)
+        assert status == 400 and len(detail.splitlines()) == 2
+        assert "Move 'db' above 'web'" in detail and "source 'nope' is not linked" in detail
+        assert save("services:\n  api: {source: app\n  web: x: y\n")[1].startswith(
+            "Failed to parse _meta/runtime.yaml: line 3: "
+        )
+        for broken in ("- a", "services: [api]", "infra: 5", "shared: {envs: [a]}", "\tservices: {}",
+                       "services: {api: {source: app, command: x, depends_on: 5}}"):  # fmt: skip
+            assert save(broken)[0] == 400, broken
+        assert client.put(url, json={"content": good}).status_code == 422
+        assert path.read_text(encoding="utf-8") == good
+
+        res = client.put(url, json={"content": good + "  web: {source: app, command: x}\n", "base_hash": opened["hash"]})
+        assert [row["name"] for row in res.json()["status"]["services"]] == ["api", "web"]
+        assert path.read_text(encoding="utf-8").startswith("# keep this comment")
+        assert path.stat().st_mode & 0o777 == 0o640
+
+        # The file is no longer the one that was opened.
+        status, detail = save(good)
+        assert status == 409 and "changed on disk since you opened it" in detail
+        assert "web:" in path.read_text(encoding="utf-8")
+
+
+def test_the_web_api_does_not_overwrite_a_changed_env_file(stack: _Stack, tmp_path: Path):
+    stack.write_manifest(api=_SLEEP)
+    real = tmp_path / "kept-elsewhere.env"
+    real.write_text("A=1\n", encoding="utf-8")
+    shared = shared_env_path("demo", "api.env")
+    shared.symlink_to(real)
+    url = "/api/projects/demo/runtime/envs/api.env"
+
+    with TestClient(create_app(registry=Registry())) as client:
+        opened = client.get(url).json()
+        assert client.put(url, json={"content": "A=2\n", "base_hash": opened["hash"]}).status_code == 200
+        assert shared.is_symlink() and real.read_text(encoding="utf-8") == "A=2\n"
+        assert client.put(url, json={"content": "A=3\n", "base_hash": opened["hash"]}).status_code == 409
+        assert real.read_text(encoding="utf-8") == "A=2\n"
+
+        # A file that does not exist yet can be created, once.
+        new = "/api/projects/demo/runtime/envs/new.env"
+        empty = client.get(new).json()
+        assert client.put(new, json={"content": "B=1\n", "base_hash": empty["hash"]}).status_code == 200
+        assert client.put(new, json={"content": "B=2\n", "base_hash": empty["hash"]}).status_code == 409

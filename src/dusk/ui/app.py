@@ -23,8 +23,10 @@ from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.core.parser import IGNORED_PARTS, LinkIndex, load_pages
 from dusk.runtime import (
+    StaleFileError,
     active_runtime_worktrees,
     init_shared_envs,
+    read_manifest_text,
     read_service_logs,
     read_shared_env_text,
     runtime_down,
@@ -35,6 +37,7 @@ from dusk.runtime import (
     runtime_switch,
     runtime_up,
     service_log_path,
+    write_manifest_text,
     write_shared_env_text,
 )
 from dusk.core.settings import detect_neovim, load_settings, save_settings
@@ -1168,6 +1171,28 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/api/projects/{slug}/runtime/manifest")
+    def api_runtime_manifest_read(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return read_manifest_text(entry)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.put("/api/projects/{slug}/runtime/manifest")
+    def api_runtime_manifest_write(slug: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        content, base_hash = payload.get("content"), payload.get("base_hash")
+        if not isinstance(content, str) or not isinstance(base_hash, str):
+            raise HTTPException(status_code=422, detail="content and base_hash are required")
+        try:
+            write_manifest_text(entry, content, base_hash)
+        except StaleFileError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"status": get_runtime_status(entry)}
+
     @app.post("/api/projects/{slug}/runtime/envs/init")
     def api_runtime_envs_init(slug: str) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
@@ -1192,9 +1217,12 @@ def create_app(
         payload: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
-        content = str(payload.get("content") or "") if isinstance(payload, dict) else ""
+        content = str(payload.get("content") or "")
+        base_hash = payload.get("base_hash")
         try:
-            res = write_shared_env_text(entry, env_name, content)
+            res = write_shared_env_text(entry, env_name, content, str(base_hash) if base_hash else None)
+        except StaleFileError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {**res, "status": get_runtime_status(entry)}

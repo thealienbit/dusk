@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, FileKey2, GitBranch, RefreshCw, RotateCw, Square, X } from "lucide-react";
+import { Check, Copy, FileKey2, GitBranch, RefreshCw, RotateCw, Square } from "lucide-react";
 import { api, type RuntimeServiceRow } from "../../api";
 import { subscribeDuskCommands } from "../../keybindings";
 import { notStartedNotice } from "../../state/replaceExternal";
@@ -29,13 +29,6 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
     runtime;
   const [cursor, setCursor] = useState<string | null>(null);
   const [copiedEnv, setCopiedEnv] = useState<string | null>(null);
-  const [editingEnv, setEditingEnv] = useState<{
-    name: string;
-    path: string;
-    content: string;
-  } | null>(null);
-  const [savingEnv, setSavingEnv] = useState(false);
-  const [envError, setEnvError] = useState<string | null>(null);
 
   const query = filter.trim().toLowerCase();
   const services = useMemo(
@@ -86,31 +79,6 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
         return { status: res.status, notice: notStartedNotice(res.switched) };
       },
     });
-
-  const openEnv = async (name: string) => {
-    setEnvError(null);
-    try {
-      const res = await api.runtimeEnvRead(slug, name);
-      setEditingEnv({ name: res.name, path: res.path, content: res.content });
-    } catch (err) {
-      runtime.setError((err as Error).message);
-    }
-  };
-
-  const saveEnv = async () => {
-    if (!editingEnv) return;
-    setSavingEnv(true);
-    setEnvError(null);
-    try {
-      const res = await api.runtimeEnvWrite(slug, editingEnv.name, editingEnv.content);
-      runtime.setStatus(res.status);
-      setEditingEnv(null);
-    } catch (err) {
-      setEnvError((err as Error).message);
-    } finally {
-      setSavingEnv(false);
-    }
-  };
 
   const copyEnvPath = (name: string, path: string) => {
     navigator.clipboard?.writeText(path).catch(() => {});
@@ -325,7 +293,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                 <li key={env.name} className={`${treeRow({})} !py-0 !pr-1`}>
                   <button
                     type="button"
-                    onClick={() => void openEnv(env.name)}
+                    onClick={() => void runtime.openFile(env.name)}
                     title={`Edit ${env.name}`}
                     className="flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 text-left"
                   >
@@ -354,70 +322,6 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
           </section>
         )}
       </div>
-
-      {editingEnv && (
-        <div
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setEditingEnv(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-        >
-          <div
-            role="dialog"
-            aria-label={`Edit ${editingEnv.name}`}
-            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-950"
-          >
-            <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3 dark:border-neutral-800">
-              <div className="min-w-0">
-                <h3 className="font-mono text-xs font-semibold text-neutral-950 dark:text-neutral-50">
-                  {editingEnv.name}
-                </h3>
-                <p className="truncate font-mono text-[10.5px] text-neutral-400">
-                  {editingEnv.path} (local only, shared across all worktrees)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingEnv(null)}
-                aria-label="Close"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <textarea
-              value={editingEnv.content}
-              onChange={(e) =>
-                setEditingEnv((cur) => (cur ? { ...cur, content: e.target.value } : null))
-              }
-              rows={16}
-              spellCheck={false}
-              aria-label={`${editingEnv.name} contents`}
-              className="w-full resize-none bg-neutral-50 p-4 font-mono text-xs text-neutral-900 focus:outline-none dark:bg-neutral-900 dark:text-neutral-100"
-            />
-            <div className="flex items-center justify-end gap-2 border-t border-neutral-200 px-4 py-2.5 dark:border-neutral-800">
-              {envError && (
-                <p className="mr-auto text-xs text-rose-600 dark:text-rose-400">{envError}</p>
-              )}
-              <button
-                type="button"
-                onClick={() => setEditingEnv(null)}
-                className="rounded-md border border-neutral-200 px-3 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-800"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingEnv}
-                onClick={() => void saveEnv()}
-                className="rounded-md bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950"
-              >
-                {savingEnv ? "Saving…" : "Save"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }

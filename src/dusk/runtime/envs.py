@@ -9,10 +9,10 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.core.vault import VaultError, content_hash
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import MANIFEST_REL_PATH, ServiceSpec, load_manifest
-from dusk.runtime.state import runtime_root, shared_env_path, shared_venv_path
+from dusk.runtime.state import check_unchanged, runtime_root, shared_env_path, shared_venv_path
 
 _VAR_TOKEN_RE = re.compile(r"\$\{(ENV|VENV|REPO|WORKTREE|WORKDIR|PORT)(?::([^}]+))?\}")
 
@@ -164,16 +164,24 @@ def init_shared_envs(entry: ProjectEntry) -> list[dict[str, Any]]:
 
 def read_shared_env_text(entry: ProjectEntry, env_name: str) -> dict[str, Any]:
     path = shared_env_path(entry.slug, env_name)
+    content = path.read_text(encoding="utf-8") if path.is_file() else ""
     return {
         "name": env_name,
         "path": str(path),
         "exists": path.is_file(),
-        "content": path.read_text(encoding="utf-8") if path.is_file() else "",
+        "content": content,
+        "hash": content_hash(content),
     }
 
 
-def write_shared_env_text(entry: ProjectEntry, env_name: str, content: str) -> dict[str, Any]:
+def write_shared_env_text(
+    entry: ProjectEntry, env_name: str, content: str, base_hash: str | None = None
+) -> dict[str, Any]:
+    """Save a shared env file. With `base_hash`, refuse if the file changed since it was read."""
     path = shared_env_path(entry.slug, env_name)
+    if base_hash is not None:
+        check_unchanged(path, base_hash)
+    # Written in place: the file can be a link to one kept elsewhere, and must stay one
     path.write_text(content, encoding="utf-8")
     try:
         os.chmod(path, 0o600)

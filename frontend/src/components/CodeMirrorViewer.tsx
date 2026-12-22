@@ -65,7 +65,7 @@ interface CodeMirrorViewerProps {
   onReady?: (handle: CodeViewerHandle | null) => void;
 }
 
-function getLanguageExtension(language: string, filePath?: string): Extension {
+export function getLanguageExtension(language: string, filePath?: string): Extension {
   const lowerPath = (filePath || "").toLowerCase();
   switch (language) {
     case "typescript":
@@ -116,7 +116,7 @@ function getLanguageExtension(language: string, filePath?: string): Extension {
   }
 }
 
-const DARK_HIGHLIGHT = HighlightStyle.define([
+export const DARK_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.keyword, t.operatorKeyword, t.modifier, t.controlKeyword], color: "#bb9af7" },
   { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#7aa2f7" },
   { tag: [t.className, t.typeName, t.namespace], color: "#2ac3de" },
@@ -132,7 +132,7 @@ const DARK_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.invalid], color: "#f87171" },
 ]);
 
-const LIGHT_HIGHLIGHT = HighlightStyle.define([
+export const LIGHT_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.keyword, t.operatorKeyword, t.modifier, t.controlKeyword], color: "#7c3aed" },
   { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#1d4ed8" },
   { tag: [t.className, t.typeName, t.namespace], color: "#0e7490" },
@@ -148,7 +148,7 @@ const LIGHT_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.invalid], color: "#dc2626" },
 ]);
 
-function buildBaseTheme(theme: "light" | "dark", fontFamily: string, fontSize: number): Extension {
+export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, fontSize: number): Extension {
   const isDark = theme === "dark";
   return EditorView.theme(
     {

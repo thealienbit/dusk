@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dusk.constants import get_home
-from dusk.core.vault import VaultError
+from dusk.core.vault import VaultError, content_hash
 from dusk.registry import ProjectEntry
 
 _LOG_LIMIT = 50 * 1024 * 1024  # bytes; a larger log is set aside when its service next starts
@@ -110,6 +110,17 @@ def service_log_path(slug: str, service_name: str) -> Path:
 
 def service_pid_path(slug: str, service_name: str) -> Path:
     return runtime_root(slug) / "pids" / f"{safe_name(service_name, 'pid')}.pid"
+
+
+class StaleFileError(VaultError):
+    """Someone else changed a file while it was being edited."""
+
+
+def check_unchanged(path: Path, base_hash: str) -> None:
+    """Refuse to overwrite a file that no longer has the text the editor started from."""
+    current = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if content_hash(current) != base_hash:
+        raise StaleFileError(f"{path.name} changed on disk since you opened it, so it was not saved.")
 
 
 def rotate_log(path: Path) -> None:
