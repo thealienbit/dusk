@@ -19,10 +19,12 @@ audit_assertions:      # safe checks the audit runs against source — replace t
 # <System / subsystem name>
 
 ## What it is
-<!-- One paragraph. What it does, what it deliberately does NOT do. -->
+<!-- Two or three short sentences: what it is and what it is for. Then, in a second
+     short paragraph, what it deliberately does NOT do. Follow _meta/WRITING.md. -->
 
 ## Architecture
-<!-- Components, data flow, how it connects to the other systems. -->
+<!-- Components, data flow, how it connects to the other systems. Say what each part
+     does; name its file once. Leave function signatures to the code. -->
 
 ## Contracts
 <!-- External surfaces others depend on: APIs, tables, queues, webhooks. -->

@@ -19,4 +19,5 @@ audit_assertions:      # safe checks the audit runs against source — replace t
 # <Title>
 
 <!-- Evergreen how-to or lookup. State how the content was derived and how to
-     regenerate/re-verify it, so validation is mechanical rather than archaeology. -->
+     regenerate/re-verify it, so validation is mechanical rather than archaeology.
+     Follow _meta/WRITING.md: short sentences, and a table for anything looked up. -->
