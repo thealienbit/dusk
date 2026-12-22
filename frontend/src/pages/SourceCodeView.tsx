@@ -44,7 +44,7 @@ export function SourceCodeView() {
         </p>
         <Link
           to={`/projects/${encodeURIComponent(slug)}/sources`}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
         >
           Manage Sources
         </Link>
@@ -106,7 +106,6 @@ function CodeLocation({ children }: { children?: React.ReactNode }) {
 
 /** Embedded Neovim, one warm session per worktree. */
 function NeovimView({ slug }: { slug: string }) {
-  const { theme } = useTheme();
   const { activePane, setActivePane } = useProjectHistory();
   const { selectedRepo, selectedWorktreeInfo, worktreeParam, openTick, consumePendingOpen } =
     useCodeWorkspace();
@@ -178,7 +177,7 @@ function NeovimView({ slug }: { slug: string }) {
   };
 
   return (
-    <div className="relative min-h-0 flex-1 bg-white dark:bg-[#0a0a0a]">
+    <div className="relative min-h-0 flex-1 bg-white dark:bg-neutral-950">
       <TopBarLocation>
         <span className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300">
           <span className="text-neutral-400">{selectedRepo}</span>
@@ -213,7 +212,7 @@ function NeovimView({ slug }: { slug: string }) {
             <button
               type="button"
               onClick={() => void launch()}
-              className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-neutral-100 dark:text-neutral-950"
+              className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-solid dark:text-neutral-950"
             >
               Retry
             </button>
@@ -231,7 +230,6 @@ function NeovimView({ slug }: { slug: string }) {
             key={session.id}
             slug={slug}
             sessionId={session.id}
-            theme={theme}
             onExit={() => setExited(true)}
             onReady={(handle) => {
               xtermRef.current = handle;
@@ -348,7 +346,7 @@ function FileView({ slug }: { slug: string }) {
   const lines = isDiff ? undefined : fileData?.line_changes;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-[#0a0a0a]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
       <CodeLocation>
         {lines && lines.added.length + lines.modified.length + lines.deleted.length > 0 && (
           <span

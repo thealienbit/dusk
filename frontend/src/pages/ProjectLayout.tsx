@@ -38,7 +38,6 @@ import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorksp
 import { FileEditorDialog } from "../components/FileEditorDialog";
 import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
-import { useTheme } from "../theme";
 
 const SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
 const SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
@@ -103,7 +102,6 @@ export function ProjectLayout() {
   const { slug = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme } = useTheme();
   const { settings } = useSettings();
   const isNeovimMode = settings.editor.code_editor === "neovim";
 
@@ -1195,7 +1193,6 @@ export function ProjectLayout() {
                   projectName={projectName}
                   sources={sources}
                   activePagePath={activePagePath}
-                  theme={theme}
                   isActivePane={activePane === "terminal"}
                   onFocusPane={() => setActivePane("terminal")}
                   onClose={() => setTerminalOpen(false)}
@@ -1238,7 +1235,7 @@ export function ProjectLayout() {
             )}
 
             {toast && (
-              <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-neutral-200 bg-neutral-900 px-3.5 py-2 font-mono text-xs text-white shadow-lg dark:border-neutral-700 dark:bg-neutral-100 dark:text-neutral-950">
+              <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-neutral-200 bg-neutral-900 px-3.5 py-2 font-mono text-xs text-white shadow-lg dark:border-neutral-700 dark:bg-solid dark:text-neutral-950">
                 {toast}
               </div>
             )}

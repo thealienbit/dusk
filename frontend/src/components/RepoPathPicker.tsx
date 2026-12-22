@@ -162,7 +162,7 @@ export function RepoPathPicker({
                       }}
                       className={`flex w-full items-start gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
                         active
-                          ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
+                          ? "bg-neutral-900 text-white dark:bg-solid dark:text-neutral-950"
                           : "text-neutral-800 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-900"
                       }`}
                     >

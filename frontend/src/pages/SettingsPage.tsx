@@ -18,7 +18,7 @@ import {
   type TerminalPreset,
 } from "../api";
 import { useSettings } from "../settings";
-import { useTheme } from "../theme";
+import { useTheme, type ThemeName } from "../theme";
 
 const CONFIG_MODES: Array<{
   id: NeovimConfigMode;
@@ -47,9 +47,15 @@ const CONFIG_MODES: Array<{
   },
 ];
 
+const THEMES: { name: ThemeName; label: string; hint: string; swatch: string }[] = [
+  { name: "light", label: "Light", hint: "Dark text on white.", swatch: "border-[#d4d4d4] bg-white text-[#171717]" },
+  { name: "dim", label: "Dim", hint: "Soft text on dark grey. Easiest on the eyes at night.", swatch: "border-[#45454a] bg-[#1b1b1d] text-[#c9c7c2]" },
+  { name: "dark", label: "Dark", hint: "Soft text on near-black.", swatch: "border-[#404040] bg-[#0a0a0a] text-[#c2c0bb]" },
+];
+
 export function SettingsPage() {
   const navigate = useNavigate();
-  const { theme, toggle } = useTheme();
+  const { theme, themeName, setTheme, toggle } = useTheme();
   const { settings, neovim, duskHome, version, saveSettings } = useSettings();
 
   const [draft, setDraft] = useState<DuskSettings>(settings);
@@ -153,6 +159,46 @@ export function SettingsPage() {
           </button>
         </div>
 
+        <section className="mb-8 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900/50">
+          <h2 id="appearance" className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
+            Appearance
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+            Applies at once, in this browser only. The sun and moon button switches between Light and
+            the dark theme you used last.
+          </p>
+          <div role="group" aria-labelledby="appearance" className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {THEMES.map((option) => (
+              <button
+                key={option.name}
+                type="button"
+                aria-pressed={themeName === option.name}
+                onClick={() => setTheme(option.name)}
+                className={`flex items-start gap-3 rounded-xl border p-3 text-left transition ${
+                  themeName === option.name
+                    ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-400 dark:bg-neutral-800/70 dark:ring-neutral-400"
+                    : "border-neutral-200 hover:border-neutral-300 dark:border-neutral-800 dark:hover:border-neutral-700"
+                }`}
+              >
+                <span
+                  aria-hidden
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-sm font-medium ${option.swatch}`}
+                >
+                  Aa
+                </span>
+                <span>
+                  <span className="block text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                    {option.label}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                    {option.hint}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+
         <form onSubmit={handleSave} className="space-y-8">
           {/* Source Code Editor Choice: CodeMirror vs Neovim */}
           <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900/50">
@@ -184,7 +230,7 @@ export function SettingsPage() {
                     </span>
                   </div>
                   {draft.editor.code_editor === "codemirror" && (
-                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-neutral-100 dark:text-neutral-950">
+                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-solid dark:text-neutral-950">
                       Active
                     </span>
                   )}
@@ -212,7 +258,7 @@ export function SettingsPage() {
                     </span>
                   </div>
                   {draft.editor.code_editor === "neovim" && (
-                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-neutral-100 dark:text-neutral-950">
+                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-solid dark:text-neutral-950">
                       Active
                     </span>
                   )}
@@ -453,7 +499,7 @@ export function SettingsPage() {
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
               >
                 <Save className="h-3.5 w-3.5" />
                 {saving ? "Saving…" : "Save Settings"}

@@ -114,7 +114,7 @@ export function ReplaceExternalDialog({ question, onAnswer }: ReplaceExternalDia
           className={`rounded-md px-3.5 py-1.5 text-xs font-medium ${
             agreed.size > 0 || !choosable
               ? "bg-rose-600 text-white hover:bg-rose-700"
-              : "bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-950"
+              : "bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-solid dark:text-neutral-950"
           }`}
         >
           {confirmLabel(command, agreed.size)}

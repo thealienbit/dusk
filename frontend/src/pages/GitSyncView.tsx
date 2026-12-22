@@ -311,7 +311,7 @@ export function GitSyncView() {
             <button
               type="submit"
               disabled={pushing || !git.remote_url}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
             >
               <ArrowUpFromLine className="h-3.5 w-3.5" />
               {pushing ? "Auditing & Pushing…" : "Audit & Push"}
@@ -419,7 +419,7 @@ export function GitSyncView() {
             <button
               type="submit"
               disabled={savingConfig}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
             >
               <Save className="h-3.5 w-3.5" />
               {savingConfig ? "Saving…" : "Save Git Config"}

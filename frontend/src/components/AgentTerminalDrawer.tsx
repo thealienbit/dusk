@@ -51,7 +51,6 @@ interface AgentTerminalDrawerProps {
   projectName: string;
   sources: Record<string, string>;
   activePagePath: string | null;
-  theme: "light" | "dark";
   isActivePane?: boolean;
   onFocusPane?: () => void;
   onClose: () => void;
@@ -297,7 +296,6 @@ export function AgentTerminalDrawer({
   projectName,
   sources,
   activePagePath,
-  theme,
   isActivePane = false,
   onFocusPane,
   onClose,
@@ -881,7 +879,7 @@ export function AgentTerminalDrawer({
       ref={drawerRef}
       style={drawerWidthStyle}
       onMouseDownCapture={() => onFocusPane?.()}
-      className={`relative flex h-full shrink-0 flex-col bg-white dark:bg-[#0a0a0a] ${
+      className={`relative flex h-full shrink-0 flex-col bg-white dark:bg-neutral-950 ${
         isActivePane
           ? "border-l-2 border-l-[#ff9e64]"
           : "border-l border-neutral-200 dark:border-neutral-800"
@@ -1016,7 +1014,7 @@ export function AgentTerminalDrawer({
           title="Launch new agent or shell tab"
           className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
             launcherOpen
-              ? "border-neutral-900 bg-neutral-900 text-white dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-950"
+              ? "border-neutral-900 bg-neutral-900 text-white dark:border-neutral-100 dark:bg-solid dark:text-neutral-950"
               : "border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:text-neutral-950 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-100"
           }`}
         >
@@ -1071,7 +1069,7 @@ export function AgentTerminalDrawer({
               type="button"
               disabled={!canLaunch}
               onClick={() => void launchSelected(selectedPreset)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
             >
               {launching ? "Starting…" : creatingWorktree ? "Create & launch" : "Launch"}
             </button>
@@ -1289,7 +1287,6 @@ export function AgentTerminalDrawer({
               key={`${activeSession.id}:${reconnects}`}
               slug={slug}
               sessionId={activeSession.id}
-              theme={theme}
               autoFocus={!promptProfile || usesAgentInput}
               onConnectionChange={(open) => setConnection(open ? "open" : "lost")}
               onExit={(code) => handleExit(activeSession.id, code)}

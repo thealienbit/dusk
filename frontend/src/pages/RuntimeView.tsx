@@ -119,7 +119,7 @@ export function RuntimeView() {
           <button
             type="button"
             onClick={insertScaffoldPrompt}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-neutral-200"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-neutral-800 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
           >
             <Sparkles className="h-3.5 w-3.5" />
             Ask Agent to Scaffold runtime.yaml

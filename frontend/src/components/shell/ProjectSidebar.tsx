@@ -93,7 +93,7 @@ export function ProjectSidebar({
               aria-current={mode === id ? "true" : undefined}
               className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
                 mode === id
-                  ? "bg-neutral-900 text-white shadow-2xs dark:bg-neutral-100 dark:text-neutral-950"
+                  ? "bg-neutral-900 text-white shadow-2xs dark:bg-solid dark:text-neutral-950"
                   : "text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
               }`}
             >

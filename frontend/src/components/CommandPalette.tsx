@@ -149,7 +149,7 @@ export function CommandPalette({
                     }}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left transition ${
                       selected
-                        ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
+                        ? "bg-neutral-900 text-white dark:bg-solid dark:text-neutral-950"
                         : "text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-900"
                     }`}
                   >

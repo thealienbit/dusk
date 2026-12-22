@@ -104,7 +104,7 @@ export function TopBar({
           aria-pressed={terminalOpen}
           className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition ${
             terminalOpen
-              ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950"
+              ? "bg-neutral-900 text-white dark:bg-solid dark:text-neutral-950"
               : "text-neutral-600 hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
           }`}
         >

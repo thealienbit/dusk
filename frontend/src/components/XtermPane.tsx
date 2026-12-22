@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { dispatchDuskCommand, matchTerminalEscapeKey } from "../keybindings";
 import { useSettings } from "../settings";
+import { TERMINAL_THEMES, oscColor } from "../state/terminalThemes";
+import { useTheme } from "../theme";
 
 /** "unknown": the connection dropped before the server confirmed, so it may have been sent. */
 export type SubmitResult = "sent" | "failed" | "unknown";
@@ -25,7 +27,6 @@ export interface XtermHandle {
 interface XtermPaneProps {
   slug: string;
   sessionId: string;
-  theme: "light" | "dark";
   /** Take keyboard focus once connected. */
   autoFocus?: boolean;
   onConnectionChange?: (connected: boolean) => void;
@@ -33,78 +34,30 @@ interface XtermPaneProps {
   onReady?: (handle: XtermHandle | null) => void;
 }
 
-const DARK_THEME: ITheme = {
-  background: "#0a0a0a",
-  foreground: "#b8bcc6",
-  cursor: "#c8ccd4",
-  cursorAccent: "#0a0a0a",
-  selectionBackground: "rgba(255, 255, 255, 0.16)",
-  black: "#1a1b1e",
-  red: "#e06c75",
-  green: "#7ec699",
-  yellow: "#d9b574",
-  blue: "#7aa2f7",
-  magenta: "#b894e8",
-  cyan: "#6bc5d2",
-  white: "#b8bcc6",
-  brightBlack: "#636875",
-  brightRed: "#ea8a92",
-  brightGreen: "#98d4ae",
-  brightYellow: "#e5c890",
-  brightBlue: "#94b5f9",
-  brightMagenta: "#c9acef",
-  brightCyan: "#89d3de",
-  brightWhite: "#d4d7df",
-};
-
-const LIGHT_THEME: ITheme = {
-  background: "#ffffff",
-  foreground: "#32363e",
-  cursor: "#32363e",
-  cursorAccent: "#ffffff",
-  selectionBackground: "rgba(23, 23, 23, 0.14)",
-  black: "#2e3138",
-  red: "#c93b47",
-  green: "#257a4a",
-  yellow: "#a37316",
-  blue: "#2e5ec9",
-  magenta: "#7e3ec2",
-  cyan: "#197c8c",
-  white: "#d4d4d8",
-  brightBlack: "#717682",
-  brightRed: "#dc4c58",
-  brightGreen: "#2f945b",
-  brightYellow: "#bd8820",
-  brightBlue: "#3f70db",
-  brightMagenta: "#9352d6",
-  brightCyan: "#2492a3",
-  brightWhite: "#f4f4f5",
-};
-
 export function XtermPane({
   slug,
   sessionId,
-  theme,
   autoFocus = true,
   onConnectionChange,
   onExit,
   onReady,
 }: XtermPaneProps) {
   const { settings } = useSettings();
+  const { themeName } = useTheme();
   const fontFamily = settings.editor.terminal_font_family;
   const fontSize = settings.editor.terminal_font_size;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitFnRef = useRef<(() => void) | null>(null);
-  const themeRef = useRef(theme);
+  const themeRef = useRef(themeName);
   const fontFamilyRef = useRef(fontFamily);
   const fontSizeRef = useRef(fontSize);
   const autoFocusRef = useRef(autoFocus);
   const onConnectionChangeRef = useRef(onConnectionChange);
   const onExitRef = useRef(onExit);
   const onReadyRef = useRef(onReady);
-  themeRef.current = theme;
+  themeRef.current = themeName;
   fontFamilyRef.current = fontFamily;
   fontSizeRef.current = fontSize;
   autoFocusRef.current = autoFocus;
@@ -129,7 +82,7 @@ export function XtermPane({
       scrollback: 5000,
       convertEol: false,
       macOptionClickForcesSelection: true,
-      theme: themeRef.current === "dark" ? DARK_THEME : LIGHT_THEME,
+      theme: TERMINAL_THEMES[themeRef.current],
     });
     const fitAddon = new FitAddon();
     const linksAddon = new WebLinksAddon();
@@ -182,16 +135,14 @@ export function XtermPane({
     // agy and opencode detect light/dark mode immediately without waiting for timeout.
     const osc10 = term.parser.registerOscHandler(10, (data) => {
       if (data === "?" && ws.readyState === WebSocket.OPEN) {
-        const rgb = themeRef.current === "dark" ? "b8b8/bcbc/c6c6" : "3232/3636/3e3e";
-        ws.send(`\x1b]10;rgb:${rgb}\x1b\\`);
+        ws.send(`\x1b]10;${oscColor(TERMINAL_THEMES[themeRef.current].foreground)}\x1b\\`);
         return true;
       }
       return false;
     });
     const osc11 = term.parser.registerOscHandler(11, (data) => {
       if (data === "?" && ws.readyState === WebSocket.OPEN) {
-        const rgb = themeRef.current === "dark" ? "0a0a/0a0a/0a0a" : "ffff/ffff/ffff";
-        ws.send(`\x1b]11;rgb:${rgb}\x1b\\`);
+        ws.send(`\x1b]11;${oscColor(TERMINAL_THEMES[themeRef.current].background)}\x1b\\`);
         return true;
       }
       return false;
@@ -336,9 +287,9 @@ export function XtermPane({
 
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = theme === "dark" ? DARK_THEME : LIGHT_THEME;
+      termRef.current.options.theme = TERMINAL_THEMES[themeName];
     }
-  }, [theme]);
+  }, [themeName]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -352,7 +303,7 @@ export function XtermPane({
     <div
       ref={containerRef}
       onMouseDown={() => termRef.current?.focus()}
-      className="h-full w-full overflow-hidden bg-white px-2 py-2 dark:bg-[#0a0a0a]"
+      className="h-full w-full overflow-hidden bg-white px-2 py-2 dark:bg-neutral-950"
     />
   );
 }

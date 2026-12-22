@@ -123,7 +123,7 @@ export const DARK_HIGHLIGHT = HighlightStyle.define([
   { tag: [t.string, t.special(t.string)], color: "#9ece6a" },
   { tag: [t.number, t.bool, t.null, t.atom], color: "#ff9e64" },
   { tag: [t.propertyName, t.attributeName], color: "#73daca" },
-  { tag: [t.comment, t.lineComment, t.blockComment], color: "#5c6773", fontStyle: "italic" },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: "#717d8a", fontStyle: "italic" },
   { tag: [t.operator, t.punctuation], color: "#89ddff" },
   { tag: [t.tagName], color: "#f7768e" },
   { tag: [t.variableName], color: "#c0caf5" },
@@ -154,8 +154,8 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
     {
       "&": {
         height: "100%",
-        backgroundColor: isDark ? "#0a0a0a" : "#ffffff",
-        color: isDark ? "#e5e5e5" : "#171717",
+        backgroundColor: isDark ? "var(--color-neutral-950)" : "#ffffff",
+        color: isDark ? "var(--color-neutral-200)" : "#171717",
         fontFamily,
         fontSize: `${fontSize}px`,
       },
@@ -172,9 +172,9 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
         padding: "0 16px 0 10px",
       },
       ".cm-gutters": {
-        backgroundColor: isDark ? "#0d0d0d" : "#fafafa",
-        color: isDark ? "#525252" : "#a3a3a3",
-        borderRight: isDark ? "1px solid #1f1f1f" : "1px solid #e5e5e5",
+        backgroundColor: isDark ? "var(--color-neutral-950)" : "#fafafa",
+        color: isDark ? "var(--color-neutral-600)" : "#a3a3a3",
+        borderRight: isDark ? "1px solid var(--color-neutral-800)" : "1px solid #e5e5e5",
         userSelect: "none",
       },
       ".cm-lineNumbers .cm-gutterElement": {
@@ -184,7 +184,7 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
       },
       ".cm-foldGutter .cm-gutterElement": {
         padding: "0 4px 0 2px",
-        color: isDark ? "#525252" : "#a3a3a3",
+        color: isDark ? "var(--color-neutral-600)" : "#a3a3a3",
       },
       ".cm-git-gutter": {
         width: "6px",
@@ -241,25 +241,25 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
         backgroundColor: isDark ? "rgba(255, 158, 100, 0.2)" : "rgba(234, 179, 8, 0.24)",
       },
       ".cm-panels": {
-        backgroundColor: isDark ? "#111111" : "#f5f5f5",
-        color: isDark ? "#e5e5e5" : "#171717",
-        borderBottom: isDark ? "1px solid #262626" : "1px solid #e5e5e5",
+        backgroundColor: isDark ? "var(--color-neutral-900)" : "#f5f5f5",
+        color: isDark ? "var(--color-neutral-200)" : "#171717",
+        borderBottom: isDark ? "1px solid var(--color-neutral-800)" : "1px solid #e5e5e5",
       },
       ".cm-search": {
         fontSize: "12px",
         padding: "6px 10px",
       },
       ".cm-search input": {
-        backgroundColor: isDark ? "#0a0a0a" : "#ffffff",
-        color: isDark ? "#f5f5f5" : "#171717",
-        border: isDark ? "1px solid #333" : "1px solid #d4d4d4",
+        backgroundColor: isDark ? "var(--color-neutral-950)" : "#ffffff",
+        color: isDark ? "var(--color-neutral-100)" : "#171717",
+        border: isDark ? "1px solid var(--color-neutral-700)" : "1px solid #d4d4d4",
         borderRadius: "4px",
         padding: "2px 6px",
       },
       ".cm-search button": {
         backgroundImage: "none",
-        backgroundColor: isDark ? "#262626" : "#e5e5e5",
-        color: isDark ? "#e5e5e5" : "#171717",
+        backgroundColor: isDark ? "var(--color-neutral-800)" : "#e5e5e5",
+        color: isDark ? "var(--color-neutral-200)" : "#171717",
         border: "none",
         borderRadius: "4px",
         padding: "2px 8px",
@@ -281,10 +281,10 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
         backgroundImage: "none",
       },
       ".cm-collapsedLines": {
-        backgroundColor: isDark ? "#141414" : "#f5f5f5",
-        color: isDark ? "#737373" : "#737373",
-        borderTop: isDark ? "1px solid #262626" : "1px solid #e5e5e5",
-        borderBottom: isDark ? "1px solid #262626" : "1px solid #e5e5e5",
+        backgroundColor: isDark ? "var(--color-neutral-900)" : "#f5f5f5",
+        color: isDark ? "var(--color-neutral-500)" : "#737373",
+        borderTop: isDark ? "1px solid var(--color-neutral-800)" : "1px solid #e5e5e5",
+        borderBottom: isDark ? "1px solid var(--color-neutral-800)" : "1px solid #e5e5e5",
         fontSize: "11px",
         padding: "3px 12px",
       },
@@ -612,7 +612,7 @@ export function CodeMirrorViewer({
   return (
     <div
       ref={containerRef}
-      className="h-full w-full overflow-hidden bg-white dark:bg-[#0a0a0a]"
+      className="h-full w-full overflow-hidden bg-white dark:bg-neutral-950"
     />
   );
 }

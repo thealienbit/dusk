@@ -2,13 +2,45 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  /* Filled buttons and selected items in the dark themes, with neutral-950 text on them */
+  --color-solid: #f5f5f5;
+  --color-solid-hover: #e5e5e5;
+}
+
 @layer base {
   html {
     color-scheme: light;
   }
 
+  /* Both dark themes redefine Tailwind's grey scale: text at the low numbers, surfaces at the
+     high ones. The text is softer than Tailwind's, which is close to white. */
   html.dark {
     color-scheme: dark;
+    --color-neutral-50: #d6d4cf;
+    --color-neutral-100: #cdcbc6;
+    --color-neutral-200: #c2c0bb;
+    --color-neutral-300: #b0aea9;
+    --color-neutral-400: #969490;
+    --color-neutral-500: #7d7b77;
+    --color-solid: #a3a19c;
+    --color-solid-hover: #b5b3ae;
+  }
+
+  html.dim {
+    --color-neutral-50: #dddbd6;
+    --color-neutral-100: #d4d2cd;
+    --color-neutral-200: #c9c7c2;
+    --color-neutral-300: #b9b7b2;
+    --color-neutral-400: #a3a19c;
+    --color-neutral-500: #8f8d89;
+    --color-neutral-600: #5f5f64;
+    --color-neutral-700: #45454a;
+    --color-neutral-800: #303034;
+    --color-neutral-900: #232326;
+    --color-neutral-950: #1b1b1d;
+    --color-solid: #a9a7a2;
+    --color-solid-hover: #bab8b3;
   }
 
   body {
@@ -68,7 +100,7 @@
   line-height: 1.7;
 }
 .dark .dusk-prose {
-  color: #e5e5e5;
+  color: var(--color-neutral-200);
 }
 
 .dusk-prose h1 {
@@ -81,7 +113,7 @@
   border-bottom: 1px solid #e5e5e5;
 }
 .dark .dusk-prose h1 {
-  border-bottom-color: #262626;
+  border-bottom-color: var(--color-neutral-800);
 }
 
 .dusk-prose h2 {
@@ -115,7 +147,7 @@
   margin: 1.75rem 0;
 }
 .dark .dusk-prose hr {
-  border-top-color: #262626;
+  border-top-color: var(--color-neutral-800);
 }
 
 .dusk-prose blockquote {
@@ -127,9 +159,9 @@
   border-radius: 0 6px 6px 0;
 }
 .dark .dusk-prose blockquote {
-  border-left-color: #525252;
-  background: #171717;
-  color: #a3a3a3;
+  border-left-color: var(--color-neutral-600);
+  background: var(--color-neutral-900);
+  color: var(--color-neutral-400);
 }
 .dusk-prose blockquote p:first-child { margin-top: 0; }
 .dusk-prose blockquote p:last-child { margin-bottom: 0; }
@@ -142,8 +174,8 @@
   border-radius: 5px;
 }
 .dark .dusk-prose code {
-  background: #171717;
-  border-color: #262626;
+  background: var(--color-neutral-900);
+  border-color: var(--color-neutral-800);
 }
 
 .dusk-prose pre {
@@ -157,8 +189,8 @@
   line-height: 1.55;
 }
 .dark .dusk-prose pre {
-  background: #141414;
-  border-color: #262626;
+  background: var(--color-neutral-900);
+  border-color: var(--color-neutral-800);
 }
 .dusk-prose pre code {
   background: transparent;
@@ -179,7 +211,7 @@
   border-bottom: 1px solid #e5e5e5;
 }
 .dark .dusk-prose th, .dark .dusk-prose td {
-  border-bottom-color: #262626;
+  border-bottom-color: var(--color-neutral-800);
 }
 .dusk-prose th {
   font-size: 11.5px;
@@ -200,11 +232,11 @@
   text-decoration-color: #171717;
 }
 .dark .dusk-prose a.vault-link {
-  color: #f5f5f5;
-  text-decoration-color: #525252;
+  color: var(--color-neutral-100);
+  text-decoration-color: var(--color-neutral-600);
 }
 .dark .dusk-prose a.vault-link:hover {
-  text-decoration-color: #f5f5f5;
+  text-decoration-color: var(--color-neutral-100);
 }
 
 .dusk-prose a:not(.vault-link) {
@@ -246,11 +278,11 @@
   border-color: #a3a3a3;
 }
 .dark .dusk-prose .mermaid-box {
-  border-color: #262626;
-  background: #141414;
+  border-color: var(--color-neutral-800);
+  background: var(--color-neutral-900);
 }
 .dark .dusk-prose .mermaid-box:hover {
-  border-color: #525252;
+  border-color: var(--color-neutral-600);
 }
 .dusk-prose .mermaid-zoom-hint {
   position: absolute;
@@ -268,9 +300,9 @@
   transition: opacity 0.15s ease;
 }
 .dark .dusk-prose .mermaid-zoom-hint {
-  color: #a3a3a3;
-  background: rgba(20, 20, 20, 0.9);
-  border-color: #303030;
+  color: var(--color-neutral-400);
+  background: color-mix(in srgb, var(--color-neutral-900) 90%, transparent);
+  border-color: var(--color-neutral-700);
 }
 .dusk-prose .mermaid-box:hover .mermaid-zoom-hint {
   opacity: 1;

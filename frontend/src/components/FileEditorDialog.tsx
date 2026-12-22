@@ -192,7 +192,7 @@ export function FileEditorDialog({
               type="button"
               disabled={busy || !dirty}
               onClick={() => void save()}
-              className="rounded-md bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-950"
+              className="rounded-md bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50 dark:bg-solid dark:text-neutral-950"
             >
               {busy ? "Saving…" : "Save"}
             </button>
