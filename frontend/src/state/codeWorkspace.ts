@@ -32,7 +32,12 @@ interface PersistedCodeState {
   viewMode?: CodeViewMode;
 }
 
-function loadCodeState(slug: string): PersistedCodeState {
+/** Remembered files and folders are kept for this many worktrees, most recent first. */
+const MAX_REMEMBERED_WORKTREES = 50;
+const SAVE_DELAY_MS = 400;
+
+/** Code mode state saved by earlier versions in this browser, used once to seed the server. */
+function loadLegacyCodeState(slug: string): PersistedCodeState {
   if (!slug) return {};
   try {
     const raw = window.localStorage.getItem(`dusk.code.state.${slug}`);
@@ -44,13 +49,20 @@ function loadCodeState(slug: string): PersistedCodeState {
   }
 }
 
-function saveCodeState(slug: string, state: PersistedCodeState): void {
-  if (!slug) return;
-  try {
-    window.localStorage.setItem(`dusk.code.state.${slug}`, JSON.stringify(state));
-  } catch {
-    // ignore storage quota errors
+/** Keep only the most recently used worktrees' entries, with `key` as the newest. */
+function touchEntry<T>(
+  map: Record<string, T> | undefined,
+  key: string,
+  value: T | undefined
+): Record<string, T> {
+  const next = { ...(map || {}) };
+  delete next[key];
+  if (value !== undefined) next[key] = value;
+  const keys = Object.keys(next);
+  for (const old of keys.slice(0, Math.max(0, keys.length - MAX_REMEMBERED_WORKTREES))) {
+    delete next[old];
   }
+  return next;
 }
 
 function worktreeStateKey(repo: string, worktree: string): string {
@@ -84,32 +96,68 @@ export function useCodeWorkspaceState({
   isNeovimMode,
   onOpenFile,
 }: CodeWorkspaceOptions) {
+  // Saved state comes from the server. Until it has loaded for this project nothing is
+  // selected and nothing is saved, so defaults never overwrite what was stored.
   const savedRef = useRef<PersistedCodeState>({});
   const savedSlugRef = useRef<string | null>(null);
   if (savedSlugRef.current !== slug) {
     savedSlugRef.current = slug;
-    savedRef.current = loadCodeState(slug);
+    savedRef.current = {};
   }
+  const [stateSlug, setStateSlug] = useState<string | null>(null);
+  const stateLoaded = stateSlug === slug;
+  const stateSlugRef = useRef<string | null>(null);
+  stateSlugRef.current = stateSlug;
+
+  const pendingSaveRef = useRef<{ slug: string; state: PersistedCodeState } | null>(null);
+  const saveTimerRef = useRef<number | undefined>(undefined);
+  const flushSave = useCallback((keepalive = false) => {
+    window.clearTimeout(saveTimerRef.current);
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    api.saveProjectUiState(pending.slug, "code", pending.state, keepalive).catch(() => {
+      // the next change saves again
+    });
+  }, []);
 
   const updatePersisted = useCallback(
     (patch: (prev: PersistedCodeState) => PersistedCodeState) => {
+      if (stateSlugRef.current !== slug) return;
       const next = patch(savedRef.current);
       savedRef.current = next;
-      saveCodeState(slug, next);
+      pendingSaveRef.current = { slug, state: next };
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => flushSave(), SAVE_DELAY_MS);
     },
-    [slug]
+    [slug, flushSave]
   );
 
+  // Send a pending save when the tab is hidden or closed, and before switching project.
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flushSave(true);
+    };
+    const onPageHide = () => flushSave(true);
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+      flushSave(true);
+    };
+  }, [slug, flushSave]);
+
   const repoNames = useMemo(() => Object.keys(sources), [sources]);
-  const [selectedRepo, setSelectedRepo] = useState(() => savedRef.current.repo || "");
+  const [selectedRepo, setSelectedRepo] = useState("");
   const [selectedWorktree, setSelectedWorktree] = useState("");
   const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
   const [worktreeDefaults, setWorktreeDefaults] = useState<Record<string, WorktreeDefaultInfo>>({});
   const [worktreesLoaded, setWorktreesLoaded] = useState(false);
 
-  const [tab, setTab] = useState<CodePanelTab>(() => toPanelTab(savedRef.current.sidebarTab));
-  const [diffBase, setDiffBase] = useState<DiffBase>(() => savedRef.current.diffBase || "HEAD");
-  const [viewMode, setViewMode] = useState<CodeViewMode>(() => savedRef.current.viewMode || "code");
+  const [tab, setTab] = useState<CodePanelTab>("files");
+  const [diffBase, setDiffBase] = useState<DiffBase>("HEAD");
+  const [viewMode, setViewMode] = useState<CodeViewMode>("code");
 
   const [changesData, setChangesData] = useState<RepoChangesData | null>(null);
   const [entriesByDir, setEntriesByDir] = useState<Record<string, RepoTreeEntry[]>>({});
@@ -138,15 +186,46 @@ export function useCodeWorkspaceState({
   const [loadedSlug, setLoadedSlug] = useState(slug);
   if (loadedSlug !== slug) {
     setLoadedSlug(slug);
-    setSelectedRepo(savedRef.current.repo || "");
+    setSelectedRepo("");
     setSelectedWorktree("");
     setWorktreesByRepo({});
     setWorktreeDefaults({});
     setWorktreesLoaded(false);
-    setTab(toPanelTab(savedRef.current.sidebarTab));
-    setDiffBase(savedRef.current.diffBase || "HEAD");
-    setViewMode(savedRef.current.viewMode || "code");
   }
+
+  // Load the saved state from the server, seeding it once from this browser's old copy
+  useEffect(() => {
+    if (!slug) return;
+    let active = true;
+    const apply = (state: PersistedCodeState) => {
+      if (!active) return;
+      savedRef.current = state;
+      setSelectedRepo(state.repo || "");
+      setSelectedWorktree("");
+      setTab(toPanelTab(state.sidebarTab));
+      setDiffBase(state.diffBase === "tracked" ? "tracked" : "HEAD");
+      setViewMode(state.viewMode === "diff" ? "diff" : "code");
+      setStateSlug(slug);
+    };
+    api
+      .projectUiState(slug)
+      .then((res) => {
+        const stored = res.code as PersistedCodeState | undefined;
+        if (stored) {
+          apply(stored);
+          return;
+        }
+        const legacy = loadLegacyCodeState(slug);
+        apply(legacy);
+        if (active && Object.keys(legacy).length > 0) {
+          api.saveProjectUiState(slug, "code", legacy).catch(() => {});
+        }
+      })
+      .catch(() => apply({}));
+    return () => {
+      active = false;
+    };
+  }, [slug]);
 
   const selectionKey = `${slug}::${worktreeStateKey(selectedRepo, selectedWorktree)}`;
   const [loadedSelection, setLoadedSelection] = useState<string | null>(null);
@@ -193,11 +272,11 @@ export function useCodeWorkspaceState({
 
   // Restore the last opened repo for this project, or fall back to the first one
   useEffect(() => {
-    if (repoNames.length === 0 || repoNames.includes(selectedRepo)) return;
+    if (!stateLoaded || repoNames.length === 0 || repoNames.includes(selectedRepo)) return;
     const remembered = savedRef.current.repo;
     setSelectedWorktree("");
     setSelectedRepo(remembered && repoNames.includes(remembered) ? remembered : repoNames[0]);
-  }, [repoNames, selectedRepo]);
+  }, [stateLoaded, repoNames, selectedRepo]);
 
   // Discover git worktrees and the runtime/branch default for each repository
   useEffect(() => {
@@ -255,6 +334,7 @@ export function useCodeWorkspaceState({
   /** True once the repository and worktree to read from are settled. */
   const ready = Boolean(
     slug &&
+      stateLoaded &&
       selectedRepo &&
       repoNames.includes(selectedRepo) &&
       worktreesLoaded &&
@@ -263,20 +343,21 @@ export function useCodeWorkspaceState({
   const live = enabled && ready;
 
   useEffect(() => {
+    if (!stateLoaded) return;
     updatePersisted((prev) => ({ ...prev, sidebarTab: tab, diffBase, viewMode }));
-  }, [tab, diffBase, viewMode, updatePersisted]);
+  }, [stateLoaded, tab, diffBase, viewMode, updatePersisted]);
 
   // Remember the open file and expanded folders for each (repo, worktree)
   useEffect(() => {
     if (!ready) return;
     const key = worktreeStateKey(selectedRepo, selectedWorktree);
     updatePersisted((prev) => {
-      const files = { ...(prev.fileByWorktree || {}) };
-      if (activePath) files[key] = activePath;
-      else delete files[key];
-      const expanded = { ...(prev.expandedByWorktree || {}) };
-      if (expandedDirs.size > 0) expanded[key] = Array.from(expandedDirs);
-      else delete expanded[key];
+      const files = touchEntry(prev.fileByWorktree, key, activePath || undefined);
+      const expanded = touchEntry(
+        prev.expandedByWorktree,
+        key,
+        expandedDirs.size > 0 ? Array.from(expandedDirs) : undefined
+      );
       return { ...prev, repo: selectedRepo, fileByWorktree: files, expandedByWorktree: expanded };
     });
   }, [ready, selectedRepo, selectedWorktree, activePath, expandedDirs, updatePersisted]);

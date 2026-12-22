@@ -58,6 +58,12 @@ from dusk.ui.source_code import (
     resolve_worktree_spec,
     search_repo_files,
 )
+from dusk.ui.ui_state import (
+    load_global_state,
+    load_project_state,
+    save_global_state,
+    save_project_state,
+)
 from dusk.ui.terminal import (
     TerminalManager,
     delete_agent_session_record,
@@ -327,6 +333,17 @@ def create_app(
             "version": __version__,
         }
 
+    @app.get("/api/ui-state")
+    def api_get_ui_state() -> dict[str, Any]:
+        return load_global_state()
+
+    @app.put("/api/ui-state/{section}")
+    def api_put_ui_state(section: str, payload: Any = Body(...)) -> dict[str, Any]:
+        try:
+            return save_global_state(section, payload)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     @app.post("/api/system/pick-folder")
     def api_pick_folder(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
         prompt = "Select folder"
@@ -416,6 +433,21 @@ def create_app(
     def api_project(slug: str) -> dict[str, Any]:
         """Name and linked repositories only; the dashboard adds stats, which read every page."""
         return {"project": _project_or_404(reg, slug).public_dict()}
+
+    @app.get("/api/projects/{slug}/ui-state")
+    def api_get_project_ui_state(slug: str) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        return load_project_state(entry.slug)
+
+    @app.put("/api/projects/{slug}/ui-state/{section}")
+    def api_put_project_ui_state(
+        slug: str, section: str, payload: Any = Body(...)
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            return save_project_state(entry.slug, section, payload)
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/dashboard")
     def api_dashboard(slug: str) -> dict[str, Any]:

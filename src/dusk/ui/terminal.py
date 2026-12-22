@@ -17,17 +17,19 @@ import struct
 import subprocess
 import tempfile
 import termios
+import time
 import unicodedata
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from dusk.constants import get_home
+from dusk.core.db import connect, now_iso, transaction
 from dusk.core.parser import IGNORED_PARTS
 from dusk.core.settings import build_neovim_launch, resolve_neovim_binary
-from dusk.core.vault import VaultError, write_atomic
+from dusk.core.vault import VaultError
 from dusk.core.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 
@@ -204,37 +206,67 @@ def _set_winsize(fd: int, cols: int, rows: int) -> None:
         pass
 
 
-def _agent_sessions_file(project: str) -> Path:
-    return get_home() / "sessions" / f"{project}.json"
+# --- Saved agent sessions (the agent_sessions table of dusk.db) ----------------------
+#
+# Every agent or shell tab has a record. `is_open` says the tab is in the agent panel; it
+# stays set when Dusk stops, so the tab comes back after a restart, and is cleared when the
+# tab is closed or its program exits. Shell records are kept for that but are not listed
+# among previous sessions, since a shell has nothing to resume.
+
+DORMANT_PREFIX = "saved:"
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# Codex prints "To continue this session, run: codex resume <id>" when it exits.
+_CODEX_RESUME_RE = re.compile(rf"codex\s*resume\s*({_UUID})")
+# Antigravity logs "... for conversation <id>" once a conversation is running.
+_AGY_CONVERSATION_RE = re.compile(rf"for conversation ({_UUID})")
+_ANSI_RE = re.compile(rb"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]")
+_LOG_TAIL_BYTES = 512 * 1024
+
+_RECORD_COLUMNS = (
+    "id, project, preset, preset_label, name, cwd, cwd_label, cli_session_id, resumable, "
+    "created_at, last_used_at, is_open, tab_order"
+)
 
 
-def load_session_history(project: str) -> list[dict[str, Any]]:
-    """Load persisted agent session records for a project, newest first."""
-    path = _agent_sessions_file(project)
-    if not path.is_file():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    items = raw.get("sessions") if isinstance(raw, dict) else raw
-    if not isinstance(items, list):
-        return []
-    valid = [item for item in items if isinstance(item, dict) and item.get("id")]
-    valid.sort(key=lambda r: str(r.get("last_used_at") or r.get("created_at") or ""), reverse=True)
-    return valid
+def agent_log_path(record_id: str) -> Path:
+    """Antigravity writes its log here, so Dusk can read the conversation id back."""
+    return get_home() / "agent-logs" / f"{record_id}.log"
 
 
-def save_session_history(project: str, records: list[dict[str, Any]]) -> None:
-    path = _agent_sessions_file(project)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ordered = sorted(
-        records,
-        key=lambda r: str(r.get("last_used_at") or r.get("created_at") or ""),
-        reverse=True,
-    )[:MAX_SAVED_SESSIONS]
-    payload = {"version": 1, "project": project, "sessions": ordered}
-    write_atomic(path, json.dumps(payload, indent=2) + "\n")
+def _record_dict(row: Any) -> dict[str, Any]:
+    record = dict(row)
+    record["resumable"] = bool(record["resumable"])
+    record["open"] = bool(record.pop("is_open"))
+    return record
+
+
+def load_session_history(project: str, *, include_shells: bool = False) -> list[dict[str, Any]]:
+    """Saved agent sessions for a project, most recently used first."""
+    query = f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE project = ?"
+    if not include_shells:
+        query += " AND preset != 'shell'"
+    with connect() as conn:
+        rows = conn.execute(query + " ORDER BY last_used_at DESC", (project,)).fetchall()
+    return [_record_dict(row) for row in rows]
+
+
+def get_session_record(record_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE id = ?", (record_id,)
+        ).fetchone()
+    return _record_dict(row) if row else None
+
+
+def open_session_records(project: str) -> list[dict[str, Any]]:
+    """Records whose tabs are in the agent panel, in tab order."""
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE project = ? AND is_open = 1 "
+            "ORDER BY tab_order, created_at",
+            (project,),
+        ).fetchall()
+    return [_record_dict(row) for row in rows]
 
 
 def record_agent_session(
@@ -249,55 +281,101 @@ def record_agent_session(
     cli_session_id: str | None,
     resumable: bool,
 ) -> dict[str, Any]:
-    now = dt.datetime.now(dt.timezone.utc).isoformat()
-    records = load_session_history(project)
-    existing = next((r for r in records if r.get("id") == record_id), None)
-    if existing is not None:
-        if name.strip():
-            existing["name"] = name.strip()
-        existing["last_used_at"] = now
-        existing["cwd"] = cwd
-        existing["cwd_label"] = cwd_label
-        if cli_session_id:
-            existing["cli_session_id"] = cli_session_id
-            existing["resumable"] = resumable
-        record = existing
-    else:
-        record = {
-            "id": record_id,
-            "project": project,
-            "preset": preset,
-            "preset_label": preset_label,
-            "name": name.strip(),
-            "cwd": cwd,
-            "cwd_label": cwd_label,
-            "cli_session_id": cli_session_id,
-            "resumable": bool(resumable and cli_session_id),
-            "created_at": now,
-            "last_used_at": now,
-        }
-        records.insert(0, record)
-    save_session_history(project, records)
+    """Save a session that has a tab open now. A tab reopened from history goes last."""
+    now = now_iso()
+    with transaction() as conn:
+        existing = conn.execute(
+            "SELECT is_open, tab_order FROM agent_sessions WHERE id = ?", (record_id,)
+        ).fetchone()
+        if existing and existing["is_open"] and existing["tab_order"] is not None:
+            tab_order = existing["tab_order"]
+        else:
+            tab_order = conn.execute(
+                "SELECT COALESCE(MAX(tab_order), 0) + 1 FROM agent_sessions "
+                "WHERE project = ? AND is_open = 1",
+                (project,),
+            ).fetchone()[0]
+        if existing:
+            conn.execute(
+                """UPDATE agent_sessions SET
+                       name = CASE WHEN ? != '' THEN ? ELSE name END,
+                       cwd = ?, cwd_label = ?, last_used_at = ?, is_open = 1, tab_order = ?,
+                       cli_session_id = COALESCE(?, cli_session_id),
+                       resumable = CASE WHEN ? IS NOT NULL THEN ? ELSE resumable END
+                   WHERE id = ?""",
+                (
+                    name.strip(), name.strip(), cwd, cwd_label, now, tab_order,
+                    cli_session_id, cli_session_id, int(resumable), record_id,
+                ),
+            )
+        else:
+            conn.execute(
+                f"INSERT INTO agent_sessions ({_RECORD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (
+                    record_id, project, preset, preset_label, name.strip(), cwd, cwd_label,
+                    cli_session_id, int(bool(resumable and cli_session_id)), now, now, tab_order,
+                ),
+            )
+        # Keep the newest records; never drop one whose tab is open.
+        conn.execute(
+            """DELETE FROM agent_sessions WHERE project = ? AND is_open = 0 AND id NOT IN (
+                   SELECT id FROM agent_sessions WHERE project = ?
+                   ORDER BY last_used_at DESC LIMIT ?)""",
+            (project, project, MAX_SAVED_SESSIONS),
+        )
+    record = get_session_record(record_id)
+    assert record is not None
     return record
 
 
+def set_session_open(project: str, record_id: str, is_open: bool) -> bool:
+    with transaction() as conn:
+        cur = conn.execute(
+            "UPDATE agent_sessions SET is_open = ? WHERE id = ? AND project = ?",
+            (int(is_open), record_id, project),
+        )
+    return cur.rowcount > 0
+
+
+def set_cli_session_id(record_id: str, cli_session_id: str) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "UPDATE agent_sessions SET cli_session_id = ?, resumable = 1 WHERE id = ?",
+            (cli_session_id, record_id),
+        )
+
+
 def rename_agent_session_record(project: str, record_id: str, new_name: str) -> dict[str, Any] | None:
-    records = load_session_history(project)
-    target = next((r for r in records if r.get("id") == record_id), None)
-    if target is None:
-        return None
-    target["name"] = new_name.strip()
-    save_session_history(project, records)
-    return target
+    with transaction() as conn:
+        cur = conn.execute(
+            "UPDATE agent_sessions SET name = ? WHERE id = ? AND project = ?",
+            (new_name.strip(), record_id, project),
+        )
+    return get_session_record(record_id) if cur.rowcount else None
 
 
 def delete_agent_session_record(project: str, record_id: str) -> bool:
-    records = load_session_history(project)
-    remaining = [r for r in records if r.get("id") != record_id]
-    if len(remaining) == len(records):
-        return False
-    save_session_history(project, remaining)
-    return True
+    with transaction() as conn:
+        cur = conn.execute(
+            "DELETE FROM agent_sessions WHERE id = ? AND project = ?", (record_id, project)
+        )
+    if cur.rowcount:
+        agent_log_path(record_id).unlink(missing_ok=True)
+    return cur.rowcount > 0
+
+
+def _read_tail(path: Path, limit: int = _LOG_TAIL_BYTES) -> str:
+    try:
+        with path.open("rb") as fh:
+            fh.seek(max(0, path.stat().st_size - limit))
+            return fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _last_match(regex: re.Pattern[str], text: str) -> str | None:
+    found = regex.findall(text)
+    return found[-1] if found else None
 
 
 def _build_agent_command(
@@ -309,6 +387,7 @@ def _build_agent_command(
     name: str,
     cli_session_id: str | None = None,
     is_resume: bool = False,
+    log_path: Path | None = None,
 ) -> tuple[list[str], str | None, bool]:
     """Build native CLI argv for creating or resuming an agent session.
 
@@ -351,11 +430,13 @@ def _build_agent_command(
         return [binary, "--session", sid], sid, True
 
     if preset.id == "agy":
+        # Its own log file lets Dusk read the conversation id back (see agent_log_path).
+        logging = ["--log-file", str(log_path)] if log_path else []
+        if is_resume and cli_session_id:
+            return [binary, "--conversation", cli_session_id, *logging], cli_session_id, True
         if is_resume:
-            if cli_session_id:
-                return [binary, "--resume", cli_session_id], cli_session_id, True
-            return [binary, "--continue"], None, False
-        return list(base_cmd), None, False
+            return [binary, "--continue", *logging], None, False
+        return [*base_cmd, *logging], None, False
 
     if preset.id == "codex":
         if is_resume:
@@ -393,6 +474,9 @@ class TerminalSession:
     _subscribers: set[asyncio.Queue[bytes | None]] = field(default_factory=set)
     _closed: bool = False
     _submit_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    on_exit: Callable[["TerminalSession"], None] | None = None
+    # Path of the program's side of the terminal, used to keep it open during shutdown.
+    slave_path: str | None = None
 
     def start_reader(self) -> None:
         os.set_blocking(self.master_fd, False)
@@ -430,6 +514,21 @@ class TerminalSession:
             except asyncio.QueueFull:
                 pass
 
+    def drain(self) -> None:
+        """Read whatever output is waiting, for when the event loop is not reading it."""
+        while not self._closed:
+            try:
+                chunk = os.read(self.master_fd, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self._append_buffer(chunk)
+
+    def output_text(self) -> str:
+        """Recent output as plain text, without terminal control sequences."""
+        return _ANSI_RE.sub(b"", b"".join(self._buffer)).decode("utf-8", errors="replace")
+
     def _mark_exited(self) -> None:
         if self._closed:
             return
@@ -459,6 +558,11 @@ class TerminalSession:
             try:
                 queue.put_nowait(None)
             except asyncio.QueueFull:
+                pass
+        if self.on_exit is not None:
+            try:
+                self.on_exit(self)
+            except Exception:
                 pass
 
     def subscribe(self) -> tuple[bytes, asyncio.Queue[bytes | None]]:
@@ -581,6 +685,7 @@ class TerminalSession:
             "alive": self.alive,
             "exit_code": self.exit_code,
             "created_at": self.created_at,
+            "dormant": False,
         }
 
 
@@ -589,13 +694,70 @@ class TerminalManager:
 
     def __init__(self) -> None:
         self._sessions: dict[str, TerminalSession] = {}
+        self._shutting_down = False
 
     def list_sessions(self, project: str) -> list[dict[str, Any]]:
-        return [
-            s.public_dict()
-            for s in self._sessions.values()
-            if s.project == project and s.preset != "neovim"
+        """Live tabs plus tabs left open when Dusk last stopped ("dormant"), in tab order."""
+        live = [
+            s for s in self._sessions.values() if s.project == project and s.preset != "neovim"
         ]
+        for session in live:
+            if session.alive and session.preset == "agy":
+                self._capture_cli_session_id(session)
+        records = open_session_records(project)
+        order = {record["id"]: index for index, record in enumerate(records)}
+        live_records = {s.record_id for s in live}
+        items: list[tuple[int, dict[str, Any]]] = [
+            (order.get(s.record_id or "", len(order) + index), s.public_dict())
+            for index, s in enumerate(live)
+        ]
+        items += [
+            (order[r["id"]], self._dormant_dict(r)) for r in records if r["id"] not in live_records
+        ]
+        items.sort(key=lambda item: item[0])
+        return [item for _, item in items]
+
+    @staticmethod
+    def _dormant_dict(record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": f"{DORMANT_PREFIX}{record['id']}",
+            "project": record["project"],
+            "preset": record["preset"],
+            "label": record["preset_label"],
+            "name": record["name"],
+            "record_id": record["id"],
+            "cli_session_id": record["cli_session_id"],
+            "cwd": record["cwd"],
+            "cwd_label": record["cwd_label"],
+            "cols": 100,
+            "rows": 30,
+            "alive": False,
+            "exit_code": None,
+            "created_at": record["created_at"],
+            "dormant": True,
+        }
+
+    def _capture_cli_session_id(self, session: TerminalSession) -> None:
+        """Store the conversation id Antigravity or Codex chose, once it can be read."""
+        if not session.record_id:
+            return
+        if session.preset == "agy":
+            found = _last_match(_AGY_CONVERSATION_RE, _read_tail(agent_log_path(session.record_id)))
+        elif session.preset == "codex":
+            found = _last_match(_CODEX_RESUME_RE, session.output_text())
+        else:
+            return
+        if found and found != session.cli_session_id:
+            session.cli_session_id = found
+            set_cli_session_id(session.record_id, found)
+
+    def _on_session_exit(self, session: TerminalSession) -> None:
+        if session.preset == "neovim" or not session.record_id:
+            return
+        self._capture_cli_session_id(session)
+        # While Dusk is stopping, tabs stay open so they come back after the restart.
+        if not self._shutting_down:
+            set_session_open(session.project, session.record_id, False)
 
     def get(self, project: str, session_id: str) -> TerminalSession | None:
         session = self._sessions.get(session_id)
@@ -653,15 +815,15 @@ class TerminalManager:
         socket_path: str | None = None,
     ) -> TerminalSession:
         clean_name = (name or "").strip()
+        new_record_id = str(uuid.uuid4())
         record_id: str | None = None
         cli_session_id: str | None = None
         resumable = False
         is_resume = False
 
         if resume_record_id:
-            history = load_session_history(entry.slug)
-            saved = next((r for r in history if r.get("id") == resume_record_id), None)
-            if saved is None:
+            saved = get_session_record(resume_record_id)
+            if saved is None or saved["project"] != entry.slug:
                 raise VaultError(f"Saved agent session not found: {resume_record_id}")
 
             # If this saved session is already running in an open tab, reuse it directly
@@ -710,6 +872,10 @@ class TerminalManager:
                 raise VaultError(f"CLI for '{preset.label}' is not installed on PATH")
             label = label_override or preset.label
             effective_preset = preset.id
+            log_path = None
+            if preset.id == "agy":
+                log_path = agent_log_path(record_id or new_record_id)
+                log_path.parent.mkdir(parents=True, exist_ok=True)
             cmd, cli_session_id, resumable = _build_agent_command(
                 preset,
                 binary,
@@ -718,13 +884,19 @@ class TerminalManager:
                 name=clean_name,
                 cli_session_id=cli_session_id,
                 is_resume=is_resume,
+                log_path=log_path,
             )
-            persist_history = not preset.is_shell
-            if persist_history and not record_id:
-                record_id = cli_session_id or str(uuid.uuid4())
+            # Shells are recorded too, so their tabs come back after a restart.
+            persist_history = True
+            if not record_id:
+                record_id = cli_session_id or new_record_id
 
         master_fd, slave_fd = pty.openpty()
         _set_winsize(slave_fd, cols, rows)
+        try:
+            slave_path: str | None = os.ttyname(slave_fd)
+        except OSError:
+            slave_path = None
 
         env = os.environ.copy()
         # Strip host terminal emulator & nested-agent env vars so TUIs adapt to xterm.js cleanly
@@ -799,7 +971,9 @@ class TerminalManager:
             proc=proc,
             loop=loop,
             socket_path=socket_path,
+            slave_path=slave_path,
         )
+        session.on_exit = self._on_session_exit
         session.start_reader()
         self._sessions[session.id] = session
 
@@ -868,6 +1042,8 @@ class TerminalManager:
         return session, False
 
     def close_session(self, project: str, session_id: str) -> bool:
+        if session_id.startswith(DORMANT_PREFIX):
+            return set_session_open(project, session_id[len(DORMANT_PREFIX):], False)
         session = self.get(project, session_id)
         if session is None:
             return False
@@ -876,6 +1052,45 @@ class TerminalManager:
         return True
 
     def close_all(self) -> None:
+        """Stop every session for shutdown, leaving their tabs open for the next start."""
+        self._shutting_down = True
+        # Codex prints its conversation id when it quits, so ask it to quit first.
+        codex = [s for s in self._sessions.values() if s.alive and s.preset == "codex"]
+        # The event loop is not reading output now, and macOS discards unread output once
+        # the program's side of the terminal closes. Holding that side open keeps the last
+        # lines readable; keep reading while waiting as well.
+        holders: list[int] = []
+        for session in codex:
+            if session.slave_path:
+                try:
+                    holders.append(
+                        os.open(session.slave_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                    )
+                except OSError:
+                    pass
+
+        def wait(seconds: float) -> None:
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                for session in codex:
+                    session.drain()
+                if all(s.proc.poll() is not None for s in codex):
+                    return
+                time.sleep(0.05)
+
+        for _ in range(2):
+            for session in codex:
+                session.write(b"\x03")
+            wait(0.3)
+        wait(2.5)
+        for session in codex:
+            session.drain()
+            self._capture_cli_session_id(session)
+        for fd in holders:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         for session in list(self._sessions.values()):
             try:
                 session.close()

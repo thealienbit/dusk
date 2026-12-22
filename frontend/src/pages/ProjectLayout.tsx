@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { api, type TreeNode } from "../api";
-import { AgentTerminalDrawer } from "../components/AgentTerminalDrawer";
+import {
+  AgentTerminalDrawer,
+  cachedAgentPanelState,
+  loadAgentPanelState,
+  saveAgentPanelState,
+} from "../components/AgentTerminalDrawer";
 import { CommandPalette, type PaletteItem } from "../components/CommandPalette";
 import { KeybindingsModal } from "../components/KeybindingsModal";
 import { WhichKeyPopup } from "../components/WhichKeyPopup";
@@ -113,7 +118,25 @@ export function ProjectLayout() {
     () => readStored(SIDEBAR_COLLAPSED_KEY) === "true"
   );
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  // Open or closed is kept on the server for all projects, so the panel stays as it was
+  // after opening Settings, switching project, or reloading.
+  const [terminalOpen, setTerminalOpen] = useState(() => cachedAgentPanelState()?.open ?? false);
+  const panelStateReadyRef = useRef(cachedAgentPanelState() !== null);
+  useEffect(() => {
+    if (panelStateReadyRef.current) return;
+    let active = true;
+    loadAgentPanelState().then((state) => {
+      if (!active) return;
+      panelStateReadyRef.current = true;
+      setTerminalOpen(state.open);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (panelStateReadyRef.current) saveAgentPanelState({ open: terminalOpen });
+  }, [terminalOpen]);
   const [runningTerminals, setRunningTerminals] = useState(0);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [pageHistory, setPageHistory] = useState<string[]>([]);

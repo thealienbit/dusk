@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  type ProjectUiState,
   type SavedAgentSession,
   type SourceBranches,
   type TerminalPreset,
@@ -82,6 +83,68 @@ function loadStoredWidth(): number {
   }
   return DEFAULT_WIDTH;
 }
+
+interface AgentPanelState {
+  open: boolean;
+  width: number;
+}
+
+// The panel's open state and width are kept on the server for all projects, and cached
+// here so moving between Dusk pages restores them without waiting for the server.
+let panelState: AgentPanelState | null = null;
+let panelLoad: Promise<AgentPanelState> | null = null;
+let panelSaveTimer: number | undefined;
+let panelSavePending = false;
+
+/** The agent panel's state if it has been loaded, else null. */
+export function cachedAgentPanelState(): AgentPanelState | null {
+  return panelState;
+}
+
+/** Load the agent panel's state from the server, falling back to this browser's old width. */
+export function loadAgentPanelState(): Promise<AgentPanelState> {
+  if (panelState) return Promise.resolve(panelState);
+  panelLoad ??= api
+    .uiState()
+    .then(
+      (res) => res.agent_panel,
+      () => undefined
+    )
+    .then((saved) => {
+      const width =
+        typeof saved?.width === "number" && saved.width >= MIN_WIDTH
+          ? saved.width
+          : loadStoredWidth();
+      panelState ??= { open: Boolean(saved?.open), width };
+      return panelState;
+    });
+  return panelLoad;
+}
+
+function flushAgentPanelState(keepalive = false) {
+  window.clearTimeout(panelSaveTimer);
+  if (!panelSavePending || !panelState) return;
+  panelSavePending = false;
+  api.saveUiState("agent_panel", panelState, keepalive).catch(() => {
+    // the next change saves again
+  });
+}
+
+/** Remember the agent panel's open state or width; saved shortly after the last change. */
+export function saveAgentPanelState(patch: Partial<AgentPanelState>) {
+  const current = panelState ?? { open: false, width: loadStoredWidth() };
+  const next = { ...current, ...patch, width: Math.round(patch.width ?? current.width) };
+  if (panelState && next.open === panelState.open && next.width === panelState.width) return;
+  panelState = next;
+  panelSavePending = true;
+  window.clearTimeout(panelSaveTimer);
+  panelSaveTimer = window.setTimeout(() => flushAgentPanelState(), 400);
+}
+
+window.addEventListener("pagehide", () => flushAgentPanelState(true));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushAgentPanelState(true);
+});
 
 function loadStoredPreset(fallback = "agy"): string {
   try {
@@ -263,7 +326,9 @@ export function AgentTerminalDrawer({
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [width, setWidth] = useState<number>(loadStoredWidth);
+  const [width, setWidth] = useState<number>(
+    () => cachedAgentPanelState()?.width ?? loadStoredWidth()
+  );
   const [maximized, setMaximized] = useState(false);
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<XtermHandle | null>(null);
@@ -383,8 +448,13 @@ export function AgentTerminalDrawer({
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.terminalPresets(), api.listTerminals(slug)])
-      .then(([presetRes, listRes]) => {
+    tabStateSlugRef.current = null;
+    Promise.all([
+      api.terminalPresets(),
+      api.listTerminals(slug),
+      api.projectUiState(slug).catch(() => ({}) as ProjectUiState),
+    ])
+      .then(([presetRes, listRes, uiState]) => {
         if (!active) return;
         setPresets(presetRes.presets);
         const preferred = loadStoredPreset(defaultAgentPreset);
@@ -394,11 +464,12 @@ export function AgentTerminalDrawer({
         else if (fallback) setSelectedPreset(fallback.id);
 
         setSessions(listRes.sessions);
-        if (listRes.sessions.length > 0) {
-          setActiveId(listRes.sessions[listRes.sessions.length - 1].id);
-        } else {
-          setActiveId(null);
-        }
+        // Reopen the tab that was active, else the newest one
+        const remembered = uiState.agent?.active_record;
+        const last = listRes.sessions[listRes.sessions.length - 1];
+        const match = remembered ? listRes.sessions.find((s) => s.record_id === remembered) : undefined;
+        setActiveId((match ?? last)?.id ?? null);
+        tabStateSlugRef.current = slug;
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -415,14 +486,7 @@ export function AgentTerminalDrawer({
       setMaximized(false);
       setWidth(clampWidth(window.innerWidth - e.clientX));
     };
-    const onUp = () => {
-      setDragging(false);
-      try {
-        window.localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(width)));
-      } catch {
-        // ignore
-      }
-    };
+    const onUp = () => setDragging(false);
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
     window.addEventListener("mousemove", onMove);
@@ -433,17 +497,22 @@ export function AgentTerminalDrawer({
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [dragging, width]);
+  }, [dragging]);
 
-  // Persist width on drag finish
+  // Remember the width once a drag ends (the zoomed width is not kept)
   useEffect(() => {
     if (dragging || maximized) return;
-    try {
-      window.localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(width)));
-    } catch {
-      // ignore
-    }
+    saveAgentPanelState({ width });
   }, [width, dragging, maximized]);
+
+  // Remember the active tab for this project once its saved choice has been applied.
+  // Tabs are remembered by their saved session, since tab ids change when Dusk restarts.
+  const tabStateSlugRef = useRef<string | null>(null);
+  const activeRecord = sessions.find((s) => s.id === activeId)?.record_id ?? null;
+  useEffect(() => {
+    if (tabStateSlugRef.current !== slug) return;
+    api.saveProjectUiState(slug, "agent", { active_record: activeRecord }).catch(() => {});
+  }, [slug, activeRecord]);
 
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -554,6 +623,31 @@ export function AgentTerminalDrawer({
       branches,
     ]
   );
+
+  // A tab left open when Dusk last stopped resumes its conversation once it is selected,
+  // so a restart does not start every agent at once.
+  const resumingRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSession?.dormant || !activeSession.record_id) return;
+    if (resumingRef.current === activeSession.id) return;
+    const dormantId = activeSession.id;
+    resumingRef.current = dormantId;
+    setError(null);
+    api
+      .createTerminal(slug, { resume_record_id: activeSession.record_id })
+      .then((res) => {
+        setSessions((prev) =>
+          prev
+            .filter((s) => s.id !== res.session.id)
+            .map((s) => (s.id === dormantId ? res.session : s))
+        );
+        setActiveId((current) => (current === dormantId ? res.session.id : current));
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => {
+        if (resumingRef.current === dormantId) resumingRef.current = null;
+      });
+  }, [slug, activeSession]);
 
   const resumeSavedSession = useCallback(
     async (record: SavedAgentSession) => {
@@ -831,10 +925,14 @@ export function AgentTerminalDrawer({
                     setEditingTabId(s.id);
                     setEditingTabName(s.name || "");
                   }}
-                  title={`${name ? `${name} (${s.label})` : s.label} — ${s.cwd}${
+                  title={`${s.dormant ? "Not running; opens when selected\n" : ""}${
+                    name ? `${name} (${s.label})` : s.label
+                  } — ${s.cwd}${
                     s.cli_session_id ? `\nSession ID: ${s.cli_session_id}` : ""
                   }\nDouble-click to rename`}
                   className={`group flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition ${
+                    s.dormant ? "opacity-60" : ""
+                  } ${
                     isActive
                       ? "border-neutral-300 bg-white font-medium text-neutral-900 shadow-2xs dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
                       : "border-transparent text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-200"
@@ -1122,7 +1220,7 @@ export function AgentTerminalDrawer({
       )}
 
       {/* Slim quick-action bar when a live session is active */}
-      {activeSession && (
+      {activeSession && !activeSession.dormant && (
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-neutral-200/80 bg-neutral-50/50 px-2.5 py-1.5 dark:border-neutral-800/80 dark:bg-neutral-950">
           {!promptProfile && (
             <button
@@ -1175,7 +1273,11 @@ export function AgentTerminalDrawer({
         className="relative min-h-0 flex-1"
         onFocusCapture={() => activeId && setUsesAgentInput(activeId, true)}
       >
-        {activeSession ? (
+        {activeSession?.dormant ? (
+          <div className="flex h-full items-center justify-center text-xs text-neutral-400">
+            Resuming {activeSession.name?.trim() || activeSession.label}…
+          </div>
+        ) : activeSession ? (
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center text-xs text-neutral-400">

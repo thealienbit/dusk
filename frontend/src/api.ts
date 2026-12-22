@@ -66,6 +66,8 @@ export interface TerminalSessionInfo {
   alive: boolean;
   exit_code: number | null;
   created_at: string;
+  /** A tab left open when Dusk last stopped; it resumes when selected. */
+  dormant?: boolean;
 }
 
 export interface SavedAgentSession {
@@ -427,7 +429,48 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** Screen state shared by all projects, kept on the server. */
+export interface GlobalUiState {
+  agent_panel?: { open?: boolean; width?: number };
+}
+
+/** Screen state for one project, kept on the server. */
+export interface ProjectUiState {
+  code?: Record<string, unknown>;
+  /** The saved session record of the active agent tab; tab ids change on restart. */
+  agent?: { active_record?: string | null };
+}
+
+/** Keepalive requests outlive the page, but browsers cap their body at 64 KB. */
+const KEEPALIVE_LIMIT = 60_000;
+
+function putJson<T>(url: string, value: unknown, keepalive = false) {
+  const body = JSON.stringify(value);
+  return fetchJson<T>(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body,
+    keepalive: keepalive && body.length < KEEPALIVE_LIMIT,
+  });
+}
+
 export const api = {
+  uiState: () => fetchJson<GlobalUiState>("/api/ui-state"),
+  saveUiState: (section: keyof GlobalUiState, value: unknown, keepalive = false) =>
+    putJson(`/api/ui-state/${section}`, value, keepalive),
+  projectUiState: (slug: string) =>
+    fetchJson<ProjectUiState>(`/api/projects/${encodeURIComponent(slug)}/ui-state`),
+  saveProjectUiState: (
+    slug: string,
+    section: keyof ProjectUiState,
+    value: unknown,
+    keepalive = false
+  ) =>
+    putJson(
+      `/api/projects/${encodeURIComponent(slug)}/ui-state/${section}`,
+      value,
+      keepalive
+    ),
   projects: () => fetchJson<{ projects: ProjectSummary[] }>("/api/projects"),
   createProject: (payload: {
     name: string;
