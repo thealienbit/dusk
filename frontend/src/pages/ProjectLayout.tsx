@@ -35,6 +35,7 @@ import {
 import { useSettings } from "../settings";
 import { pageCache } from "../state/pageCache";
 import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
+import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { useTheme } from "../theme";
 
@@ -1206,6 +1207,9 @@ export function ProjectLayout() {
             <WhichKeyPopup prefix={pendingPrefix} />
 
             {helpOpen && <KeybindingsModal onClose={() => setHelpOpen(false)} />}
+            {runtime.question && (
+              <ReplaceExternalDialog question={runtime.question} onAnswer={runtime.answerQuestion} />
+            )}
 
             {paletteKind && (
               <CommandPalette

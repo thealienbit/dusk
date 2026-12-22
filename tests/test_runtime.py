@@ -680,6 +680,19 @@ def test_worker_started_outside_dusk(stack: _Stack):
     runtime_down(stack.entry)
 
 
+def test_a_shell_that_mentions_a_worker_is_not_the_worker(stack: _Stack):
+    marker = f"worker-{os.getpid()}-mentioned"
+    stack.write_manifest(w={"command": "exec sleep 300", "process_pattern": marker})
+    # The trailing command keeps the shell itself alive, as in an agent's or a user's terminal.
+    shell = stack.outside("/bin/sh", "-c", f"sleep 300; echo {marker}")
+
+    assert runtime_status(stack.entry)["services"][0]["state"] == "DOWN"
+    assert runtime_externals(stack.entry) == []
+    runtime_up(stack.entry)
+    runtime_down(stack.entry)
+    assert _running(shell)
+
+
 def test_container_ports_are_never_offered(stack: _Stack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     port = _find_free_port()
     stack.write_manifest(api=stack.server(port))
@@ -742,4 +755,29 @@ def test_cli_asks_before_replacing(stack: _Stack, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     assert cli_main(["run", "up", "--replace-external", "-p", "demo"]) == 0
     assert not _running(pid)
+    runtime_down(stack.entry)
+
+
+def test_web_api_replaces_only_what_the_user_agreed_to(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    pid = stack.outside_on(port)
+    base = "/api/projects/demo/runtime"
+
+    with TestClient(create_app(registry=Registry())) as client:
+        rows = client.get(f"{base}/externals", params={"service": "api", "before_restart": True}).json()["externals"]
+        assert [(row["service"], row["port"], row["stoppable"]) for row in rows] == [("api", port, True)]
+        assert [proc["pid"] for proc in rows[0]["processes"]] == [pid]
+
+        # Older pages send no body at all.
+        refused = client.post(f"{base}/services/api/restart")
+        assert refused.status_code == 400 and f"port {port}" in refused.json()["detail"]
+        assert client.post(f"{base}/up", json={}).json()["services"][0]["action"] == "skipped_external"
+        assert client.post(f"{base}/up", json={"replace": {"api": [{"pid": "x"}]}}).status_code == 422
+        assert _running(pid)
+
+        agreed = {"replace": {"api": rows[0]["processes"]}}
+        assert client.post(f"{base}/services/api/restart", json=agreed).json()["start"]["action"] == "started"
+    assert not _running(pid)
+    assert _served_by(port) == "dusk"
     runtime_down(stack.entry)

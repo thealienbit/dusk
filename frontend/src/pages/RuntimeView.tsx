@@ -4,6 +4,7 @@ import { AlertTriangle, Play, RefreshCw, Search, Server, Sparkles, Square } from
 import { api } from "../api";
 import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
 import { dispatchDuskCommand } from "../keybindings";
+import { skippedNotice } from "../state/replaceExternal";
 import { useRuntimeWorkspace } from "../state/runtimeWorkspace";
 
 const barButton =
@@ -12,7 +13,8 @@ const barButton =
 /** Runtime mode's main area: live logs for the service selected in the side panel. */
 export function RuntimeView() {
   const { slug = "" } = useParams();
-  const { status, selectedLog, busyKey, error, refresh, runAction } = useRuntimeWorkspace();
+  const { status, selectedLog, busyKey, error, refresh, runAction, runReplacing } =
+    useRuntimeWorkspace();
 
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logPath, setLogPath] = useState("");
@@ -80,7 +82,7 @@ export function RuntimeView() {
   };
 
   const errorBanner = error && (
-    <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+    <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs whitespace-pre-line text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
       {error}
     </div>
   );
@@ -168,7 +170,16 @@ export function RuntimeView() {
         <button
           type="button"
           disabled={busyKey !== null}
-          onClick={() => void runAction("up", () => api.runtimeUp(slug))}
+          onClick={() =>
+            void runReplacing({
+              key: "up",
+              command: "up",
+              run: async (replace, declined) => {
+                const res = await api.runtimeUp(slug, { replace });
+                return { status: res.status, notice: skippedNotice(res.services, declined) };
+              },
+            })
+          }
           title="Start infrastructure and all services"
           className={barButton}
         >

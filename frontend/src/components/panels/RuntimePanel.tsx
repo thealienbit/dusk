@@ -24,7 +24,8 @@ interface RuntimePanelProps {
 /** Side panel content for Runtime mode: services, infrastructure and shared envs. */
 export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProps) {
   const runtime = useRuntimeWorkspace();
-  const { slug, status, selectedLog, setSelectedLog, busyKey, runAction, filter } = runtime;
+  const { slug, status, selectedLog, setSelectedLog, busyKey, runAction, runReplacing, filter } =
+    runtime;
   const [cursor, setCursor] = useState<string | null>(null);
   const [copiedEnv, setCopiedEnv] = useState<string | null>(null);
   const [editingEnv, setEditingEnv] = useState<{
@@ -74,9 +75,13 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
   }, [focused, services, infra, cursor, selectedLog, setSelectedLog, onOpenLog]);
 
   const switchWorktree = (svc: RuntimeServiceRow, worktree: string, group = false) =>
-    void runAction(`switch:${svc.name}`, () =>
-      api.runtimeSwitch(slug, svc.name, { worktree, include_group: group })
-    );
+    void runReplacing({
+      key: `switch:${svc.name}`,
+      command: "switch",
+      service: svc.name,
+      includeGroup: group,
+      run: (replace) => api.runtimeSwitch(slug, svc.name, { worktree, include_group: group, replace }),
+    });
 
   const openEnv = async (name: string) => {
     setEnvError(null);
@@ -110,7 +115,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
   };
 
   const error = showError && runtime.error && (
-    <p className="mx-1 mt-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+    <p className="mx-1 mt-2 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-xs break-words whitespace-pre-line text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
       {runtime.error}
     </p>
   );
@@ -186,9 +191,12 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                         type="button"
                         disabled={busyKey !== null}
                         onClick={() =>
-                          void runAction(`restart:${svc.name}`, () =>
-                            api.runtimeRestart(slug, svc.name)
-                          )
+                          void runReplacing({
+                            key: `restart:${svc.name}`,
+                            command: "restart",
+                            service: svc.name,
+                            run: (replace) => api.runtimeRestart(slug, svc.name, replace),
+                          })
                         }
                         title={`Restart ${svc.name}`}
                         aria-label={`Restart ${svc.name}`}
@@ -209,6 +217,18 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                         <Square className="h-3 w-3" />
                       </button>
                     </div>
+                    {svc.external && (
+                      <p
+                        title={svc.external.reason}
+                        className="truncate pr-2 pb-0.5 pl-6 text-[11px] font-normal text-amber-700 dark:text-amber-400"
+                      >
+                        {svc.external.container
+                          ? `Container ${svc.external.container} has the port`
+                          : `Not started by Dusk${
+                              svc.external.processes[0] ? ` (pid ${svc.external.processes[0].pid})` : ""
+                            }`}
+                      </p>
+                    )}
                     <div className="flex items-center gap-1.5 pr-2 pb-1.5 pl-6 font-normal">
                       <GitBranch className="h-3 w-3 shrink-0 text-neutral-400" />
                       {worktrees.length > 1 ? (

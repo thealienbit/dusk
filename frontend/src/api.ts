@@ -174,6 +174,37 @@ export interface RuntimeInfraRow {
   optional: boolean;
 }
 
+/** A process Dusk didn't start. `started` tells it apart from a later process with the same PID. */
+export interface RuntimeExternalProcess {
+  pid: number;
+  started: number;
+  command: string;
+}
+
+/** What is in a service's way: something on its port, or a copy started outside Dusk. */
+export interface RuntimeExternal {
+  reason: string;
+  container: string | null;
+  /** False for containers and other Dusk services, which have their own way to stop. */
+  stoppable: boolean;
+  processes: RuntimeExternalProcess[];
+}
+
+export interface RuntimeExternalRow extends RuntimeExternal {
+  service: string;
+  port: number | null;
+  optional: boolean;
+}
+
+/** Processes the user agreed to stop, per service. */
+export type RuntimeReplace = Record<string, Pick<RuntimeExternalProcess, "pid" | "started">[]>;
+
+export interface RuntimeUpRow {
+  name: string;
+  action: string;
+  reason?: string;
+}
+
 export interface RuntimeServiceRow {
   name: string;
   source: string;
@@ -182,6 +213,7 @@ export interface RuntimeServiceRow {
   health_url: string | null;
   state: "up" | "external" | "DOWN";
   pid: number | null;
+  external: RuntimeExternal | null;
   worktree: string | null;
   worktree_name: string | null;
   branch: string | null;
@@ -779,15 +811,29 @@ export const api = {
     fetchJson<RuntimeStatusData>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/status`
     ),
+  /** Processes Dusk didn't start that are in the way of a command, before running it. */
+  runtimeExternals: (
+    slug: string,
+    query: { service?: string; beforeRestart?: boolean; includeGroup?: boolean } = {}
+  ) => {
+    const params = new URLSearchParams();
+    if (query.service) params.set("service", query.service);
+    if (query.beforeRestart) params.set("before_restart", "true");
+    if (query.includeGroup) params.set("include_group", "true");
+    return fetchJson<{ externals: RuntimeExternalRow[] }>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime/externals?${params}`
+    );
+  },
   runtimeUp: (
     slug: string,
     payload: {
       services?: string[];
       worktree_overrides?: Record<string, string>;
       start_infra?: boolean;
+      replace?: RuntimeReplace;
     } = {}
   ) =>
-    fetchJson<{ status: RuntimeStatusData }>(
+    fetchJson<{ services: RuntimeUpRow[]; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/up`,
       {
         method: "POST",
@@ -804,12 +850,16 @@ export const api = {
         body: JSON.stringify({ include_infra: includeInfra }),
       }
     ),
-  runtimeRestart: (slug: string, service: string) =>
+  runtimeRestart: (slug: string, service: string, replace: RuntimeReplace = {}) =>
     fetchJson<{ status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
         service
       )}/restart`,
-      { method: "POST" }
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ replace }),
+      }
     ),
   runtimeStop: (slug: string, service: string) =>
     fetchJson<{ status: RuntimeStatusData }>(
@@ -821,7 +871,7 @@ export const api = {
   runtimeSwitch: (
     slug: string,
     service: string,
-    payload: { worktree?: string; include_group?: boolean }
+    payload: { worktree?: string; include_group?: boolean; replace?: RuntimeReplace }
   ) =>
     fetchJson<{ worktree: string; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(

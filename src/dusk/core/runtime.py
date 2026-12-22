@@ -47,6 +47,7 @@ from dusk.registry import ProjectEntry
 MANIFEST_REL_PATH = "_meta/runtime.yaml"
 # Programs that publish container ports. One of them can hold the ports of every container.
 _CONTAINER_EXE_RE = re.compile(r"docker|colima|lima|orbstack|vpnkit|gvproxy|podman", re.IGNORECASE)
+_SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
 _START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
 _COMMAND_WIDTH = 300  # characters of a command line to show; the telling part is often at the end
 _KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
@@ -715,6 +716,10 @@ def _is_container_runtime(command: str) -> bool:
     return bool(_CONTAINER_EXE_RE.search(command if Path(exe).name.rstrip(":") == "ssh" else exe))
 
 
+def _is_shell(command: str) -> bool:
+    return Path(command.split(" ", 1)[0]).name.lstrip("-") in _SHELLS
+
+
 def _describe_external(svc: ServiceSpec, pids: set[int], table: dict[int, _Proc]) -> dict[str, Any]:
     """Details of processes Dusk did not start, and whether it may offer to stop them."""
     commands = _ps_commands(pids)
@@ -791,6 +796,8 @@ def _observe(
         # Nothing but the command line can identify a worker that Dusk did not start.
         found = _pids_from(["pgrep", "-f", svc.process_pattern]) & set(table) if svc.process_pattern else set()
         found -= ours | _own_ancestry(table)
+        # A shell that only mentions the worker is not the worker. One that runs it has it as a child.
+        found -= {pid for pid, command in _ps_commands(found).items() if _is_shell(command)}
         if not found:
             return managed or _Observed("DOWN")
 

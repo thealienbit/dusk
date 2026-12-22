@@ -28,6 +28,7 @@ from dusk.core.runtime import (
     read_service_logs,
     read_shared_env_text,
     runtime_down,
+    runtime_externals,
     runtime_restart,
     runtime_status as get_runtime_status,
     runtime_stop,
@@ -133,6 +134,18 @@ def _project_or_404(registry: Registry, slug: str) -> ProjectEntry:
         return entry
     except VaultError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+def _agreed_replacements(payload: Any) -> dict[str, list[dict[str, Any]]]:
+    """The `replace` field of a runtime request: processes the user agreed to stop, per service."""
+    replace = payload.get("replace") if isinstance(payload, dict) else None
+    try:
+        return {
+            str(name): [{"pid": int(row["pid"]), "started": float(row["started"])} for row in rows]
+            for name, rows in (replace or {}).items()
+        }
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail="replace must map services to pid and started") from error
 
 
 def _source_or_404(entry: ProjectEntry, repo_name: str) -> SourceSpec:
@@ -1006,6 +1019,22 @@ def create_app(
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
+    @app.get("/api/projects/{slug}/runtime/externals")
+    def api_runtime_externals(
+        slug: str,
+        service: list[str] = Query(default=[]),
+        before_restart: bool = False,
+        include_group: bool = False,
+    ) -> dict[str, Any]:
+        entry = _project_or_404(reg, slug)
+        try:
+            rows = runtime_externals(
+                entry, service or None, before_restart=before_restart, include_group=include_group
+            )
+        except VaultError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"externals": rows}
+
     @app.post("/api/projects/{slug}/runtime/up")
     async def api_runtime_up(
         slug: str,
@@ -1022,6 +1051,7 @@ def create_app(
                 services=list(services) if services else None,
                 worktree_overrides=dict(overrides) if overrides else None,
                 start_infra=start_infra,
+                replace=_agreed_replacements(payload),
             )
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -1039,10 +1069,14 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/projects/{slug}/runtime/services/{service_name}/restart")
-    async def api_runtime_restart(slug: str, service_name: str) -> dict[str, Any]:
+    async def api_runtime_restart(
+        slug: str, service_name: str, payload: dict[str, Any] = Body(default={})
+    ) -> dict[str, Any]:
         entry = _project_or_404(reg, slug)
         try:
-            return await asyncio.to_thread(runtime_restart, entry, service_name)
+            return await asyncio.to_thread(
+                runtime_restart, entry, service_name, replace=_agreed_replacements(payload)
+            )
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -1070,6 +1104,7 @@ def create_app(
                 service_name,
                 str(worktree) if worktree else None,
                 include_group=include_group,
+                replace=_agreed_replacements(payload),
             )
         except VaultError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error

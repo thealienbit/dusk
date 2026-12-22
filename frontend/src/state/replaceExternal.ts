@@ -1,0 +1,40 @@
+import type { RuntimeExternalRow, RuntimeReplace, RuntimeUpRow } from "../api";
+
+export type ReplaceCommand = "up" | "restart" | "switch";
+
+/** A question for the user: which of these processes may Dusk stop? */
+export interface ReplaceQuestion {
+  command: ReplaceCommand;
+  rows: RuntimeExternalRow[];
+}
+
+/**
+ * The rows to ask about before a command runs. `up` can skip a service, so it asks about every
+ * process Dusk may stop. A restart or switch is all or nothing: when one process can't be stopped
+ * the server refuses the command and says why, so there is nothing to ask.
+ */
+export function rowsToAsk(command: ReplaceCommand, rows: RuntimeExternalRow[]): RuntimeExternalRow[] {
+  if (command !== "up" && rows.some((row) => !row.stoppable)) return [];
+  return rows.filter((row) => row.stoppable);
+}
+
+/** Exactly the processes the user was shown and agreed to stop, per service. */
+export function agreedProcesses(rows: RuntimeExternalRow[], agreed: ReadonlySet<string>): RuntimeReplace {
+  return Object.fromEntries(
+    rows
+      .filter((row) => agreed.has(row.service))
+      .map((row) => [row.service, row.processes.map(({ pid, started }) => ({ pid, started }))])
+  );
+}
+
+/** What `up` skipped, leaving out the services the user just chose to skip. */
+export function skippedNotice(results: RuntimeUpRow[], declined: ReadonlySet<string>): string | null {
+  const skipped = results.filter((row) => row.action === "skipped_external" && !declined.has(row.name));
+  if (skipped.length === 0) return null;
+  return skipped.map((row) => `${row.name} was not started: ${row.reason}`).join("\n");
+}
+
+export function confirmLabel(command: ReplaceCommand, agreed: number): string {
+  if (command === "up") return agreed > 0 ? "Stop and start" : "Start the others";
+  return command === "restart" ? "Stop and restart" : "Stop and switch";
+}
