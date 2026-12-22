@@ -9,10 +9,10 @@ from dusk.core.vault import VaultError
 from dusk.core.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import ServiceSpec
-from dusk.runtime.state import _load_state, _save_state
+from dusk.runtime.state import load_state, save_state
 
 
-def _resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = None) -> Path:
+def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = None) -> Path:
     spec = entry.source_configs.get(source_name)
     if spec is None or not spec.path.is_dir():
         raise VaultError(f"Source repository '{source_name}' is not linked or missing on disk")
@@ -44,24 +44,24 @@ def _resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = N
     raise VaultError(f"No worktree of '{source_name}' matches '{arg}'. Available: {available}")
 
 
-def _saved_worktree(entry: ProjectEntry, slug: str, service: ServiceSpec) -> Path:
-    state = _load_state(slug)
+def saved_worktree(entry: ProjectEntry, slug: str, service: ServiceSpec) -> Path:
+    state = load_state(slug)
     saved = (state.get("worktrees") or {}).get(service.name)
     if saved and Path(saved).is_dir():
         try:
-            return _resolve_worktree(entry, service.source, saved)
+            return resolve_worktree(entry, service.source, saved)
         except VaultError:
             pass
-    return _resolve_worktree(entry, service.source, None)
+    return resolve_worktree(entry, service.source, None)
 
 
-def _record_worktree(slug: str, service_name: str, wt_path: Path) -> None:
-    state = _load_state(slug)
+def record_worktree(slug: str, service_name: str, wt_path: Path) -> None:
+    state = load_state(slug)
     state.setdefault("worktrees", {})[service_name] = str(wt_path.resolve())
-    _save_state(slug, state)
+    save_state(slug, state)
 
 
-def _worktree_git_info(wt_path: Path) -> tuple[str | None, int]:
+def worktree_git_info(wt_path: Path) -> tuple[str | None, int]:
     branch_p = subprocess.run(
         ["git", "-C", str(wt_path), "rev-parse", "--abbrev-ref", "HEAD"],
         capture_output=True,

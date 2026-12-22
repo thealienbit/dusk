@@ -61,7 +61,7 @@ def ensure_service_links(slug: str, service: ServiceSpec, worktree_path: Path) -
     return created
 
 
-def _parse_env_file(path: Path) -> dict[str, str]:
+def parse_env_file(path: Path) -> dict[str, str]:
     parsed: dict[str, str] = {}
     if not path.is_file():
         return parsed
@@ -83,7 +83,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return parsed
 
 
-def _interpolate(
+def interpolate(
     text: str,
     *,
     entry: ProjectEntry,
@@ -131,7 +131,7 @@ def list_shared_envs(entry: ProjectEntry) -> list[dict[str, Any]]:
         spec = specs.get(name)
         path = shared_env_path(entry.slug, name)
         exists = path.is_file()
-        key_count = len(_parse_env_file(path)) if exists else 0
+        key_count = len(parse_env_file(path)) if exists else 0
         results.append(
             {
                 "name": name,
@@ -208,5 +208,5 @@ def write_shared_env_text(entry: ProjectEntry, env_name: str, content: str) -> d
         "name": env_name,
         "path": str(path),
         "saved": True,
-        "key_count": len(_parse_env_file(path)),
+        "key_count": len(parse_env_file(path)),
     }

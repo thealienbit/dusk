@@ -8,10 +8,10 @@ from typing import Any
 from dusk.registry import ProjectEntry
 from dusk.runtime.envs import list_shared_envs
 from dusk.runtime.manifest import load_manifest, manifest_path, validate_manifest
-from dusk.runtime.ownership import _observe
-from dusk.runtime.processes import _process_table, port_open
+from dusk.runtime.ownership import observe
+from dusk.runtime.processes import port_open, process_table
 from dusk.runtime.state import runtime_root, service_log_path
-from dusk.runtime.worktrees import _saved_worktree, _worktree_git_info
+from dusk.runtime.worktrees import saved_worktree, worktree_git_info
 
 
 def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
@@ -20,14 +20,14 @@ def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
     if manifest is None:
         return {}
     active: dict[str, str] = {}
-    table = _process_table()
+    table = process_table()
     for svc in manifest.services.values():
         if svc.source in active or svc.source not in entry.source_configs:
             continue
         if not entry.source_configs[svc.source].path.is_dir():
             continue
-        if _observe(entry, svc, table).state == "up":
-            active[svc.source] = str(_saved_worktree(entry, entry.slug, svc).resolve())
+        if observe(entry, svc, table).state == "up":
+            active[svc.source] = str(saved_worktree(entry, entry.slug, svc).resolve())
     return active
 
 
@@ -64,16 +64,16 @@ def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
 
     service_rows: list[dict[str, Any]] = []
     group_worktrees: dict[str, set[str]] = {}
-    table = _process_table()
+    table = process_table()
     for svc in manifest.services.values():
-        observed = _observe(entry, svc, table)
+        observed = observe(entry, svc, table)
         state = observed.state
         wt_path: Path | None = None
         branch: str | None = None
         dirty = 0
         if svc.source in entry.source_configs and entry.source_configs[svc.source].path.is_dir():
-            wt_path = _saved_worktree(entry, entry.slug, svc)
-            branch, dirty = _worktree_git_info(wt_path)
+            wt_path = saved_worktree(entry, entry.slug, svc)
+            branch, dirty = worktree_git_info(wt_path)
             if svc.switch_group and state == "up":
                 group_worktrees.setdefault(svc.switch_group, set()).add(str(wt_path))
         log_file = service_log_path(entry.slug, svc.name)

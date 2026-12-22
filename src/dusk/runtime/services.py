@@ -13,28 +13,28 @@ from typing import Any
 
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
-from dusk.runtime.envs import _interpolate, _parse_env_file, ensure_service_links
+from dusk.runtime.envs import ensure_service_links, interpolate, parse_env_file
 from dusk.runtime.manifest import InfraSpec, RuntimeManifest, ServiceSpec
-from dusk.runtime.ownership import _is_approved, _observe
+from dusk.runtime.ownership import is_approved, observe
 from dusk.runtime.processes import (
-    _http_answers,
-    _is_same_process,
-    _process_table,
-    _service_processes,
-    _stop_managed_processes,
-    _terminate,
-    _with_descendants,
+    http_answers,
+    is_same_process,
     port_open,
+    process_table,
+    service_processes,
+    stop_managed_processes,
+    terminate,
     wait_port,
+    with_descendants,
 )
-from dusk.runtime.state import _append_log, service_log_path, service_pid_path, shared_env_path
-from dusk.runtime.worktrees import _record_worktree, _resolve_worktree, _saved_worktree
+from dusk.runtime.state import append_log, service_log_path, service_pid_path, shared_env_path
+from dusk.runtime.worktrees import record_worktree, resolve_worktree, saved_worktree
 
 _LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
-def _start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
+def start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
     if inf.port and port_open(inf.port):
         return {"name": inf.name, "action": "already_up", "port": inf.port}
     cwd = entry.vault_path
@@ -46,7 +46,7 @@ def _start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
             raise VaultError(f"infra.{inf.name}: source '{inf.source}' not found")
         cwd = (spec.path / inf.workdir).resolve() if inf.workdir else spec.path.resolve()
     log_file = service_log_path(entry.slug, "infra")
-    _append_log(log_file, f"Starting infra '{inf.name}': {inf.start}")
+    append_log(log_file, f"Starting infra '{inf.name}': {inf.start}")
     with log_file.open("ab") as lf:
         proc = subprocess.run(
             ["/bin/sh", "-c", inf.start],
@@ -64,7 +64,7 @@ def _start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
     return {"name": inf.name, "action": "started", "port": inf.port}
 
 
-def _stop_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
+def stop_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
     if not inf.stop:
         return {"name": inf.name, "action": "no_stop_command"}
     cwd = entry.vault_path
@@ -72,14 +72,14 @@ def _stop_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
         spec = entry.source_configs[inf.source]
         cwd = (spec.path / inf.workdir).resolve() if inf.workdir else spec.path.resolve()
     log_file = service_log_path(entry.slug, "infra")
-    _append_log(log_file, f"Stopping infra '{inf.name}': {inf.stop}")
+    append_log(log_file, f"Stopping infra '{inf.name}': {inf.stop}")
     with log_file.open("ab") as lf:
         subprocess.run(["/bin/sh", "-c", inf.stop], cwd=str(cwd), stdout=lf, stderr=subprocess.STDOUT, check=False)
     return {"name": inf.name, "action": "stopped"}
 
 
 @dataclass
-class _Launch:
+class Launch:
     """A service that was just started, and where its own log output begins."""
 
     svc: ServiceSpec
@@ -89,7 +89,7 @@ class _Launch:
     log_start: int
 
 
-def _start_error(launch: _Launch, problem: str) -> VaultError:
+def _start_error(launch: Launch, problem: str) -> VaultError:
     """What went wrong, the last lines the service logged in this run, and where the log is."""
     with launch.log_file.open("rb") as fh:
         size = fh.seek(0, os.SEEK_END)
@@ -99,26 +99,26 @@ def _start_error(launch: _Launch, problem: str) -> VaultError:
     return VaultError("\n  ".join([f"{launch.svc.name} {problem}", *tail, f"Log: {launch.log_file}"]))
 
 
-def _raise_if_exited(slug: str, launch: _Launch) -> None:
+def _raise_if_exited(slug: str, launch: Launch) -> None:
     # Ask the process itself. Until its exit status is collected, a dead child still has a PID.
     code = launch.proc.poll()
     if code is None:
         return
     has_port = launch.svc.port or launch.svc.health_url
-    if has_port and _service_processes(slug, launch.svc.name, _process_table()):
+    if has_port and service_processes(slug, launch.svc.name, process_table()):
         return  # the command left the real server in the background, so keep waiting for its port
     how = f"was killed by {signal.Signals(-code).name}" if code < 0 else f"exited with code {code}"
     raise _start_error(launch, f"{how} after {time.monotonic() - launch.started:.1f}s")
 
 
-def _wait_until_started(slug: str, launch: _Launch) -> None:
+def _wait_until_started(slug: str, launch: Launch) -> None:
     """Wait for a service's health URL or port; without either, watch that it stays up for a while."""
     svc = launch.svc
     if svc.health_url or svc.port:
         deadline = launch.started + max(1, svc.start_timeout)
         while True:
             _raise_if_exited(slug, launch)
-            if _http_answers(svc.health_url) if svc.health_url else port_open(svc.port or 0):
+            if http_answers(svc.health_url) if svc.health_url else port_open(svc.port or 0):
                 return
             if time.monotonic() >= deadline:
                 missing = f"respond at {svc.health_url}" if svc.health_url else f"open port :{svc.port}"
@@ -134,16 +134,16 @@ def _wait_until_started(slug: str, launch: _Launch) -> None:
         time.sleep(min(0.2, left))
 
 
-def _confirm_dependencies(
-    slug: str, svc: ServiceSpec, pending: list[_Launch], rows: list[dict[str, Any]]
+def confirm_dependencies(
+    slug: str, svc: ServiceSpec, pending: list[Launch], rows: list[dict[str, Any]]
 ) -> None:
     """Finish watching the workers a service depends on, before that service starts."""
     needed = [launch for launch in pending if launch.svc.name in svc.depends_on]
     pending[:] = [launch for launch in pending if launch not in needed]
-    _confirm_workers(slug, needed, rows)
+    confirm_workers(slug, needed, rows)
 
 
-def _confirm_workers(slug: str, pending: list[_Launch], rows: list[dict[str, Any]]) -> None:
+def confirm_workers(slug: str, pending: list[Launch], rows: list[dict[str, Any]]) -> None:
     """Watch workers that were started together, so the wait is shared. Updates rows of optional ones."""
     failures: list[str] = []
     for launch in pending:
@@ -166,29 +166,29 @@ def start_service(
     *,
     worktree_arg: str | None = None,
     replace: list[dict[str, Any]] | None = None,
-    pending: list[_Launch] | None = None,
+    pending: list[Launch] | None = None,
 ) -> dict[str, Any]:
     """Start one service and wait until it is up.
 
     With `pending`, a service without a port is added to that list instead of being watched here.
-    Pass the list to `_confirm_workers` once everything has been started.
+    Pass the list to `confirm_workers` once everything has been started.
     """
     svc = manifest.services.get(service_name)
     if svc is None:
         raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
 
-    observed = _observe(entry, svc)
+    observed = observe(entry, svc)
     if observed.state == "up":
         return {"name": svc.name, "action": "already_running", "pid": observed.pid}
     external = observed.external
-    if external and not _is_approved(external, replace):
+    if external and not is_approved(external, replace):
         return {"name": svc.name, "action": "skipped_external", "reason": external["reason"]}
 
     try:
         wt_path = (
-            _resolve_worktree(entry, svc.source, worktree_arg)
+            resolve_worktree(entry, svc.source, worktree_arg)
             if worktree_arg is not None
-            else _saved_worktree(entry, entry.slug, svc)
+            else saved_worktree(entry, entry.slug, svc)
         )
     except VaultError as exc:
         if svc.optional:
@@ -219,20 +219,20 @@ def start_service(
                     "reason": f"missing shared env {ef_path}",
                 }
             raise VaultError(f"Missing shared env file '{ef_path}' required by '{svc.name}'")
-        env.update(_parse_env_file(ef_path))
+        env.update(parse_env_file(ef_path))
 
     for k, v in svc.env.items():
-        env[k] = _interpolate(v, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
+        env[k] = interpolate(v, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
     env["DUSK_PROJECT"] = entry.slug
     env["DUSK_SERVICE"] = svc.name
     env["DUSK_WORKTREE"] = str(wt_path)
 
-    cmd = _interpolate(svc.command, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
+    cmd = interpolate(svc.command, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
     log_file = service_log_path(entry.slug, svc.name)
 
     # Children of a crashed run can still be alive. Starting now would overwrite the only
     # record of them, so stop them first.
-    _, left = _stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
+    _, left = stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
     if left:
         reason = f"processes from the previous run would not stop: pids {', '.join(map(str, left))}"
         if svc.optional:
@@ -241,18 +241,18 @@ def start_service(
 
     if external:
         agreed = {row["pid"]: row["started"] for row in external["processes"]}
-        _append_log(log_file, f"Stopping processes Dusk did not start, as agreed: {external['reason']}")
-        _terminate(
-            lambda table: _with_descendants(
-                {pid for pid, started in agreed.items() if _is_same_process(pid, started, table)}, table
+        append_log(log_file, f"Stopping processes Dusk did not start, as agreed: {external['reason']}")
+        terminate(
+            lambda table: with_descendants(
+                {pid for pid, started in agreed.items() if is_same_process(pid, started, table)}, table
             ),
             svc.stop_timeout,
         )
-        still_there = _observe(entry, svc).external
+        still_there = observe(entry, svc).external
         if still_there:
             return {"name": svc.name, "action": "skipped_external", "reason": still_there["reason"]}
 
-    _append_log(log_file, f"Starting '{svc.name}' in {workdir} (worktree={wt_path}): {cmd}")
+    append_log(log_file, f"Starting '{svc.name}' in {workdir} (worktree={wt_path}): {cmd}")
 
     log_start = log_file.stat().st_size
     with log_file.open("ab") as lf:
@@ -268,9 +268,9 @@ def start_service(
         )
 
     service_pid_path(entry.slug, svc.name).write_text(f"{proc.pid}\n", encoding="utf-8")
-    _record_worktree(entry.slug, svc.name, wt_path)
+    record_worktree(entry.slug, svc.name, wt_path)
 
-    launch = _Launch(svc, proc, time.monotonic(), log_file, log_start)
+    launch = Launch(svc, proc, time.monotonic(), log_file, log_start)
     if pending is not None and not (svc.port or svc.health_url):
         pending.append(launch)
     else:
@@ -298,13 +298,13 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
 
     notes: list[str] = []
     if svc.stop_command:
-        wt_path = _saved_worktree(entry, entry.slug, svc)
+        wt_path = saved_worktree(entry, entry.slug, svc)
         workdir = (wt_path / svc.workdir).resolve() if svc.workdir else wt_path
-        stop_cmd = _interpolate(
+        stop_cmd = interpolate(
             svc.stop_command, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port
         )
         log_file = service_log_path(entry.slug, svc.name)
-        _append_log(log_file, f"Running stop_command for '{svc.name}': {stop_cmd}")
+        append_log(log_file, f"Running stop_command for '{svc.name}': {stop_cmd}")
         with log_file.open("ab") as lf:
             subprocess.run(
                 ["/bin/sh", "-c", stop_cmd],
@@ -314,19 +314,19 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
                 check=False,
             )
 
-    stopped, left = _stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
+    stopped, left = stop_managed_processes(entry.slug, svc.name, svc.stop_timeout)
     if left:
         notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
         return {"name": svc.name, "action": "stop_failed", "notes": notes}
-    observed = _observe(entry, svc)
+    observed = observe(entry, svc)
     if observed.unrecorded:
         lost = observed.unrecorded
-        more, left = _terminate(lambda table: _with_descendants(lost & set(table), table), svc.stop_timeout)
+        more, left = terminate(lambda table: with_descendants(lost & set(table), table), svc.stop_timeout)
         stopped += more
         if left:
             notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
             return {"name": svc.name, "action": "stop_failed", "notes": notes}
-        observed = _observe(entry, svc)
+        observed = observe(entry, svc)
     if stopped:
         notes.append(f"Stopped pids {', '.join(map(str, stopped))}")
     if observed.external:

@@ -9,27 +9,27 @@ from dusk.registry import ProjectEntry
 from dusk.runtime.envs import ensure_service_links
 from dusk.runtime.manifest import (
     MANIFEST_REL_PATH,
-    _load_valid_manifest,
-    _switch_targets,
-    _with_dependencies,
     load_manifest,
+    load_valid_manifest,
+    switch_targets,
+    with_dependencies,
 )
-from dusk.runtime.ownership import Replace, _refuse_unapproved
+from dusk.runtime.ownership import Replace, refuse_unapproved
 from dusk.runtime.services import (
-    _Launch,
-    _confirm_dependencies,
-    _confirm_workers,
-    _start_infra_one,
-    _stop_infra_one,
+    Launch,
+    confirm_dependencies,
+    confirm_workers,
+    start_infra_one,
     start_service,
+    stop_infra_one,
     stop_service,
 )
-from dusk.runtime.state import _exclusive
+from dusk.runtime.state import exclusive
 from dusk.runtime.status import runtime_status
-from dusk.runtime.worktrees import _resolve_worktree
+from dusk.runtime.worktrees import resolve_worktree
 
 
-@_exclusive("up")
+@exclusive("up")
 def runtime_up(
     entry: ProjectEntry,
     *,
@@ -43,29 +43,29 @@ def runtime_up(
 
     With `services`, start only those and what they depend on, or just those without `with_deps`.
     """
-    manifest = _load_valid_manifest(entry)
+    manifest = load_valid_manifest(entry)
 
     for name in services or []:
         if name not in manifest.services:
             raise VaultError(f"Unknown service '{name}'. Available: {', '.join(manifest.services)}")
     wanted = {*manifest.infra, *manifest.services}
     if services:
-        wanted = _with_dependencies(manifest, services) if with_deps else set(services)
+        wanted = with_dependencies(manifest, services) if with_deps else set(services)
 
     infra_results: list[dict[str, Any]] = []
     if start_infra:
         for inf in manifest.infra.values():
             if inf.name not in wanted:
                 continue
-            infra_results.append(_start_infra_one(entry, inf))
+            infra_results.append(start_infra_one(entry, inf))
 
     overrides = worktree_overrides or {}
     service_results: list[dict[str, Any]] = []
-    pending: list[_Launch] = []
+    pending: list[Launch] = []
     for name, svc in manifest.services.items():
         if name not in wanted:
             continue
-        _confirm_dependencies(entry.slug, svc, pending, service_results)
+        confirm_dependencies(entry.slug, svc, pending, service_results)
         wt_override = overrides.get(name) or overrides.get(svc.source)
         service_results.append(
             start_service(
@@ -77,7 +77,7 @@ def runtime_up(
                 pending=pending,
             )
         )
-    _confirm_workers(entry.slug, pending, service_results)
+    confirm_workers(entry.slug, pending, service_results)
 
     return {
         "project": entry.slug,
@@ -87,7 +87,7 @@ def runtime_up(
     }
 
 
-@_exclusive("down")
+@exclusive("down")
 def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -100,7 +100,7 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
     infra_results: list[dict[str, Any]] = []
     if include_infra:
         for inf in reversed(list(manifest.infra.values())):
-            infra_results.append(_stop_infra_one(entry, inf))
+            infra_results.append(stop_infra_one(entry, inf))
 
     return {
         "project": entry.slug,
@@ -110,12 +110,12 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
     }
 
 
-@_exclusive("restart")
+@exclusive("restart")
 def runtime_restart(
     entry: ProjectEntry, service_name: str, *, replace: Replace | None = None
 ) -> dict[str, Any]:
-    manifest = _load_valid_manifest(entry)
-    _refuse_unapproved(entry, _switch_targets(manifest, service_name, False), replace)
+    manifest = load_valid_manifest(entry)
+    refuse_unapproved(entry, switch_targets(manifest, service_name, False), replace)
     stop_res = stop_service(entry, manifest, service_name)
     start_res = start_service(entry, manifest, service_name, replace=(replace or {}).get(service_name))
     if start_res["action"] == "skipped_external":
@@ -123,7 +123,7 @@ def runtime_restart(
     return {"stop": stop_res, "start": start_res, "status": runtime_status(entry)}
 
 
-@_exclusive("stop")
+@exclusive("stop")
 def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -134,7 +134,7 @@ def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     return {"stop": stop_res, "status": runtime_status(entry)}
 
 
-@_exclusive("switch")
+@exclusive("switch")
 def runtime_switch(
     entry: ProjectEntry,
     service_name: str,
@@ -144,11 +144,11 @@ def runtime_switch(
     replace: Replace | None = None,
 ) -> dict[str, Any]:
     """Switch one service (or its entire switch_group) to a different git worktree."""
-    manifest = _load_valid_manifest(entry)
+    manifest = load_valid_manifest(entry)
 
-    targets = _switch_targets(manifest, service_name, include_group)
+    targets = switch_targets(manifest, service_name, include_group)
     primary = manifest.services[service_name]
-    wt_path = _resolve_worktree(entry, primary.source, worktree_arg)
+    wt_path = resolve_worktree(entry, primary.source, worktree_arg)
 
     # Validate links and workdirs BEFORE stopping any running service!
     for svc in targets:
@@ -157,12 +157,12 @@ def runtime_switch(
             raise VaultError(f"Worktree '{wt_path}' has no directory '{svc.workdir}' for '{svc.name}'")
         ensure_service_links(entry.slug, svc, wt_path)
 
-    _refuse_unapproved(entry, targets, replace)
+    refuse_unapproved(entry, targets, replace)
 
     switched: list[dict[str, Any]] = []
-    pending: list[_Launch] = []
+    pending: list[Launch] = []
     for svc in targets:
-        _confirm_dependencies(entry.slug, svc, pending, switched)
+        confirm_dependencies(entry.slug, svc, pending, switched)
         stop_service(entry, manifest, svc.name)
         res = start_service(
             entry,
@@ -175,7 +175,7 @@ def runtime_switch(
         if res["action"] == "skipped_external":
             raise VaultError(f"'{svc.name}' was not started: {res['reason']}")
         switched.append(res)
-    _confirm_workers(entry.slug, pending, switched)
+    confirm_workers(entry.slug, pending, switched)
 
     return {
         "project": entry.slug,

@@ -28,7 +28,7 @@ def _state_path(slug: str) -> Path:
     return runtime_root(slug) / "state.json"
 
 
-def _load_state(slug: str) -> dict[str, Any]:
+def load_state(slug: str) -> dict[str, Any]:
     path = _state_path(slug)
     if not path.is_file():
         return {"worktrees": {}}
@@ -42,7 +42,7 @@ def _load_state(slug: str) -> dict[str, Any]:
     return {"worktrees": {}}
 
 
-def _save_state(slug: str, state: dict[str, Any]) -> None:
+def save_state(slug: str, state: dict[str, Any]) -> None:
     path = _state_path(slug)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
@@ -73,7 +73,7 @@ def _runtime_lock(slug: str, command: str) -> Iterator[None]:
             lock.truncate(0)
 
 
-def _exclusive(command: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
+def exclusive(command: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
     """Run a function that takes a project entry first while holding that project's runtime lock."""
 
     def decorate(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -87,7 +87,7 @@ def _exclusive(command: str) -> Callable[[Callable[..., dict[str, Any]]], Callab
     return decorate
 
 
-def _safe_name(name: str, kind: str) -> str:
+def safe_name(name: str, kind: str) -> str:
     cleaned = name.strip()
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in (".", ".."):
         raise VaultError(f"Invalid {kind} name: {name!r}")
@@ -95,22 +95,22 @@ def _safe_name(name: str, kind: str) -> str:
 
 
 def shared_env_path(slug: str, env_name: str) -> Path:
-    return runtime_root(slug) / "env" / _safe_name(env_name, "shared env")
+    return runtime_root(slug) / "env" / safe_name(env_name, "shared env")
 
 
 def shared_venv_path(slug: str, venv_name: str) -> Path:
-    return runtime_root(slug) / "venvs" / _safe_name(venv_name, "shared venv")
+    return runtime_root(slug) / "venvs" / safe_name(venv_name, "shared venv")
 
 
 def service_log_path(slug: str, service_name: str) -> Path:
-    return runtime_root(slug) / "logs" / f"{_safe_name(service_name, 'log')}.log"
+    return runtime_root(slug) / "logs" / f"{safe_name(service_name, 'log')}.log"
 
 
 def service_pid_path(slug: str, service_name: str) -> Path:
-    return runtime_root(slug) / "pids" / f"{_safe_name(service_name, 'pid')}.pid"
+    return runtime_root(slug) / "pids" / f"{safe_name(service_name, 'pid')}.pid"
 
 
-def _append_log(path: Path, line: str) -> None:
+def append_log(path: Path, line: str) -> None:
     ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as fh:
         fh.write(f"[dusk {ts}] {line}\n")

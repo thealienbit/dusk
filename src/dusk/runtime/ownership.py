@@ -13,14 +13,14 @@ from typing import Any
 from dusk.constants import get_home
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
-from dusk.runtime.manifest import ServiceSpec, _switch_targets, _with_dependencies, load_manifest
+from dusk.runtime.manifest import ServiceSpec, load_manifest, switch_targets, with_dependencies
 from dusk.runtime.processes import (
-    _START_TIME_SLACK,
-    _Proc,
-    _process_table,
-    _read_pid,
-    _service_processes,
+    START_TIME_SLACK,
+    Proc,
     port_open,
+    process_table,
+    read_pid,
+    service_processes,
 )
 
 # Programs that publish container ports. One of them can hold the ports of every container.
@@ -69,13 +69,13 @@ def _started_by_dusk_for(slug: str, service_name: str, pids: set[int]) -> set[in
     return {pid for pid, text in _ps_commands(pids, with_env=True).items() if wanted <= set(text.split())}
 
 
-def _dusk_service_of(pids: set[int], table: dict[int, _Proc]) -> tuple[str, str] | None:
+def _dusk_service_of(pids: set[int], table: dict[int, Proc]) -> tuple[str, str] | None:
     """The (project, service) whose recorded process group holds one of these PIDs."""
     for pid_file in (get_home() / "runtime").glob("*/pids/*.pid"):
         slug, name = pid_file.parent.parent.name, pid_file.stem
-        leader = _read_pid(slug, name)
+        leader = read_pid(slug, name)
         in_group = {pid for pid in pids if pid in table and table[pid].pgid == leader}
-        if in_group & _service_processes(slug, name, table):
+        if in_group & service_processes(slug, name, table):
             return slug, name
     return None
 
@@ -105,7 +105,7 @@ def _is_shell(command: str) -> bool:
     return Path(command.split(" ", 1)[0]).name.lstrip("-") in _SHELLS
 
 
-def _describe_external(svc: ServiceSpec, pids: set[int], table: dict[int, _Proc]) -> dict[str, Any]:
+def _describe_external(svc: ServiceSpec, pids: set[int], table: dict[int, Proc]) -> dict[str, Any]:
     """Details of processes Dusk did not start, and whether it may offer to stop them."""
     commands = _ps_commands(pids)
     # Show the topmost processes only: a worker pool can have a dozen identical children.
@@ -145,7 +145,7 @@ def _describe_external(svc: ServiceSpec, pids: set[int], table: dict[int, _Proc]
     }
 
 
-def _own_ancestry(table: dict[int, _Proc]) -> set[int]:
+def _own_ancestry(table: dict[int, Proc]) -> set[int]:
     """This process and its parents, such as the shell or agent that ran the command."""
     found: set[int] = set()
     pid = os.getpid()
@@ -155,8 +155,8 @@ def _own_ancestry(table: dict[int, _Proc]) -> set[int]:
     return found
 
 
-def _observe(
-    entry: ProjectEntry, svc: ServiceSpec, table: dict[int, _Proc] | None = None, *, before_restart: bool = False
+def observe(
+    entry: ProjectEntry, svc: ServiceSpec, table: dict[int, Proc] | None = None, *, before_restart: bool = False
 ) -> _Observed:
     """Decide who runs a service by where its processes came from, not by what they look like.
 
@@ -164,9 +164,9 @@ def _observe(
     it would block the new copy once the old one has stopped.
     """
     if table is None:
-        table = _process_table()
-    ours = _service_processes(entry.slug, svc.name, table)
-    leader = _read_pid(entry.slug, svc.name)
+        table = process_table()
+    ours = service_processes(entry.slug, svc.name, table)
+    leader = read_pid(entry.slug, svc.name)
     managed = _Observed("up", leader) if leader in ours else None
     if managed and not before_restart:
         return managed
@@ -215,33 +215,33 @@ def runtime_externals(
         return []
     names = services or list(manifest.services)
     if include_group:
-        names = [svc.name for name in names for svc in _switch_targets(manifest, name, True)]
+        names = [svc.name for name in names for svc in switch_targets(manifest, name, True)]
     if include_deps:
-        needed = _with_dependencies(manifest, names)
+        needed = with_dependencies(manifest, names)
         names = [name for name in manifest.services if name in needed]
-    table = _process_table()
+    table = process_table()
     rows: list[dict[str, Any]] = []
     for name in names:
         svc = manifest.services.get(name)
-        observed = _observe(entry, svc, table, before_restart=before_restart) if svc else None
+        observed = observe(entry, svc, table, before_restart=before_restart) if svc else None
         if svc and observed and observed.external:
             rows.append({"service": svc.name, "port": svc.port, "optional": svc.optional, **observed.external})
     return rows
 
 
-def _is_approved(external: dict[str, Any], approved: list[dict[str, Any]] | None) -> bool:
+def is_approved(external: dict[str, Any], approved: list[dict[str, Any]] | None) -> bool:
     """True if every process in the way is one the user agreed to stop, not a newer one."""
     agreed = {int(row["pid"]): float(row["started"]) for row in approved or []}
     return bool(external["stoppable"]) and all(
-        row["pid"] in agreed and abs(agreed[row["pid"]] - row["started"]) <= _START_TIME_SLACK
+        row["pid"] in agreed and abs(agreed[row["pid"]] - row["started"]) <= START_TIME_SLACK
         for row in external["processes"]
     )
 
 
-def _refuse_unapproved(entry: ProjectEntry, services: list[ServiceSpec], replace: Replace | None) -> None:
+def refuse_unapproved(entry: ProjectEntry, services: list[ServiceSpec], replace: Replace | None) -> None:
     """Fail before anything is stopped if a service is blocked by a process the user did not approve."""
-    table = _process_table()
+    table = process_table()
     for svc in services:
-        external = _observe(entry, svc, table, before_restart=True).external
-        if external and not _is_approved(external, (replace or {}).get(svc.name)):
+        external = observe(entry, svc, table, before_restart=True).external
+        if external and not is_approved(external, (replace or {}).get(svc.name)):
             raise VaultError(f"'{svc.name}' was left as it is: {external['reason']}")

@@ -10,7 +10,7 @@ import yaml
 
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
-from dusk.runtime.state import _safe_name
+from dusk.runtime.state import safe_name
 
 MANIFEST_REL_PATH = "_meta/runtime.yaml"
 _START_GRACE = 5  # default for a service's start_grace
@@ -167,7 +167,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
 
     shared_envs: dict[str, SharedEnvSpec] = {}
     for name, cfg in (shared_raw.get("envs") or {}).items():
-        safe = _safe_name(str(name), "shared env")
+        safe = safe_name(str(name), "shared env")
         if cfg is None:
             cfg = {}
         elif isinstance(cfg, str):
@@ -183,7 +183,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
 
     shared_venvs: dict[str, SharedVenvSpec] = {}
     for name, cfg in (shared_raw.get("venvs") or {}).items():
-        safe = _safe_name(str(name), "shared venv")
+        safe = safe_name(str(name), "shared venv")
         if cfg is None:
             cfg = {}
         elif not isinstance(cfg, dict):
@@ -196,7 +196,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
 
     infra: dict[str, InfraSpec] = {}
     for name, cfg in (raw.get("infra") or {}).items():
-        safe = _safe_name(str(name), "infra")
+        safe = safe_name(str(name), "infra")
         if not isinstance(cfg, dict) or not cfg.get("start"):
             raise VaultError(f"infra.{safe} must be a mapping with a 'start' command")
         infra[safe] = InfraSpec(
@@ -212,7 +212,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
 
     services: dict[str, ServiceSpec] = {}
     for name, cfg in (raw.get("services") or {}).items():
-        safe = _safe_name(str(name), "service")
+        safe = safe_name(str(name), "service")
         if not isinstance(cfg, dict):
             raise VaultError(f"services.{safe} must be a mapping")
         source = str(cfg.get("source") or "").strip()
@@ -315,7 +315,7 @@ def _dependency_path(manifest: RuntimeManifest, start: str, goal: str) -> list[s
     return []
 
 
-def _load_valid_manifest(entry: ProjectEntry) -> RuntimeManifest:
+def load_valid_manifest(entry: ProjectEntry) -> RuntimeManifest:
     """The manifest, for commands that start services. Stopping must work with a broken one too."""
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -326,7 +326,7 @@ def _load_valid_manifest(entry: ProjectEntry) -> RuntimeManifest:
     return manifest
 
 
-def _with_dependencies(manifest: RuntimeManifest, names: list[str]) -> set[str]:
+def with_dependencies(manifest: RuntimeManifest, names: list[str]) -> set[str]:
     """These services and everything they depend on, directly or not. Includes infra names."""
     needed: set[str] = set()
     queue = list(names)
@@ -339,7 +339,7 @@ def _with_dependencies(manifest: RuntimeManifest, names: list[str]) -> set[str]:
     return needed
 
 
-def _switch_targets(manifest: RuntimeManifest, service_name: str, include_group: bool) -> list[ServiceSpec]:
+def switch_targets(manifest: RuntimeManifest, service_name: str, include_group: bool) -> list[ServiceSpec]:
     primary = manifest.services.get(service_name)
     if primary is None:
         raise VaultError(f"Unknown service '{service_name}'")
