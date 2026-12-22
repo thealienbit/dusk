@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,9 @@ from dusk.runtime.ownership import observe
 from dusk.runtime.processes import port_open, process_table
 from dusk.runtime.state import runtime_root, service_log_path
 from dusk.runtime.worktrees import saved_worktree, worktree_git_info
+
+_BLOCK = 64 * 1024  # bytes to read from a log at a time
+_TAIL_LIMIT = 8 * 1024 * 1024  # most bytes to read when asked for the last lines
 
 
 def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
@@ -132,7 +137,7 @@ def read_service_logs(
     lines: int = 150,
     search: str | None = None,
 ) -> dict[str, Any]:
-    """Read tail lines (optionally filtered) from a service's or infra's log file."""
+    """Read the last lines of a service's or infra's log, or the last ones that contain `search`."""
     log_file = service_log_path(entry.slug, service_name)
     if not log_file.is_file():
         return {
@@ -144,17 +149,39 @@ def read_service_logs(
             "text": "",
         }
     max_lines = max(1, min(lines, 2000))
-    raw_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-    if search:
-        needle = search.lower()
-        raw_lines = [l for l in raw_lines if needle in l.lower()]
-    tail = raw_lines[-max_lines:]
+    tail = _last_matches(log_file, search, max_lines) if search else _last_lines(log_file, max_lines)
     return {
         "project": entry.slug,
         "service": service_name,
         "path": str(log_file),
         "exists": True,
-        "total_lines": len(raw_lines),
         "lines": tail,
         "text": "\n".join(tail),
     }
+
+
+def _last_lines(path: Path, count: int) -> list[str]:
+    """The last lines of a file, read backwards so that the size of the file does not matter."""
+    blocks: list[bytes] = []
+    newlines = 0
+    with path.open("rb") as fh:
+        end = pos = fh.seek(0, os.SEEK_END)
+        # One newline more than needed, because the first line read is usually cut off
+        while pos > 0 and newlines <= count and end - pos < _TAIL_LIMIT:
+            step = min(_BLOCK, pos)
+            pos -= step
+            fh.seek(pos)
+            blocks.append(fh.read(step))
+            newlines += blocks[-1].count(b"\n")
+    return b"".join(reversed(blocks)).decode("utf-8", errors="replace").splitlines()[-count:]
+
+
+def _last_matches(path: Path, search: str, count: int) -> list[str]:
+    needle = search.lower()
+    found: deque[str] = deque(maxlen=count)
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        # The size limit only matters for a file without line breaks
+        while line := fh.readline(_BLOCK):
+            if needle in line.lower():
+                found.append(line.rstrip("\n"))
+    return list(found)

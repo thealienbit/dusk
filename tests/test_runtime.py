@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1182,4 +1183,82 @@ def test_the_app_reads_the_shared_env_file_itself(stack: _Stack):
 
     assert "got [a # b]" in stack.log("api")
     assert (stack.repo / ".env").readlink() == shared
+    runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+
+
+def _peak_memory(action) -> int:
+    tracemalloc.start()
+    try:
+        action()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("ending", ["", "\n"], ids=["open-line", "complete"])
+def test_the_last_lines_are_exact_across_blocks(
+    stack: _Stack, monkeypatch: pytest.MonkeyPatch, ending: str
+):
+    monkeypatch.setattr("dusk.runtime.status._BLOCK", 7)  # cuts through lines and characters
+    lines = [f"{i} " + "é→🙂" * (i % 4) for i in range(60)] + ["", "x" * 50, ""] + ["last"]
+    service_log_path("demo", "w").write_text("\n".join(lines) + ending, encoding="utf-8")
+
+    for count in (1, 2, 3, 10, len(lines), 500):
+        assert read_service_logs(stack.entry, "w", lines=count)["lines"] == lines[-count:]
+    service_log_path("demo", "w").write_text("", encoding="utf-8")
+    assert read_service_logs(stack.entry, "w")["lines"] == []
+
+
+def test_reading_a_huge_log_takes_little_memory(stack: _Stack):
+    log = service_log_path("demo", "w")
+    with log.open("wb") as fh:
+        fh.truncate(2 * 1024**3)  # takes no disk space
+        fh.seek(0, os.SEEK_END)
+        fh.write(b"\n" + b"".join(b"line %d\n" % i for i in range(1000)))
+    result: dict = {}
+
+    peak = _peak_memory(lambda: result.update(read_service_logs(stack.entry, "w", lines=3)))
+
+    assert result["lines"] == ["line 997", "line 998", "line 999"]
+    assert peak < 2 * 1024**2
+
+
+def test_search_keeps_only_the_last_matches(stack: _Stack):
+    log = service_log_path("demo", "w")
+    log.write_text("".join(f"{'ERROR' if i % 2 else 'info'} request {i}\n" for i in range(200_000)))
+    result: dict = {}
+
+    peak = _peak_memory(lambda: result.update(read_service_logs(stack.entry, "w", lines=2, search="error")))
+
+    assert result["lines"] == ["ERROR request 199997", "ERROR request 199999"]
+    assert peak < 1024**2 < log.stat().st_size
+
+
+def test_a_large_log_is_set_aside_on_the_next_start(stack: _Stack, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("dusk.runtime.state._LOG_LIMIT", 1000)
+    stack.write_manifest(infra={"db": {"start": "echo db up"}}, w={"command": "echo hello; exec sleep 300"})
+    logs = {name: service_log_path("demo", name) for name in ("w", "infra")}
+    for name, log in logs.items():
+        log.write_text(f"small {name}\n", encoding="utf-8")
+
+    runtime_up(stack.entry)
+    assert all(log.read_text().startswith("small ") for log in logs.values())
+
+    for text in ("first", "second"):
+        for log in logs.values():
+            log.write_text(f"{text}\n" + "x" * 1000, encoding="utf-8")
+        runtime_up(stack.entry)  # `w` already runs, so its log is still in use
+        assert logs["w"].read_text().startswith(text)
+        runtime_restart(stack.entry, "w")
+        for log in logs.values():
+            assert log.with_name(f"{log.name}.1").read_text().startswith(text)
+            assert text not in log.read_text() and "Starting" in log.read_text()
+    assert sorted(path.name for path in logs["w"].parent.iterdir()) == [
+        "infra.log", "infra.log.1", "w.log", "w.log.1",
+    ]  # fmt: skip
     runtime_down(stack.entry)

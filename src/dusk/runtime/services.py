@@ -27,7 +27,7 @@ from dusk.runtime.processes import (
     wait_port,
     with_descendants,
 )
-from dusk.runtime.state import append_log, service_log_path, service_pid_path
+from dusk.runtime.state import append_log, rotate_log, service_log_path, service_pid_path
 from dusk.runtime.worktrees import record_worktree, resolve_worktree, saved_worktree
 
 _LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
@@ -66,6 +66,7 @@ def start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
 
 def _run_infra_start(slug: str, inf: InfraSpec, cwd: Path) -> None:
     log_file = service_log_path(slug, "infra")
+    rotate_log(log_file)
     append_log(log_file, f"Starting infra '{inf.name}': {inf.start}")
     log_start = log_file.stat().st_size
     with log_file.open("ab") as lf:
@@ -270,6 +271,7 @@ def start_service(
             return {"name": svc.name, "action": "skipped_optional", "reason": reason}
         raise VaultError(f"Service '{svc.name}' not started: {reason}")
 
+    rotate_log(log_file)
     if external:
         agreed = {row["pid"]: row["started"] for row in external["processes"]}
         append_log(log_file, f"Stopping processes Dusk did not start, as agreed: {external['reason']}")

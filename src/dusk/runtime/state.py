@@ -16,6 +16,8 @@ from dusk.constants import get_home
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
 
+_LOG_LIMIT = 50 * 1024 * 1024  # bytes; a larger log is set aside when its service next starts
+
 
 def runtime_root(slug: str) -> Path:
     root = get_home() / "runtime" / slug
@@ -108,6 +110,15 @@ def service_log_path(slug: str, service_name: str) -> Path:
 
 def service_pid_path(slug: str, service_name: str) -> Path:
     return runtime_root(slug) / "pids" / f"{safe_name(service_name, 'pid')}.pid"
+
+
+def rotate_log(path: Path) -> None:
+    """Set a log aside as `<name>.log.1` if it is over the limit, replacing the previous one."""
+    try:
+        if path.stat().st_size > _LOG_LIMIT:
+            os.replace(path, path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass  # a log that cannot be moved must not keep a service from starting
 
 
 def append_log(path: Path, line: str) -> None:
