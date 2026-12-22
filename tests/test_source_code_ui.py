@@ -301,7 +301,8 @@ def test_file_line_changes_and_worktree_runtime_defaults(
         assert all(not w["is_runtime_active"] for w in wt_idle["repos"]["app"])
 
         # 3. Simulate a live running runtime service on the linked worktree -> default switches to it
-        from dusk.core.runtime import _record_worktree, service_pid_path
+        from dusk.runtime.state import service_pid_path
+        from dusk.runtime.worktrees import _record_worktree
         import os
 
         _record_worktree("demo", "web", wt_dir.resolve())

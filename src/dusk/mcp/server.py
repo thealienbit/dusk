@@ -7,7 +7,7 @@ from typing import Any
 
 from dusk.constants import APP_NAME
 from dusk.core.audit import audit as run_audit, build_refresh_queue
-from dusk.core.runtime import (
+from dusk.runtime import (
     MANIFEST_REL_PATH,
     list_shared_envs,
     load_manifest,

@@ -22,7 +22,7 @@ from dusk.constants import APP_NAME, __version__, get_home
 from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.core.parser import IGNORED_PARTS, LinkIndex, load_pages
-from dusk.core.runtime import (
+from dusk.runtime import (
     active_runtime_worktrees,
     init_shared_envs,
     read_service_logs,

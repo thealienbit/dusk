@@ -17,12 +17,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dusk.cli import main as cli_main
-from dusk.core.runtime import (
+from dusk.runtime import (
     active_runtime_worktrees,
-    ensure_service_links,
     init_shared_envs,
     load_manifest,
-    port_open,
     read_service_logs,
     runtime_down,
     runtime_externals,
@@ -32,11 +30,13 @@ from dusk.core.runtime import (
     runtime_switch,
     runtime_up,
     service_log_path,
-    service_pid_path,
     shared_env_path,
-    stop_service,
     validate_manifest,
 )
+from dusk.runtime.envs import ensure_service_links
+from dusk.runtime.processes import port_open
+from dusk.runtime.services import stop_service
+from dusk.runtime.state import service_pid_path
 from dusk.core.vault import VaultError
 from dusk.mcp.server import DuskSession, build_server
 from dusk.registry import Registry
@@ -242,7 +242,7 @@ subprocess.Popen([sys.executable, "graceful.py", "0"], start_new_session=True).w
 
 # Stops the service it runs as, like the Dusk UI when it is a Dusk service itself.
 _STOPS_ITSELF = """import os, signal, time
-from dusk.core.runtime import runtime_status, runtime_stop
+from dusk.runtime import runtime_status, runtime_stop
 from dusk.registry import Registry
 
 signal.signal(signal.SIGTERM, lambda *_: print("TERM", flush=True))

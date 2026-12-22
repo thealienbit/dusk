@@ -13,7 +13,7 @@ from pathlib import Path
 from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT, __version__
 from dusk.core.audit import audit as run_audit
 from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
-from dusk.core.runtime import (
+from dusk.runtime import (
     MANIFEST_REL_PATH,
     init_shared_envs,
     list_shared_envs,
