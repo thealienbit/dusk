@@ -1142,3 +1142,44 @@ def test_a_failed_worker_fails_a_group_switch(stack: _Stack):
     with pytest.raises(VaultError, match="w exited with code 3"):
         runtime_switch(stack.entry, "web", include_group=True)
     runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Env files
+# ---------------------------------------------------------------------------
+
+
+def test_env_file_is_refused_with_the_link_to_use(stack: _Stack):
+    stack.write_manifest(api=_SLEEP)
+    runtime_up(stack.entry)
+    pid = stack.leader("api")
+    stack.pids.add(pid)
+    stack.write_manifest(
+        api={**_SLEEP, "env_file": "api.env"},
+        web={**_SLEEP, "workdir": "frontend/ui", "env_file": "web.env.local"},
+        linked={**_SLEEP, "env_file": "api.env", "links": {".env": "env:api.env"}},
+    )
+
+    link = "Link the file to where the app reads it, such as links: "
+    assert _errors(stack) == [
+        f'services.api: env_file is no longer supported. {link}{{.env: "env:api.env"}}',
+        f'services.web: env_file is no longer supported. {link}{{frontend/ui/.env.local: "env:web.env.local"}}',
+        "services.linked: env_file is no longer supported. Remove it; 'links' already provides the file.",
+    ]
+    with pytest.raises(VaultError, match="env_file is no longer supported"):
+        runtime_up(stack.entry)
+    runtime_down(stack.entry)
+    assert not _running(pid)
+
+
+def test_the_app_reads_the_shared_env_file_itself(stack: _Stack):
+    shared = shared_env_path("demo", "api.env")
+    shared.write_text("TOKEN='a # b' # note\n", encoding="utf-8")
+    command = '. ./.env; echo "got [$TOKEN]"; exec sleep 300'
+    stack.write_manifest(api={"command": command, "links": {".env": "env:api.env"}, "start_grace": 1})
+
+    assert runtime_up(stack.entry)["ok"]
+
+    assert "got [a # b]" in stack.log("api")
+    assert (stack.repo / ".env").readlink() == shared
+    runtime_down(stack.entry)

@@ -331,9 +331,9 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                   >
                     <FileKey2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
                     <span className="min-w-0 flex-1 truncate">{env.name}</span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-neutral-400">
-                      {env.exists ? `${env.key_count} ${env.key_count === 1 ? "key" : "keys"}` : "missing"}
-                    </span>
+                    {!env.exists && (
+                      <span className="shrink-0 font-mono text-[10.5px] text-neutral-400">missing</span>
+                    )}
                   </button>
                   <button
                     type="button"

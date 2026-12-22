@@ -224,14 +224,12 @@ export interface RuntimeServiceRow {
   log_path: string;
   has_log: boolean;
   links: Record<string, string>;
-  env_file: string | null;
 }
 
 export interface RuntimeSharedEnvRow {
   name: string;
   path: string;
   exists: boolean;
-  key_count: number;
   template: string | null;
   source: string | null;
   description: string;

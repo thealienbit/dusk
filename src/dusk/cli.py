@@ -362,7 +362,7 @@ def _print_runtime_status(st: dict[str, object]) -> None:
     if envs:
         print("\n  Shared Envs:")
         for env_row in envs:  # type: ignore[union-attr]
-            mark = f"ready ({env_row['key_count']} keys)" if env_row["exists"] else "MISSING"
+            mark = "ready" if env_row["exists"] else "MISSING"
             print(f"    {env_row['name']:<20} {mark:<18} {env_row['path']}")
     for warn in st["warnings"]:  # type: ignore[union-attr]
         print(f"\n  WARN: {warn}")
@@ -571,7 +571,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("No shared env files declared or created yet.")
             return 0
         for row in rows:
-            mark = f"ready ({row['key_count']} keys)" if row["exists"] else "MISSING"
+            mark = "ready" if row["exists"] else "MISSING"
             print(f"  {row['name']:<20} {mark:<18} {row['path']}")
         return 0
 

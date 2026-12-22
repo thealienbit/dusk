@@ -61,28 +61,6 @@ def ensure_service_links(slug: str, service: ServiceSpec, worktree_path: Path) -
     return created
 
 
-def parse_env_file(path: Path) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    if not path.is_file():
-        return parsed
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
-        if key:
-            parsed[key] = val
-    return parsed
-
-
 def interpolate(
     text: str,
     *,
@@ -130,14 +108,11 @@ def list_shared_envs(entry: ProjectEntry) -> list[dict[str, Any]]:
     for name in names:
         spec = specs.get(name)
         path = shared_env_path(entry.slug, name)
-        exists = path.is_file()
-        key_count = len(parse_env_file(path)) if exists else 0
         results.append(
             {
                 "name": name,
                 "path": str(path),
-                "exists": exists,
-                "key_count": key_count,
+                "exists": path.is_file(),
                 "template": spec.template if spec else None,
                 "source": spec.source if spec else None,
                 "description": spec.description if spec else "",
@@ -208,5 +183,4 @@ def write_shared_env_text(entry: ProjectEntry, env_name: str, content: str) -> d
         "name": env_name,
         "path": str(path),
         "saved": True,
-        "key_count": len(parse_env_file(path)),
     }

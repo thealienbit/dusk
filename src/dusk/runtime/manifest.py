@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -54,7 +54,6 @@ class ServiceSpec:
     stop_command: str | None = None
     process_pattern: str | None = None
     links: dict[str, str] = field(default_factory=dict)
-    env_file: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     depends_on: list[str] = field(default_factory=list)
     switch_group: str | None = None
@@ -73,6 +72,8 @@ class RuntimeManifest:
     shared_venvs: dict[str, SharedVenvSpec] = field(default_factory=dict)
     infra: dict[str, InfraSpec] = field(default_factory=dict)
     services: dict[str, ServiceSpec] = field(default_factory=dict)
+    # Settings that no longer work. validate_manifest reports them, and stopping still works.
+    problems: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,7 +118,6 @@ class RuntimeManifest:
                     "health_url": v.health_url,
                     "process_pattern": v.process_pattern,
                     "links": dict(v.links),
-                    "env_file": v.env_file,
                     "env": dict(v.env),
                     "depends_on": list(v.depends_on),
                     "switch_group": v.switch_group,
@@ -211,6 +211,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
         )
 
     services: dict[str, ServiceSpec] = {}
+    problems: list[str] = []
     for name, cfg in (raw.get("services") or {}).items():
         safe = safe_name(str(name), "service")
         if not isinstance(cfg, dict):
@@ -239,7 +240,6 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
             stop_command=str(cfg["stop_command"]).strip() if cfg.get("stop_command") else None,
             process_pattern=str(cfg["process_pattern"]).strip() if cfg.get("process_pattern") else None,
             links={str(k): str(v) for k, v in raw_links.items()},
-            env_file=str(cfg["env_file"]).strip() if cfg.get("env_file") else None,
             env={str(k): str(v) for k, v in raw_env.items()},
             depends_on=[str(d) for d in deps],
             switch_group=str(cfg["switch_group"]).strip() if cfg.get("switch_group") else None,
@@ -248,6 +248,8 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
             start_grace=_START_GRACE if start_grace is None else max(0, start_grace),
             optional=bool(cfg.get("optional", False)),
         )
+        if cfg.get("env_file"):
+            problems.append(_env_file_problem(services[safe], str(cfg["env_file"]).strip()))
 
     return RuntimeManifest(
         version=version,
@@ -256,7 +258,19 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
         shared_venvs=shared_venvs,
         infra=infra,
         services=services,
+        problems=problems,
     )
+
+
+def _env_file_problem(svc: ServiceSpec, env_file: str) -> str:
+    """Dusk used to read `env_file` itself. Now the app reads the shared file, through a link."""
+    problem = f"services.{svc.name}: env_file is no longer supported. "
+    target = f"env:{env_file}"
+    if target in svc.links.values():
+        return problem + "Remove it; 'links' already provides the file."
+    name = ".env.local" if env_file.endswith(".env.local") else ".env"
+    dest = PurePosixPath(svc.workdir) / name
+    return problem + f'Link the file to where the app reads it, such as links: {{{dest}: "{target}"}}'
 
 
 def validate_manifest(entry: ProjectEntry, manifest: RuntimeManifest) -> list[str]:
@@ -265,7 +279,7 @@ def validate_manifest(entry: ProjectEntry, manifest: RuntimeManifest) -> list[st
     Services start in the order the file lists them, and infra starts before all of them. So a
     service must be listed below everything it depends on.
     """
-    errors: list[str] = []
+    errors = list(manifest.problems)
     listed = set(manifest.infra)
     loops: set[frozenset[str]] = set()
     sources = entry.source_configs

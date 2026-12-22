@@ -96,7 +96,6 @@ def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
                 "log_path": str(log_file),
                 "has_log": log_file.is_file() and log_file.stat().st_size > 0,
                 "links": dict(svc.links),
-                "env_file": svc.env_file,
             }
         )
 

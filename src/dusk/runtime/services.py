@@ -13,7 +13,7 @@ from typing import Any
 
 from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
-from dusk.runtime.envs import ensure_service_links, interpolate, parse_env_file
+from dusk.runtime.envs import ensure_service_links, interpolate
 from dusk.runtime.manifest import InfraSpec, RuntimeManifest, ServiceSpec
 from dusk.runtime.ownership import is_approved, observe
 from dusk.runtime.processes import (
@@ -27,7 +27,7 @@ from dusk.runtime.processes import (
     wait_port,
     with_descendants,
 )
-from dusk.runtime.state import append_log, service_log_path, service_pid_path, shared_env_path
+from dusk.runtime.state import append_log, service_log_path, service_pid_path
 from dusk.runtime.worktrees import record_worktree, resolve_worktree, saved_worktree
 
 _LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
@@ -252,18 +252,6 @@ def start_service(
         raise
 
     env = os.environ.copy()
-    if svc.env_file:
-        ef_path = shared_env_path(entry.slug, svc.env_file)
-        if not ef_path.is_file():
-            if svc.optional:
-                return {
-                    "name": svc.name,
-                    "action": "skipped_optional",
-                    "reason": f"missing shared env {ef_path}",
-                }
-            raise VaultError(f"Missing shared env file '{ef_path}' required by '{svc.name}'")
-        env.update(parse_env_file(ef_path))
-
     for k, v in svc.env.items():
         env[k] = interpolate(v, entry=entry, worktree=wt_path, workdir=workdir, port=svc.port)
     env["DUSK_PROJECT"] = entry.slug
