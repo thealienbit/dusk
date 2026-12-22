@@ -9,6 +9,7 @@ from dusk.excalidraw.templates.building_blocks import (
     draw_edges,
     draw_header,
     draw_legend_row,
+    draw_line,
     finalize_frame,
     fit_height,
 )
@@ -57,7 +58,7 @@ def er_schema(
     for r, _, tbl in placed:
         header = tbl.get("name", tbl["id"]).upper()
         fields = tbl.get("fields", [])
-        lines = [header, "─" * 24, *fields] if fields else [header]
+        lines = [header, "", *fields] if fields else [header]  # the divider goes on the empty line
         body = "\n".join(lines)
         rendered_text[tbl["id"]] = body
         th = fit_height(d, body, table_width, 110, "rectangle", tbl.get("size", 13))
@@ -73,7 +74,7 @@ def er_schema(
     for r, c, tbl in placed:
         tx = ox + margin_x + c * (table_width + col_gap)
         ty = row_y[r]
-        d.box(
+        card = d.box(
             tbl["id"],
             tx,
             ty,
@@ -89,6 +90,15 @@ def er_schema(
             valign="top",
             frame=frame_id,
         )
+        if tbl.get("fields"):
+            text = d.els[-1]
+            line_h = text["height"] / (text["text"].count("\n") + 1)
+            line_y = (text["y"] + (text["text"].split("\n").index("") + 0.5) * line_h) / d.sp
+            left, right = card["x"] / d.sp, (card["x"] + card["width"]) / d.sp
+            line = draw_line(d, left, line_y, right, line_y, frame_id, color=tbl.get("stroke", "dark"))
+            # Grouped, so that the divider follows when someone moves the card by hand.
+            for part in (card, text, line):
+                part["groupIds"] = [f"{card['id']}-card"]
 
     draw_edges(d, relations or [], frame_id)
 

@@ -67,6 +67,7 @@ C = {
     "code_str": "#fde68a",
 }
 LH = 1.25
+CORNER = 40.0  # a little more than the corner radius of a large rounded box
 
 
 class UI:
@@ -429,11 +430,24 @@ class UI:
         return y + h, e
 
     # ---- shells ----------------------------------------------------------
+    # A shape is either fully round or fully square. Square patches cover the round corners that
+    # end up inside the window, so that only its outer corners stay round.
+    def _window(self, x: float, y: float, w: float, h: float, bar_h: float, bar: str) -> None:
+        """Fill a rounded window with a title bar on top and white below."""
+        self.stretch.append(self.fill(x, y, w, h, bar))
+        self.stretch.append(self.fill(x, y + bar_h, w, h - bar_h, C["white"]))
+        self.fill(x, y + bar_h, w, CORNER, C["white"], round=False)
+
+    def _sidebar(self, x: float, y: float, w: float, h: float, color: str) -> None:
+        """Fill a column at the left edge of a window, below its title bar."""
+        self.stretch.append(self.fill(x, y, w, h, color))
+        self.stretch.append(self.fill(x + CORNER, y, w - CORNER, h, color, round=False))
+        self.fill(x, y, CORNER, CORNER, color, round=False)
+
     def browser(
         self, x: float, y: float, w: float, h: float, url: str, name: str | None = None
     ) -> float:
-        self.stretch.append(self.fill(x, y, w, h, C["white"]))
-        self.fill(x, y, w, 56, C["chrome"])
+        self._window(x, y, w, h, 56, C["chrome"])
         for i, col in enumerate(("#ff5f57", "#febc2e", "#28c840")):
             self.fill(x + 22 + i * 26, y + 20, 16, 16, col, ellipse=True)
         self.fill(x + 120, y + 12, w - 240, 32, C["white"])
@@ -451,7 +465,7 @@ class UI:
         active: str | None = None,
         w: float = 230,
     ) -> float:
-        self.stretch.append(self.fill(x, y, w, h, C["nav"], round=False))
+        self._sidebar(x, y, w, h, C["nav"])
         self.text(x + 26, y + 26, brand, size=26, color=C["white"])
         nav_items = items or ["Home", "Projects", "Tasks", "Docs", "Settings"]
         active_item = active if active is not None else nav_items[0]
@@ -475,11 +489,10 @@ class UI:
         side_w: float = 240,
         items: list[str] | None = None,
     ) -> tuple[float, float]:
-        self.stretch.append(self.fill(x, y, w, h, C["white"]))
-        self.fill(x, y, w, 46, "#350d36")
+        self._window(x, y, w, h, 46, "#350d36")
         self.fill(x + w / 2 - 230, y + 9, 460, 28, "#5d3a5e")
         self.text(x + w / 2 - 210, y + 13, f"Search {workspace}", size=16, color="#d1c4d1")
-        self.stretch.append(self.fill(x, y + 46, side_w, h - 46, C["slack_side"], round=False))
+        self._sidebar(x, y + 46, side_w, h - 46, C["slack_side"])
         self.text(x + 22, y + 66, workspace, size=22, color=C["white"])
         channels = items or ["# general", "# engineering", "# ops"]
         yy = y + 120

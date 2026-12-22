@@ -200,10 +200,10 @@ def draw_line(
     color: str = "grey",
     dashed: bool = False,
     sw: float = 1,
-) -> None:
-    """Draw a plain line that is not attached to any box."""
+) -> dict[str, Any]:
+    """Draw a plain line that is not attached to any box, and return it."""
     dx, dy = (x2 - x1) * d.sp, (y2 - y1) * d.sp
-    d._add(
+    return d._add(
         _base(
             "line",
             x1 * d.sp,

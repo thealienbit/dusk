@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 
 from dusk.core.vault import VaultError
-from dusk.excalidraw import decision_tree, deployment_map, state_machine, timeline
+from dusk.excalidraw import (
+    UI,
+    decision_tree,
+    deployment_map,
+    er_schema,
+    layered_arch,
+    state_machine,
+    timeline,
+)
 from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_layout
 from dusk.excalidraw.exlib import Diagram
 
@@ -223,3 +231,56 @@ def test_long_arrow_finds_a_way_past_a_loop_on_the_outer_edge() -> None:
                 low = max(min(a[1 - axis], b[1 - axis]), min(p[1 - axis], q[1 - axis]))
                 high = min(max(a[1 - axis], b[1 - axis]), max(p[1 - axis], q[1 - axis]))
                 assert not (same_line and high - low > 1)
+
+
+def test_er_schema_divider_stays_inside_its_card() -> None:
+    tables = [
+        {"id": "short", "fields": ["id"]},
+        {"id": "long", "name": "a table name long enough to wrap onto a second line", "fields": ["id", "name"]},
+        {"id": "bare"},
+    ]
+    d = draw(er_schema, tables=tables)
+    lines = [e for e in d.els if e["type"] == "line"]
+    assert len(lines) == 2  # no divider without fields
+    for name, line in zip(("short", "long"), lines):
+        card = d.by_id[name]
+        text = next(e for e in d.els if e.get("containerId") == card["id"])
+        assert line["x"] == pytest.approx(card["x"]) and line["width"] == pytest.approx(card["width"])
+        line_h = text["height"] / (text["text"].count("\n") + 1)
+        row = (line["y"] - text["y"]) / line_h
+        assert text["text"].split("\n")[int(row)] == ""  # it crosses the empty line, not the words
+        assert card["groupIds"] == text["groupIds"] == line["groupIds"] != []
+
+
+def test_layered_arch_boxes_fill_their_layer() -> None:
+    layers = [{"label": f"L{n}", "nodes": [{"id": f"n{n}_{i}"} for i in range(n)]} for n in (1, 2, 5)]
+    d = draw(layered_arch, layers=layers, side_rail={"label": "Rail", "nodes": [{"id": "r1"}, {"id": "r2"}]})
+    assert check_layout(d) == []
+    rows = [("F_band_0", ["n1_0"]), ("F_band_1", ["n2_0", "n2_1"]), ("F_band_2", ["n5_0", "n5_4"]), ("F_rail", ["r1"])]
+    for outline, ids in rows:
+        band, first, last = d.by_id[outline], d.by_id[ids[0]], d.by_id[ids[-1]]
+        before = first["x"] - band["x"]
+        after = band["x"] + band["width"] - last["x"] - last["width"]
+        assert before == pytest.approx(after) and before > 0
+
+
+@pytest.mark.parametrize("shell", ["browser", "slack"])
+def test_ui_windows_have_no_square_fill_in_their_round_corners(shell: str) -> None:
+    d = Diagram(sp=DEFAULT_SP, ss=DEFAULT_SS, fs=DEFAULT_FS)
+    d.frame("F", 0, 0, 1000, 1000, "f")
+    ui = UI(d, "F", "u")
+    if shell == "browser":
+        top = ui.browser(50, 50, 900, 600, "example.com", name="window")
+        ui.app_nav(50, top, 594)
+    else:
+        ui.slack_shell(50, 50, 900, 600, "# ops", name="window")
+    ui.finish(800)  # longer than first drawn
+    x, y, w, h = (d.by_id["window"][k] for k in ("x", "y", "width", "height"))
+    assert y + h == 800
+    square = [e for e in d.els if e["type"] == "rectangle" and e["roundness"] is None]
+    small = [e for e in d.els if e["type"] == "rectangle" and e["roundness"] and min(e["width"], e["height"]) <= 128]
+    for cx, cy in ((x, y), (x + w, y), (x, y + h), (x + w, y + h)):
+        for e in square + small:  # a small round shape has a tighter curve, so it would stick out too
+            assert not (abs(e["x"] - cx) < 1 or abs(e["x"] + e["width"] - cx) < 1) or not (
+                abs(e["y"] - cy) < 1 or abs(e["y"] + e["height"] - cy) < 1
+            )

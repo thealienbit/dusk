@@ -47,18 +47,15 @@ def layered_arch(
         nodes = layer.get("nodes", [])
         n = max(1, len(nodes))
         inner_pad = 30.0
-        # Account for box size scale (ss) vs position scale (sp) so boxes never crowd band edges.
         usable_w = main_w - inner_pad * 2
         node_w = (usable_w - (n - 1) * node_gap) / n
-        # Scale-safe width so box_w * ss fits inside column slot * sp
-        box_w = min(node_w, node_w * (d.sp / d.ss) - 10)
         row_h = max(
             [min_node_h]
             + [
                 fit_height(
                     d,
                     nd.get("text", ""),
-                    box_w,
+                    node_w,
                     nd.get("h", min_node_h),
                     nd.get("shape", "rectangle"),
                     nd.get("size", 14),
@@ -100,7 +97,7 @@ def layered_arch(
                 nd["id"],
                 nx,
                 ny,
-                box_w,
+                node_w,
                 row_h,
                 nd.get("text", ""),
                 fill=nd.get("fill", layer.get("fill", "blue")),
@@ -110,6 +107,7 @@ def layered_arch(
                 stroke=nd.get("stroke", "dark"),
                 sw=nd.get("sw", 1),
                 frame=frame_id,
+                grow="pos",
             )
 
         y += band_h + layer_gap
@@ -144,6 +142,7 @@ def layered_arch(
                 dashed=bool(rn.get("dashed", False)),
                 stroke=rn.get("stroke", "dark"),
                 frame=frame_id,
+                grow="pos",
             )
             ry += rh + 34
         rail_h = max(layers_bottom - layers_top, (ry - layers_top) + 12)
