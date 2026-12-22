@@ -11,6 +11,9 @@ before creating or editing anything here. The machine-readable form of the same 
 [`vault.json`](vault.json); when the two disagree, fix whichever is wrong in the same change.
 Changes to this file are decisions — record them in `decisions/`.
 
+This file covers structure. [`WRITING.md`](WRITING.md) covers how the text of a page
+should read. Read both.
+
 ## Principles
 
 1. **Three zones, structurally separate.** *How things are today* (`systems/`, `reference/`)
@@ -38,7 +41,7 @@ Changes to this file are decisions — record them in `decisions/`.
 | `decisions/` | yes | Append-only decision records with written rationale and provenance. |
 | `archive/` | yes | Finished work: completed vault epics moved whole. Frozen. |
 | `work/` | **no** | All in-progress work: epics, designs, tasks, notes, handovers. |
-| `_meta/` | yes | This schema, `vault.json`, `templates/`, and `diagrams/`. |
+| `_meta/` | yes | This schema, `WRITING.md`, `vault.json`, `templates/`, and `diagrams/`. |
 
 Nothing else is allowed at the vault root except `README.md`, `Home.md`, `AGENTS.md`,
 `CLAUDE.md`, `.gitignore`, `.github/`, `.obsidian/`, and `Excalidraw/`.

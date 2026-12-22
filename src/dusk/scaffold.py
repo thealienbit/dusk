@@ -325,6 +325,7 @@ def init_project(
 
     emit("_meta/vault.json", json.dumps(config, indent=2) + "\n")
     emit("_meta/SCHEMA.md", _render_template("SCHEMA.md", replacements))
+    emit("_meta/WRITING.md", _render_template("WRITING.md", replacements))
     emit("_meta/LOCAL_AGENT_WORKFLOW.md", _render_template("LOCAL_AGENT_WORKFLOW.md", replacements))
     emit("_meta/diagrams/diagrams.json", "{\n}\n")
     emit("AGENTS.md", _render_template("AGENTS.md.tmpl", replacements))

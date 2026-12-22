@@ -42,6 +42,16 @@ Rules enforced by the vault tools:
 - Pushed zones (`systems/`, `reference/`, `decisions/`, `archive/`, `Home.md`) may not link into `work/`.
 - Use `refresh_queue` / `audit` to detect drift between source repos and `systems/`/`reference/` docs.
 - Before writing or changing a diagram, call `diagram_guide`: it has the module format, layouts and an example.
+
+How pages should read (full guide: `_meta/WRITING.md` in the vault; read it before `create` or `update`):
+- Write for a developer who is new to the project. One idea per sentence; aim for under 25 words.
+- Use a list or a table for more than three things.
+- Say what a thing does before naming its file. Name the file, not every function.
+- One page, one job: link to the page that covers a topic instead of repeating it.
+- When you update a page, rewrite the section so it still reads well; do not append clauses.
+- Look in `work/` and `archive/` for why a change was made, but write only what the code confirms.
+
+Runtime:
 - Runtime observability (`runtime_manifest`, `runtime_status`, `runtime_logs`) is strictly read-only:
   agents may help author `_meta/runtime.yaml` and read service logs for debugging, but never start,
   stop, or switch runtime services — instruct the user to run `dusk run ...` CLI commands instead.

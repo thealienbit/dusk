@@ -37,6 +37,7 @@ def test_init_creates_app_owned_vault_and_auto_detects_source(
     assert res.project.sources == {"acme-api": repo.resolve()}
     assert (res.project.vault_path / "_meta" / "vault.json").is_file()
     assert (res.project.vault_path / "Home.md").is_file()
+    assert (res.project.vault_path / "_meta" / "WRITING.md").is_file()
     assert (res.project.vault_path / ".git").is_dir()
 
     # Freshly scaffolded vault must pass graph audit with zero findings.
