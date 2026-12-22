@@ -18,6 +18,7 @@ from dusk.core.runtime import (
     validate_manifest,
 )
 from dusk.core.vault import Vault, VaultError
+from dusk.excalidraw.guide import GUIDE_HINT, diagram_guide as get_diagram_guide
 from dusk.excalidraw.runner import (
     build_diagrams,
     check_diagrams,
@@ -40,6 +41,7 @@ Rules enforced by the vault tools:
 - `decisions/` is append-only (only `superseded_by`); `archive/` is frozen.
 - Pushed zones (`systems/`, `reference/`, `decisions/`, `archive/`, `Home.md`) may not link into `work/`.
 - Use `refresh_queue` / `audit` to detect drift between source repos and `systems/`/`reference/` docs.
+- Before writing or changing a diagram, call `diagram_guide`: it has the module format, layouts and an example.
 - Runtime observability (`runtime_manifest`, `runtime_status`, `runtime_logs`) is strictly read-only:
   agents may help author `_meta/runtime.yaml` and read service logs for debugging, but never start,
   stop, or switch runtime services — instruct the user to run `dusk run ...` CLI commands instead.
@@ -250,9 +252,17 @@ class DuskSession:
 
     # --- Excalidraw diagram operations ---
 
+    def diagram_guide(self) -> dict[str, Any]:
+        if not self.active_slug:
+            return get_diagram_guide()
+        entry, _ = self.require_active()
+        return {"project": entry.slug, **get_diagram_guide(entry.vault_path)}
+
     def diagram_list(self) -> dict[str, Any]:
         entry, _ = self.require_active()
-        return {"project": entry.slug, **discover_diagrams(entry.vault_path)}
+        info = discover_diagrams(entry.vault_path)
+        hint = {} if info["drawings"] else {"hint": f"This project has no diagrams yet. {GUIDE_HINT}"}
+        return {"project": entry.slug, **info, **hint}
 
     def diagram_check(
         self,
@@ -261,7 +271,9 @@ class DuskSession:
         font_scale: float = 1.6,
     ) -> dict[str, Any]:
         entry, _ = self.require_active()
-        return {"project": entry.slug, **check_diagrams(entry.vault_path, name=name, modules=modules, font_scale=font_scale)}
+        checked = check_diagrams(entry.vault_path, name=name, modules=modules, font_scale=font_scale)
+        hint = {} if checked["results"] else {"hint": f"Nothing was checked: no diagrams yet. {GUIDE_HINT}"}
+        return {"project": entry.slug, **checked, **hint}
 
     def diagram_build(
         self,
@@ -477,9 +489,15 @@ def build_server(session: DuskSession | None = None) -> Any:
         return state.refresh_queue(only_sources=only_sources, full=full, fetch=fetch)
 
     @server.tool()
+    def diagram_guide() -> dict[str, Any]:
+        """How to write an Excalidraw diagram: where the files go, the module format, ready-made
+        layouts, colors, and a working example. Call this before creating or changing one."""
+        return state.diagram_guide()
+
+    @server.tool()
     def diagram_list() -> dict[str, Any]:
         """List Excalidraw diagram sets, frame modules, and existing .excalidraw.md outputs
-        in the active project vault."""
+        in the active project vault. To write one, call diagram_guide first."""
         return state.diagram_list()
 
     @server.tool()

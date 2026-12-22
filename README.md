@@ -116,7 +116,7 @@ dusk mcp config    # print config for other MCP clients
 | Projects | `list_projects`, `select_project`, `project_status` |
 | Docs | `list`, `read`, `search`, `query`, `links`, `create`, `update`, `move` |
 | Audit | `audit`, `refresh_queue` |
-| Diagrams | `diagram_list`, `diagram_check`, `diagram_build`, `diagram_render` |
+| Diagrams | `diagram_guide`, `diagram_list`, `diagram_check`, `diagram_build`, `diagram_render` |
 | Runtime (read-only) | `runtime_manifest`, `runtime_status`, `runtime_logs` |
 
 Agents start with `select_project`. The MCP tools can read service status and logs, but can't start, stop or switch services.

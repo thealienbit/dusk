@@ -1,0 +1,144 @@
+"""Authoring guide for Excalidraw frame modules, served to agents by the `diagram_guide` tool.
+
+Layout signatures, colors and shapes are read from the library itself so they cannot drift
+from the code; the examples are built by the test suite.
+"""
+
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+from typing import Any
+
+from dusk.excalidraw import templates
+from dusk.excalidraw.exlib import FILL, STROKE, Diagram
+from dusk.excalidraw.runner import diagram_paths
+
+GUIDE_HINT = "Call diagram_guide for the module format, ready-made layouts and a working example."
+
+EXAMPLE_MODULE = '''\
+"""Order flow, drawn with the swimlane layout."""
+
+from dusk.excalidraw import swimlane_flow
+
+
+def build(d, ox, oy):
+    return swimlane_flow(
+        d, ox, oy,
+        frame_id="F_order",
+        frame_name="1 · Order flow",
+        title="ORDER FLOW",
+        subtitle="From checkout to the stored order.",
+        lanes=[
+            {"label": "CUSTOMER", "steps": [
+                {"id": "order_checkout", "col": 0, "text": "Checks out", "fill": "yellow"},
+            ]},
+            {"label": "API", "steps": [
+                {"id": "order_validate", "col": 1, "text": "Validates\\nthe order", "fill": "blue"},
+                {"id": "order_store", "col": 2, "text": "Stores it", "fill": "green"},
+            ]},
+        ],
+        edges=[
+            {"src": "order_checkout", "dst": "order_validate", "label": "POST"},
+            {"src": "order_validate", "dst": "order_store", "label": "valid"},
+        ],
+        legend_items=[("Customer", "yellow", "rectangle", False), ("API", "blue", "rectangle", False)],
+    )
+'''
+
+EXAMPLE_PRIMITIVES = '''\
+W, H = 900, 400
+
+
+def build(d, ox, oy):
+    d.frame("F_free", ox, oy, W, H, "Free layout")
+    d.box("free_a", ox + 60, oy + 120, 260, 120, "Service A", fill="blue", frame="F_free")
+    d.box("free_b", ox + 520, oy + 120, 260, 120, "Service B", fill="green", frame="F_free")
+    d.arrow("free_a", "free_b", label="calls", frame="F_free")
+    return W, H
+'''
+
+_LAYOUTS: dict[str, dict[str, str]] = {
+    "columns_arch": {
+        "use_for": "Architecture read left to right, such as clients, interfaces, core, storage.",
+        "content": 'columns=[{"title": str, "nodes": [node, ...]}]; '
+        'foundation={"id": str, "text": str, "fill": color} draws a full-width bar underneath',
+    },
+    "layered_arch": {
+        "use_for": "Layers stacked top to bottom, with an optional side rail for shared concerns.",
+        "content": 'layers=[{"label": str, "nodes": [node, ...]}]; '
+        'side_rail={"label": str, "nodes": [node, ...]}',
+    },
+    "swimlane_flow": {
+        "use_for": "A process that moves between people or services over time.",
+        "content": 'lanes=[{"label": str, "steps": [node + {"col": int}, ...]}]; '
+        "col is the time step, shared by all lanes",
+    },
+    "er_schema": {
+        "use_for": "Database tables or entities and how they relate.",
+        "content": 'tables=[{"id": str, "name": str, "fields": [str, ...], "fill": color, '
+        '"row": int, "col": int}]; relations takes a list of edges',
+    },
+}
+
+
+def _signature(func: Any, *, method: bool = False) -> str:
+    sig = inspect.signature(func)
+    params = [
+        p.replace(annotation=inspect.Parameter.empty)
+        for name, p in sig.parameters.items()
+        if not (method and name == "self") and name != "mod"
+    ]
+    return f"{func.__name__}{sig.replace(parameters=params, return_annotation=inspect.Signature.empty)}"
+
+
+def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
+    """Return how to write, check and build a diagram; paths follow the vault's config if given."""
+    if vault_root is None:
+        paths = {"modules": "_meta/diagrams", "manifest": "_meta/diagrams/diagrams.json", "output": "Excalidraw"}
+    else:
+        modules, output, manifest = diagram_paths(vault_root)
+        paths = {"modules": str(modules), "manifest": str(manifest), "output": str(output)}
+
+    return {
+        "overview": "A drawing is one or more frames stacked vertically. Each frame is a Python module "
+        "you write; Dusk checks the layout and generates the .excalidraw.md file.",
+        "paths": paths,
+        "steps": [
+            f"Write {paths['modules']}/<module>.py with a build(d, ox, oy) function. Use your normal file "
+            "tools: this folder is the exception to editing the vault through `create` and `update`.",
+            f'Add the drawing to {paths["manifest"]}, listing its frames in order: '
+            '{"<drawing>": ["<module>", ...]}. Keep the entries already there.',
+            'Run diagram_check(name="<drawing>") and fix every problem it lists.',
+            'Run diagram_render(target="<drawing>") and look at the PNG at output_path. The check does not '
+            "catch arrows or labels that cross boxes.",
+            'Run diagram_build(name="<drawing>"). It refuses to write while layout problems remain.',
+        ],
+        "rules": [
+            "Do not edit the generated .excalidraw.md: the next build overwrites it.",
+            "Prefer a layout over placing boxes by hand; layouts size and space everything.",
+            "Return the layout's result from build() so the next frame is placed below it. With hand-placed "
+            "boxes, return (width, height).",
+            "Box ids and frame ids must be unique across every frame in a drawing.",
+            "The layouts silently skip an edge whose src or dst is not a known box id.",
+            "Hand-placed boxes need ox and oy added to their position, and frame=<frame id>.",
+        ],
+        "layouts": {
+            name: {**info, "signature": _signature(getattr(templates, name))} for name, info in _LAYOUTS.items()
+        },
+        "shared_shapes": {
+            "node": '{"id": str, "text": str, "fill": color, "shape": shape, "dashed": bool, "sw": line width}; '
+            "only id and text are needed",
+            "edge": '{"src": id, "dst": id, "label": str, "dashed": bool, "color": stroke, "sides": "r,l", '
+            '"label_at": 0.0-1.0}; only src and dst are needed. sides are the exit and entry edges: l, r, t, b',
+            "legend_items": "[(label, color, shape, dashed), ...]",
+        },
+        "primitives": {
+            name: _signature(getattr(Diagram, name), method=True) for name in ("frame", "box", "text", "arrow")
+        },
+        "colors": list(FILL),
+        "strokes": list(STROKE),
+        "shapes": ["rectangle", "ellipse", "diamond"],
+        "example_module": EXAMPLE_MODULE,
+        "example_primitives": EXAMPLE_PRIMITIVES,
+    }

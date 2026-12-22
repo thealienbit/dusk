@@ -130,7 +130,9 @@ def build_diagrams(
         targets = info["drawings"]
 
     if not targets:
-        raise VaultError(f"no diagrams found in {diagrams_dir}")
+        raise VaultError(
+            f"no diagrams found in {diagrams_dir}; the diagram_guide MCP tool explains how to write one"
+        )
 
     built: list[dict[str, Any]] = []
     for drawing_name, mod_list in targets.items():
