@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp import Client
 
 from dusk.cli import main as cli_main
 from dusk.common.errors import DuskError
@@ -98,9 +100,71 @@ def test_mcp_stateful_multi_project_session(
     assert not q["clean"]
     assert q["queued_count"] == 1
 
-    # Verify FastMCP builds cleanly with all 17 tools registered.
+    # Verify the MCP server builds cleanly with all 21 tools registered.
     mcp_server = build_server(session)
-    assert mcp_server is not None
+    assert len(asyncio.run(mcp_server.list_tools())) == 21
+
+
+def _demo_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DuskSession:
+    monkeypatch.setenv("DUSK_HOME", str(tmp_path / "dusk-home"))
+    reg = Registry()
+    init_project(reg, name="demo", init_git=False, auto_detect_source=False)
+    return DuskSession(registry=reg)
+
+
+# "legacy" is the initialize handshake that older agents use.
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+def test_mcp_serves_older_and_newer_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    session = _demo_session(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with Client(build_server(session), mode=mode) as client:
+            assert "select_project" in {tool.name for tool in (await client.list_tools()).tools}
+            result = await client.call_tool("select_project", {"project": "demo"})
+            assert not result.is_error
+            assert result.structured_content["selected"]["slug"] == "demo"
+
+    asyncio.run(run())
+
+
+def test_mcp_errors_tell_the_agent_what_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _demo_session(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with Client(build_server(session)) as client:
+            result = await client.call_tool("project_status", {})
+            assert result.is_error
+            assert "call select_project first. Available projects: demo" in result.content[0].text
+
+    asyncio.run(run())
+
+
+def test_mcp_keeps_every_simultaneous_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _demo_session(tmp_path, monkeypatch)
+    session.select_project(project="demo")
+    page = session.create("epic", "Launch MVP")["path"]
+
+    async def run() -> None:
+        async with Client(build_server(session)) as client:
+            results = await asyncio.gather(
+                *[
+                    client.call_tool(
+                        "update", {"path": page, "ops": [{"op": "append", "content": f"line-{i}."}]}
+                    )
+                    for i in range(20)
+                ]
+            )
+            assert not any(result.is_error for result in results)
+
+    asyncio.run(run())
+    body = session.read(page)["content"]
+    assert [i for i in range(20) if f"line-{i}." not in body] == []
 
 
 def test_ui_readonly_api_and_excalidraw_endpoint(

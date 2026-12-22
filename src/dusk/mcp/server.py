@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from dusk.common.errors import DuskError
-from dusk.constants import APP_NAME
+from dusk.constants import APP_NAME, __version__
 from dusk.excalidraw.guide import GUIDE_HINT, diagram_guide as get_diagram_guide
 from dusk.excalidraw.runner import (
     build_diagrams,
@@ -357,29 +360,51 @@ class DuskSession:
 
 
 def build_server(session: DuskSession | None = None) -> Any:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 
     state = session or DuskSession()
-    server = FastMCP(APP_NAME, instructions=INSTRUCTIONS)
+    server = MCPServer(APP_NAME, version=__version__, instructions=INSTRUCTIONS)
+    one_at_a_time = threading.Lock()
 
-    @server.tool()
+    def tool(name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        """Register a tool that runs alone and reports its errors to the agent.
+
+        The SDK runs tools in parallel threads, where two updates to a page would lose one of
+        them. It also hides the text of any exception other than ToolError.
+        """
+
+        def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+            @functools.wraps(fn)
+            def call(*args: Any, **kwargs: Any) -> Any:
+                with one_at_a_time:
+                    try:
+                        return fn(*args, **kwargs)
+                    except Exception as error:
+                        raise ToolError(str(error)) from error
+
+            return server.tool(name=name)(call)
+
+        return register
+
+    @tool()
     def list_projects() -> dict[str, Any]:
         """List all registered Dusk project vaults, their source repos, and which project is active."""
         return state.list_projects()
 
-    @server.tool()
+    @tool()
     def select_project(project: str | None = None, path: str | None = None) -> dict[str, Any]:
         """Select the active project vault for this MCP session. Pass either `project` (slug)
         or `path` (e.g. your current repository directory) to auto-match."""
         return state.select_project(project=project, path=path)
 
-    @server.tool()
+    @tool()
     def project_status() -> dict[str, Any]:
         """Summarize the active project: active epics, active task count, stale pages,
         unresolved links, and configured diagrams."""
         return state.project_status()
 
-    @server.tool(name="list")
+    @tool(name="list")
     def list_tool(
         path: str = "",
         recursive: bool = False,
@@ -391,13 +416,13 @@ def build_server(session: DuskSession | None = None) -> Any:
         page below it. Filter by frontmatter type."""
         return state.list(path, recursive, type, limit, cursor)
 
-    @server.tool()
+    @tool()
     def read(path: str, section: str | None = None) -> dict[str, Any]:
         """Read a page: parsed frontmatter, body (or one section by heading path "A::B"),
         outgoing links, unresolved links, and a `hash` to pass to update/move."""
         return state.read(path, section)
 
-    @server.tool()
+    @tool()
     def search(
         query: str,
         scope: str = "both",
@@ -410,7 +435,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         or /regex/. scope: content, filename, or both."""
         return state.search(query, scope, zone, path_prefix, tag, limit)
 
-    @server.tool()
+    @tool()
     def query(
         where: list[dict[str, Any]] | None = None,
         zone: str | None = None,
@@ -425,7 +450,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         pages past ttl_days."""
         return state.query(where, zone, type, stale, fields, sort, limit)
 
-    @server.tool()
+    @tool()
     def links(
         path: str | None = None,
         direction: str = "both",
@@ -436,7 +461,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         unresolved=true for a vault-wide broken-link report."""
         return state.links(path, direction, depth, unresolved)
 
-    @server.tool()
+    @tool()
     def create(
         type: str,
         title: str,
@@ -453,7 +478,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         system -> systems/<area>/; reference -> reference/; decision -> decisions/."""
         return state.create(type, title, epic, area, task_id, frontmatter, body, path)
 
-    @server.tool()
+    @tool()
     def update(
         path: str, ops: list[dict[str, Any]], expected_hash: str | None = None
     ) -> dict[str, Any]:
@@ -462,7 +487,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         Decisions accept only superseded_by; archive/ refuses edits."""
         return state.update(path, ops, expected_hash)
 
-    @server.tool()
+    @tool()
     def move(
         path: str,
         to: str,
@@ -473,7 +498,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         work/<epic> with to="archive"."""
         return state.move(path, to, expected_hash, rewrite_links)
 
-    @server.tool()
+    @tool()
     def audit(
         graph_only: bool = False,
         only_sources: list[str] | None = None,
@@ -491,7 +516,7 @@ def build_server(session: DuskSession | None = None) -> Any:
             fetch=fetch,
         )
 
-    @server.tool()
+    @tool()
     def refresh_queue(
         only_sources: list[str] | None = None,
         full: bool = False,
@@ -501,19 +526,19 @@ def build_server(session: DuskSession | None = None) -> Any:
         showing source_paths, tracked_ref, last_validated_commit, target_commit, and changed files."""
         return state.refresh_queue(only_sources=only_sources, full=full, fetch=fetch)
 
-    @server.tool()
+    @tool()
     def diagram_guide() -> dict[str, Any]:
         """How to write an Excalidraw diagram: where the files go, the module format, ready-made
         layouts, colors, and a working example. Call this before creating or changing one."""
         return state.diagram_guide()
 
-    @server.tool()
+    @tool()
     def diagram_list() -> dict[str, Any]:
         """List Excalidraw diagram sets, frame modules, and existing .excalidraw.md outputs
         in the active project vault. To write one, call diagram_guide first."""
         return state.diagram_list()
 
-    @server.tool()
+    @tool()
     def diagram_check(
         name: str | None = None,
         modules: list[str] | None = None,
@@ -523,7 +548,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         frames, arrows through boxes, text sticking out of boxes) without writing files."""
         return state.diagram_check(name=name, modules=modules, font_scale=font_scale)
 
-    @server.tool()
+    @tool()
     def diagram_build(
         name: str | None = None,
         font_scale: float = 1.6,
@@ -532,7 +557,7 @@ def build_server(session: DuskSession | None = None) -> Any:
         stable element IDs. Refuses to write if layout problems exist."""
         return state.diagram_build(name=name, font_scale=font_scale)
 
-    @server.tool()
+    @tool()
     def diagram_render(
         target: str,
         out_path: str | None = None,
@@ -550,19 +575,19 @@ def build_server(session: DuskSession | None = None) -> Any:
             font_scale=font_scale,
         )
 
-    @server.tool()
+    @tool()
     def runtime_manifest() -> dict[str, Any]:
         """Read the active project's _meta/runtime.yaml manifest, validation errors, and
         local shared env readiness (read-only; runtime services are managed via `dusk run` CLI)."""
         return state.runtime_manifest()
 
-    @server.tool()
+    @tool()
     def runtime_status() -> dict[str, Any]:
         """Inspect live local runtime status for the active project: infra, services,
         ports, PIDs, active git worktrees/branches, and shared env status (read-only)."""
         return state.runtime_status()
 
-    @server.tool()
+    @tool()
     def runtime_logs(
         service: str,
         lines: int = 150,
