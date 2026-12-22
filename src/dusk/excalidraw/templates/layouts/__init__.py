@@ -9,6 +9,7 @@
     state.py       the states something can be in, and what moves it between them
     deployment.py  where things run: nodes inside zones, and what talks to what
     timeline.py    bars and milestones on a shared time axis
+    screens.py     an app's screens, shown live, and how a user moves between them
 
 To add one: write its module, export it here and in `templates`, and describe it in `guide.py`.
 """
@@ -18,6 +19,7 @@ from dusk.excalidraw.templates.layouts.decision import decision_tree
 from dusk.excalidraw.templates.layouts.deployment import deployment_map
 from dusk.excalidraw.templates.layouts.er import er_schema
 from dusk.excalidraw.templates.layouts.layered import layered_arch
+from dusk.excalidraw.templates.layouts.screens import ui_screens
 from dusk.excalidraw.templates.layouts.sequence import sequence_flow
 from dusk.excalidraw.templates.layouts.state import state_machine
 from dusk.excalidraw.templates.layouts.swimlane import swimlane_flow
@@ -33,4 +35,5 @@ __all__ = [
     "state_machine",
     "swimlane_flow",
     "timeline",
+    "ui_screens",
 ]

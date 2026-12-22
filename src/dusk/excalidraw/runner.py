@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +11,7 @@ from typing import Any
 
 from dusk.core.parser import load_config
 from dusk.core.vault import VaultError
+from dusk.excalidraw.chrome import find_chrome
 from dusk.excalidraw.checker import DEFAULT_FS, build_diagram, check_layout
 
 
@@ -154,20 +154,6 @@ def build_diagrams(
             }
         )
     return {"built": built}
-
-
-def find_chrome() -> str | None:
-    env = os.environ.get("CHROME_PATH")
-    if env and Path(env).exists():
-        return env
-    mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    if mac_chrome.exists():
-        return str(mac_chrome)
-    for binary in ("google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(binary)
-        if found:
-            return found
-    return None
 
 
 def render_diagram(

@@ -10,6 +10,7 @@ from dusk.core.vault import VaultError
 from dusk.excalidraw import templates
 from dusk.excalidraw.guide import EXAMPLE_MODULE, EXAMPLE_PRIMITIVES
 from dusk.excalidraw.reader import load_excalidraw_scene
+from dusk.excalidraw.templates.layouts import screens
 from dusk.mcp.server import DuskSession, build_server
 from dusk.registry import Registry
 from dusk.scaffold import init_project
@@ -49,7 +50,7 @@ def test_following_the_guide_builds_its_examples(session: DuskSession) -> None:
     assert "Stores it" in built.read_text(encoding="utf-8")
 
 
-def test_following_the_guide_builds_its_ui_example(session: DuskSession) -> None:
+def test_following_the_guide_builds_its_ui_example(session: DuskSession, monkeypatch: pytest.MonkeyPatch) -> None:
     session.select_project(project="viz")
     guide = session.diagram_guide()
     modules = Path(guide["paths"]["modules"])
@@ -57,13 +58,16 @@ def test_following_the_guide_builds_its_ui_example(session: DuskSession) -> None
         (modules / name).parent.mkdir(parents=True, exist_ok=True)
         (modules / name).write_text(text, encoding="utf-8")
 
-    checked = session.diagram_check(name="orders_ui")
+    # Stands in for Chrome, which measures where the buttons are.
+    monkeypatch.setattr(screens, "measure", lambda queries: [{i: (20, 100, 80, 40) for i in q.ids} for q in queries])
+    checked = session.diagram_check()
     assert checked["ok"], checked
-    session.diagram_build(name="orders_ui")
+    assert set(checked["results"]) == {"orders_flow", "orders_ui"}
+    session.diagram_build()
     scene = load_excalidraw_scene(Path(guide["paths"]["output"]) / "orders_ui.excalidraw.md")
     button, orders = (e["customData"]["generationData"]["html"] for e in scene["elements"] if e["type"] == "iframe")
     assert '<button class="button button-primary">New order</button>' in button
-    assert '<button class="button button-plain">Open</button>' in orders
+    assert '<button id="open" class="button button-plain">Open</button>' in orders
 
 
 def test_example_edges_all_point_at_real_boxes() -> None:

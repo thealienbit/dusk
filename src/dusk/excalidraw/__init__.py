@@ -11,6 +11,7 @@ from dusk.excalidraw.templates import (
     state_machine,
     swimlane_flow,
     timeline,
+    ui_screens,
 )
 from dusk.excalidraw.templates.helpers.legend import DEFAULT_LEGEND, legend
 
@@ -31,5 +32,6 @@ __all__ = [
     "swimlane_flow",
     "text_size",
     "timeline",
+    "ui_screens",
     "wrap",
 ]

@@ -21,6 +21,7 @@ from dusk.excalidraw.templates.layouts import (
     state_machine,
     swimlane_flow,
     timeline,
+    ui_screens,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "state_machine",
     "swimlane_flow",
     "timeline",
+    "ui_screens",
 ]

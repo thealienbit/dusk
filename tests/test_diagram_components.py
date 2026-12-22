@@ -65,6 +65,7 @@ def test_values_are_escaped_once(ui: Path) -> None:
         ('<use-component name="card" content="A"/>', "no placeholder for content"),
         ('<use-component name="button" label=A />', "not written as"),
         ('<use-component label="A"/>', "without a valid name"),
+        ('<use-component name="button" name="A"/>', "name twice; name picks the component"),
         ('<use-component name="../../secret"/>', "without a valid name"),
         ('<use-component name="card">', "never closed"),
         ("</use-component>", "without an opening tag"),
@@ -77,6 +78,16 @@ def test_mistakes_are_reported(ui: Path, screen: str, message: str) -> None:
     write(ui, "screens/bad", screen)
     with pytest.raises(VaultError, match=message):
         build_page(ui, "screens/bad")
+
+
+def test_an_id_goes_on_the_first_tag_unless_the_component_uses_it(ui: Path) -> None:
+    write(ui, "components/row", "<p>{{id}}</p>")
+    write(ui, "components/plain", "text")
+    write(ui, "screens/ids", '<use-component name="button" id="save" label="A"/><use-component name="row" id="7"/>')
+    assert body(build_page(ui, "screens/ids")) == '<button id="save" class="main">A</button><p>7</p>'
+    write(ui, "screens/none", '<use-component name="plain" id="x"/>')
+    with pytest.raises(VaultError, match="no tag to put the id"):
+        build_page(ui, "screens/none")
 
 
 def test_a_component_cannot_use_itself(ui: Path) -> None:

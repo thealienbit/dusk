@@ -284,20 +284,30 @@ class Diagram:
 
         `w` and `h` are CSS pixels and are not scaled, so a 390 wide phone screen is laid out as one.
         """
+        return self.place_page(id, x * self.sp, y * self.sp, w, h, self.page(source, values), frame)
+
+    def page(self, source: str, values: dict[str, str] | None = None) -> str:
+        """Return the HTML page of a screen or component."""
         if self.ui_dir is None:
             raise VaultError(f"cannot show {source!r}: this Diagram was made without a ui_dir")
+        return build_page(self.ui_dir, source, values)
+
+    def place_page(
+        self, id: str, x_px: float, y_px: float, w: float, h: float, page: str, frame: str | None = None
+    ) -> dict[str, Any]:
+        """Add a finished HTML page as a live element, with everything in pixels."""
         return self._add(
             _base(
                 "iframe",
-                x * self.sp,
-                y * self.sp,
+                x_px,
+                y_px,
                 w,
                 h,
                 strokeColor="#ced4da",
                 backgroundColor=FILL["white"],
                 frameId=self._fid(frame),
                 # Excalidraw's own field for an element that holds HTML.
-                customData={"generationData": {"status": "done", "html": build_page(self.ui_dir, source, values)}},
+                customData={"generationData": {"status": "done", "html": page}},
             ),
             id,
         )

@@ -80,9 +80,34 @@ body { font: 16px/1.4 system-ui; color: var(--ink); }
 <main class="orders">
   <use-component name="card" title="Order 1001">
     <p>Waiting for payment</p>
-    <use-component name="button" label="Open" kind="plain"></use-component>
+    <use-component name="button" id="open" label="Open" kind="plain"></use-component>
   </use-component>
 </main>
+""",
+    "ui/screens/order.html": """\
+<style>.order { padding: 24px; }</style>
+<main class="order">
+  <h2>Order 1001</h2>
+  <use-component name="button" id="pay" label="Pay now"></use-component>
+</main>
+""",
+    "orders_flow.py": """\
+from dusk.excalidraw import ui_screens
+
+
+def build(d, ox, oy):
+    return ui_screens(
+        d, ox, oy,
+        frame_id="F_orders_flow",
+        frame_name="Orders on a phone",
+        title="ORDERS",
+        device="phone",
+        screens=[{"id": "orders", "label": "Orders"}, {"id": "order", "label": "One order"}],
+        flows=[
+            {"src": "orders", "from": "open", "dst": "order", "label": "Tap"},
+            {"src": "order", "from": "pay", "dst": "orders", "label": "Paid"},
+        ],
+    )
 """,
     "orders_ui.py": """\
 W, H = 900, 480
@@ -146,6 +171,14 @@ _LAYOUTS: dict[str, dict[str, str]] = {
         "content": 'periods=["Jan", "Feb", ...]; lanes=[{"label": str, "items": [{"text": str, "start": number, '
         '"end": number, "fill": color}]}]; milestones=[{"at": number, "text": str, "color": stroke}]. Time counts '
         "periods from 0: start 0, end 2 fills the first two, and 2.5 is halfway through the third",
+    },
+    "ui_screens": {
+        "use_for": "An app's screens side by side, shown live, and how a user moves between them. See ui_design.",
+        "content": 'screens=[{"id": str, "source": "screens/<name>", "values": {}, "label": str, "device": "phone" | '
+        '"tablet" | "browser", "url": str, "row": int, "col": int, "w": int, "h": int}]; source defaults to '
+        "screens/<id>, and w and h to the size of the device in CSS pixels; "
+        'flows=[{"src": screen id, "from": element id, "dst": screen id, "label": str, "color": stroke, '
+        '"dashed": bool}]. With from, the arrow starts level with that element, and both get the same number',
     },
 }
 
@@ -217,8 +250,9 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
                 "Read the components that exist, and reuse them before writing a new one.",
                 "Set the look in tokens.css, then write each missing component.",
                 "Write the screen from components, and only add the HTML and CSS that places them.",
-                'Show it from a frame module with d.html(..., "screens/<name>"), or d.html(..., "components/<name>", '
-                "values). Then check, render and build the drawing as usual.",
+                "Show screens with the ui_screens layout. It draws the devices and the arrows between screens.",
+                'To show one component, or a sheet of them, place each with d.html(..., "components/<name>", values).',
+                "Then check, render and build the drawing as usual.",
             ],
             "syntax": {
                 '<use-component name="button" label="Save"></use-component>': "Inserts a component. The other "
@@ -226,10 +260,12 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
                 "{{label}}": "A placeholder that must be given a value",
                 "{{kind|primary}}": "A placeholder with a default. {{kind|}} is empty by default",
                 "{{content}}": "Where the HTML between the <use-component> tags goes",
+                'id="save"': "On a <use-component>, goes on the component's first tag. Use it as `from` in ui_screens",
             },
             "rules": [
                 "HTML and CSS only. Scripts do not run, and nothing loads from other files or the internet: use "
                 "inline SVG or data: URLs for images.",
+                "A placeholder cannot be called name, because that attribute picks the component.",
                 "Start class names with the component's name. All the CSS of a page is shared.",
                 "w and h of d.html are CSS pixels, so use the real size of the device, such as 390 x 844 for a phone. "
                 "Positions and frames are larger: 100 of them take 130 pixels.",

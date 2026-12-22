@@ -9,6 +9,7 @@ A project keeps its UI next to its diagram modules:
 A page reuses a component with `<use-component name="button" label="Save"></use-component>`. The
 other attributes fill the placeholders in the component's file: `{{label}}` must be given, and
 `{{variant|primary}}` has a default. HTML between the tags goes where the component has `{{content}}`.
+An `id` goes on the component's first tag, unless the component has an `{{id}}` placeholder itself.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ _STYLE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>\s*", re.DOTALL | re.IGNOREC
 _USE = re.compile(r"""<use-component\b((?:"[^"]*"|'[^']*'|[^>"'])*)>|</use-component\s*>""", re.IGNORECASE)
 _ATTRIBUTE = re.compile(r"""\s*([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _PLACEHOLDER = re.compile(r"\{\{\s*([\w-]+)\s*(?:\|([^{}]*))?\}\}")
+_FIRST_TAG = re.compile(r"\A<[A-Za-z][\w-]*")
 _BLOCKED = (
     (re.compile(r"<script\b", re.IGNORECASE), "has a <script>, but scripts do not run in a drawing"),
     (
@@ -68,9 +70,18 @@ class _PageBuilder:
 
     def build(self, source: str, values: dict[str, str], content: str, chain: tuple[str, ...], used_by: str) -> str:
         """Fill in one file and expand the components inside it. `chain` is the components around it."""
-        text = _fill(self._read(source, used_by), values, content, source)
+        text = self._read(source, used_by)
+        own_id = None
+        if chain and "id" in values and "id" not in {match[1] for match in _PLACEHOLDER.finditer(text)}:
+            own_id = values["id"]
+            values = {name: value for name, value in values.items() if name != "id"}
+        text = _fill(text, values, content, source)
         own_styles = [css.strip() for css in _STYLE.findall(text)]
         body = self._expand(_STYLE.sub("", text), chain, source).strip()
+        if own_id is not None:
+            body, added = _FIRST_TAG.subn(lambda tag: f'{tag[0]} id="{html.escape(own_id)}"', body, count=1)
+            if not added:
+                raise VaultError(f"{source} starts with text, so it has no tag to put the id {own_id!r} on")
         # Added after the components inside it, so that a page can override the styles of its parts.
         self.styles += [css for css in own_styles if css not in self.styles]
         return body
@@ -121,7 +132,12 @@ class _PageBuilder:
 
 
 def _attributes(text: str, where: str) -> dict[str, str]:
-    values = {name: html.unescape(double or single) for name, double, single in _ATTRIBUTE.findall(text)}
+    values: dict[str, str] = {}
+    for name, double, single in _ATTRIBUTE.findall(text):
+        if name in values:
+            hint = "; name picks the component, so call its placeholder something else" if name == "name" else ""
+            raise VaultError(f"{where} has a <use-component> with {name} twice{hint}")
+        values[name] = html.unescape(double or single)
     rest = _ATTRIBUTE.sub("", text).strip()
     if rest:
         raise VaultError(f'{where} has a <use-component> with an attribute not written as name="value": {rest}')
