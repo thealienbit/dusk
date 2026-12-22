@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.excalidraw.exlib import Diagram, text_size, wrap
+from dusk.excalidraw.exlib import STROKE, Diagram, _base, _id, text_size, wrap
+
+LABEL_SIZE = 12
 
 
 def fit_height(
@@ -154,3 +156,102 @@ def finalize_frame(
         mod.W = round(final_w)
         mod.H = round(final_h)
     return final_w, final_h
+
+
+def wrap_label(text: str, width_px: float, font_px: int) -> str:
+    """Wrap without the hanging indent, which would push centered lines off center."""
+    return "\n".join(line.strip() for line in wrap(text, width_px, font_px).split("\n"))
+
+
+def label_px(text: str, font_px: int) -> tuple[float, float]:
+    """Return the size in pixels of the patch that `draw_label` draws."""
+    tw, th = text_size(text, font_px)
+    return tw + 16, th + 6
+
+
+def draw_label(
+    d: Diagram, name: str, x_px: float, y_px: float, text: str, font_px: int, color: str, frame_id: str
+) -> None:
+    """Draw text on a white patch, so the lines behind it do not cross the words."""
+    w, h = label_px(text, font_px)
+    d.box(
+        f"lbl_{name}",
+        x_px,
+        y_px,
+        w,
+        h,
+        text,
+        fill="white",
+        stroke="transparent",
+        size=font_px,
+        frame=frame_id,
+        raw=True,
+    )
+    d.els[-1]["strokeColor"] = "#495057" if color == "dark" else STROKE.get(color, color)
+
+
+def draw_line(
+    d: Diagram,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    frame_id: str,
+    color: str = "grey",
+    dashed: bool = False,
+    sw: float = 1,
+) -> None:
+    """Draw a plain line that is not attached to any box."""
+    dx, dy = (x2 - x1) * d.sp, (y2 - y1) * d.sp
+    d._add(
+        _base(
+            "line",
+            x1 * d.sp,
+            y1 * d.sp,
+            abs(dx),
+            abs(dy),
+            id=_id(),
+            strokeColor=STROKE.get(color, color),
+            strokeWidth=sw,
+            strokeStyle="dashed" if dashed else "solid",
+            points=[[0, 0], [dx, dy]],
+            lastCommittedPoint=None,
+            startArrowhead=None,
+            endArrowhead=None,
+            startBinding=None,
+            endBinding=None,
+            frameId=d._fid(frame_id),
+        )
+    )
+
+
+def draw_node(
+    d: Diagram,
+    node: dict[str, Any],
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    frame_id: str,
+    *,
+    name: str | None = None,
+    fill: str = "blue",
+    shape: str = "rectangle",
+) -> None:
+    """Draw a node dict as a box of exactly this size."""
+    d.box(
+        name or node["id"],
+        x,
+        y,
+        w,
+        h,
+        node.get("text", node.get("id", "")),
+        fill=node.get("fill", fill),
+        shape=node.get("shape", shape),
+        size=node.get("size", 14),
+        dashed=bool(node.get("dashed", False)),
+        stroke=node.get("stroke", "dark"),
+        sw=node.get("sw", 1),
+        frame=frame_id,
+        grow="pos",
+    )

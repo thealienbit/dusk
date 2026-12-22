@@ -10,7 +10,13 @@ from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_la
 from dusk.excalidraw.exlib import Diagram
 from dusk.excalidraw.reader import load_excalidraw_scene
 from dusk.excalidraw.runner import build_diagrams, check_diagrams, discover_diagrams
-from dusk.excalidraw.templates import columns_arch, er_schema, layered_arch, swimlane_flow
+from dusk.excalidraw.templates import (
+    columns_arch,
+    er_schema,
+    layered_arch,
+    sequence_flow,
+    swimlane_flow,
+)
 from dusk.registry import Registry
 from dusk.scaffold import init_project
 
@@ -263,3 +269,101 @@ def build(d, ox, oy):
     built = build_diagrams(vault_root)
     assert built["built"][0]["path"] == "Excalidraw/system.excalidraw.md"
 
+
+
+def _sequence(messages: list[dict], blocks: list[dict] | None = None, people: str = "abc") -> Diagram:
+    d = Diagram(sp=DEFAULT_SP, ss=DEFAULT_SS, fs=DEFAULT_FS)
+    sequence_flow(
+        d,
+        0,
+        0,
+        frame_id="F",
+        title="SEQUENCE",
+        participants=[{"id": p, "text": f"Service {p}"} for p in people],
+        messages=messages,
+        blocks=blocks,
+    )
+    return d
+
+
+def _contains(outer: dict, inner: dict) -> bool:
+    return (
+        outer["x"] < inner["x"]
+        and outer["y"] < inner["y"]
+        and outer["x"] + outer["width"] > inner["x"] + inner["width"]
+        and outer["y"] + outer["height"] > inner["y"] + inner["height"]
+    )
+
+
+def test_sequence_flow_draws_messages_in_order_and_points_them_the_right_way() -> None:
+    d = _sequence(
+        [
+            {"src": "a", "dst": "c", "label": "ask"},
+            {"src": "c", "dst": "c", "label": "think"},
+            {"src": "c", "dst": "a", "label": "answer", "dashed": True},
+        ]
+    )
+    assert check_layout(d) == []
+    arrows = [e for e in d.els if e["type"] == "arrow"]
+    assert [e["endArrowhead"] for e in arrows] == [None] * 3 + ["arrow"] * 3  # lifelines, then messages
+    ask, think, answer = arrows[3:]
+    assert ask["points"][-1][0] > 0 and answer["points"][-1][0] < 0
+    assert ask["points"][-1][1] == pytest.approx(0) and answer["points"][-1][1] == pytest.approx(0)
+    assert think["points"][-1][0] == pytest.approx(0) and think["points"][-1][1] > 0
+    assert ask["y"] < think["y"] < answer["y"]
+    assert [e["strokeStyle"] for e in (ask, answer)] == ["solid", "dashed"]
+
+
+def test_sequence_flow_keeps_long_labels_and_nested_blocks_apart() -> None:
+    long = "a long label that has to wrap over several lines before it fits between two lifelines " * 2
+    word = "POST/v1/" + "organizations/" * 5
+    d = _sequence(
+        [
+            {"src": "a", "dst": "b", "label": long},
+            {"src": "b", "dst": "b", "label": long},
+            {"src": "b", "dst": "a", "label": word},
+            {"src": "c", "dst": "c", "label": long},
+            {"src": "a", "dst": "c"},
+        ],
+        blocks=[
+            {"label": "inner", "start": 1, "end": 2},
+            {"label": "outer", "start": 0, "end": 3},
+            {"label": "innermost", "start": 1, "end": 1},
+        ],
+    )
+    assert check_layout(d) == []
+    outer, inner, innermost = (d.by_id[f"F_block{i}"] for i in range(3))
+    assert _contains(outer, inner) and _contains(inner, innermost)
+    assert _contains(innermost, d.by_id["lbl_F_m1"]) and _contains(outer, d.by_id["lbl_F_m3"])
+
+    labels = [e for name, e in d.by_id.items() if name.startswith("lbl_")]
+    assert len(labels) == 7
+    for i, a in enumerate(labels):
+        for b in labels[i + 1 :]:
+            apart_x = a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"]
+            apart_y = a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"]
+            assert apart_x or apart_y
+    # The long word stays between its two lifelines.
+    shown = d.by_id["lbl_F_m2"]
+    lines = [d.by_id[p]["x"] + d.by_id[p]["width"] / 2 for p in "ab"]
+    assert lines[0] < shown["x"] and shown["x"] + shown["width"] < lines[1]
+
+
+@pytest.mark.parametrize(
+    ("messages", "blocks", "people", "error"),
+    [
+        ([{"src": "a", "dst": "typo"}], None, "ab", "message 0 has unknown dst 'typo'"),
+        ([], None, "", "at least one participant"),
+        ([], None, "aa", "must be unique"),
+        ([{"src": "a", "dst": "b"}], [{"label": "loop", "start": 0, "end": 1}], "ab", "block 0 covers"),
+        (
+            [{"src": "a", "dst": "b"}] * 3,
+            [{"label": "x", "start": 0, "end": 1}, {"label": "y", "start": 1, "end": 2}],
+            "ab",
+            "partly overlap",
+        ),
+    ],
+)
+def test_sequence_flow_explains_bad_input(messages, blocks, people, error) -> None:
+    with pytest.raises(VaultError, match=error):
+        _sequence(messages, blocks, people)

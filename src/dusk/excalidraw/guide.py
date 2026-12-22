@@ -79,6 +79,36 @@ _LAYOUTS: dict[str, dict[str, str]] = {
         "content": 'tables=[{"id": str, "name": str, "fields": [str, ...], "fill": color, '
         '"row": int, "col": int}]; relations takes a list of edges',
     },
+    "sequence_flow": {
+        "use_for": "Messages between people or services in the order they happen, such as an API call.",
+        "content": 'participants=[node, ...]; messages=[{"src": id, "dst": id, "label": str, "dashed": bool, '
+        '"color": stroke}] in order, dashed for a reply, same src and dst for a self-call; '
+        'blocks=[{"label": "loop: until paid", "start": int, "end": int}] outlines messages start to end, '
+        "counted from 0. Draw an if/else as two blocks, one after the other",
+    },
+    "decision_tree": {
+        "use_for": "Questions that lead to different outcomes, such as which plan or fix applies.",
+        "content": 'root=node + {"answers": [{"label": "yes", "to": node}, ...]}, nested as deep as needed; '
+        "a node with answers is a question, one without is an outcome",
+    },
+    "state_machine": {
+        "use_for": "The states something can be in, such as an order, and what moves it between them.",
+        "content": 'states=[node + {"row": int, "col": int, "kind": "start" | "normal" | "end"}]; start and end '
+        "are drawn as dots, and their text is optional; transitions takes a list of edges, without sides. "
+        "Put states that follow each other in neighbouring cells",
+    },
+    "deployment_map": {
+        "use_for": "Where things run, such as clouds, networks and servers, and what talks to what.",
+        "content": 'zones=[{"label": str, "nodes": [node, ...], "zones": [zone, ...], "color": stroke, '
+        '"direction": "row" | "column"}], nested as deep as needed; leave out label for no outline, such as for '
+        "users outside; edges join nodes, not zones, without sides",
+    },
+    "timeline": {
+        "use_for": "What happens when, such as a roadmap or project plan.",
+        "content": 'periods=["Jan", "Feb", ...]; lanes=[{"label": str, "items": [{"text": str, "start": number, '
+        '"end": number, "fill": color}]}]; milestones=[{"at": number, "text": str, "color": stroke}]. Time counts '
+        "periods from 0: start 0, end 2 fills the first two, and 2.5 is halfway through the third",
+    },
 }
 
 
@@ -120,7 +150,8 @@ def diagram_guide(vault_root: Path | None = None) -> dict[str, Any]:
             "Return the layout's result from build() so the next frame is placed below it. With hand-placed "
             "boxes, return (width, height).",
             "Box ids and frame ids must be unique across every frame in a drawing.",
-            "The layouts silently skip an edge whose src or dst is not a known box id.",
+            "columns_arch, layered_arch, swimlane_flow and er_schema silently skip an edge whose src or dst is not a "
+            "known box id. The other layouts report it as an error.",
             "Hand-placed boxes need ox and oy added to their position, and frame=<frame id>.",
         ],
         "layouts": {
