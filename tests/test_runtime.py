@@ -22,6 +22,7 @@ from dusk.core.runtime import (
     load_manifest,
     read_service_logs,
     runtime_down,
+    runtime_restart,
     runtime_status,
     runtime_stop,
     runtime_switch,
@@ -29,6 +30,7 @@ from dusk.core.runtime import (
     service_log_path,
     service_pid_path,
     shared_env_path,
+    stop_service,
 )
 from dusk.core.vault import VaultError
 from dusk.mcp.server import DuskSession, build_server
@@ -257,6 +259,25 @@ class _Stack:
         runtime_up(self.entry)
         self.pids.update(self.leader(name) for name in commands)
 
+    def hold_up(self) -> None:
+        """Write a manifest whose `up` blocks in its infra step until `release` (10s at most)."""
+        self.up({"w": "exec sleep 300"})
+        runtime_down(self.entry)
+        path = self.entry.vault_path / "_meta" / "runtime.yaml"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        wait = "touch started; i=0; while [ ! -e go ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done"
+        manifest["infra"] = {"gate": {"start": wait}}
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def wait_held(self) -> None:
+        deadline = time.monotonic() + 20
+        while not (self.entry.vault_path / "started").exists():
+            assert time.monotonic() < deadline, "up never reached its infra step"
+            time.sleep(0.05)
+
+    def release(self) -> None:
+        (self.entry.vault_path / "go").touch()
+
     def leader(self, name: str = "w") -> int:
         return int(service_pid_path("demo", name).read_text(encoding="utf-8"))
 
@@ -310,8 +331,10 @@ def test_stop_sends_exactly_one_sigterm(stack: _Stack):
     for name in names:
         stack.wait_ready(name)
 
+    manifest = load_manifest(stack.entry.vault_path)
+    assert manifest is not None
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda name: runtime_stop(stack.entry, name), names))
+        list(pool.map(lambda name: stop_service(stack.entry, manifest, name), names))
 
     assert [stack.log(name).count("TERM\n") for name in names] == [1] * len(names)
     assert all("clean" in stack.log(name) for name in names)
@@ -418,3 +441,62 @@ def test_failed_stop_is_reported_and_can_be_retried(stack: _Stack, monkeypatch: 
 
     runtime_stop(stack.entry, "w")
     assert not _running(pid)
+
+
+# ---------------------------------------------------------------------------
+# One command at a time
+# ---------------------------------------------------------------------------
+
+
+def test_second_command_is_refused_while_one_runs(stack: _Stack):
+    stack.hold_up()
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(runtime_up, stack.entry)
+        try:
+            stack.wait_held()
+            for command in (
+                lambda: runtime_down(stack.entry),
+                lambda: runtime_stop(stack.entry, "w"),
+                lambda: runtime_restart(stack.entry, "w"),
+                lambda: runtime_switch(stack.entry, "w"),
+                lambda: runtime_up(stack.entry),
+            ):
+                with pytest.raises(VaultError, match=rf"running for 'demo': up \(pid {os.getpid()}, started"):
+                    command()
+            assert runtime_status(stack.entry)["services"][0]["state"] == "DOWN"
+            assert read_service_logs(stack.entry, "infra")["exists"]
+        finally:
+            stack.release()
+        assert first.result()["services"][0]["action"] == "started"
+    stack.pids.add(stack.leader())
+
+    runtime_down(stack.entry)
+
+
+def test_lock_covers_other_processes_and_ends_with_them(stack: _Stack):
+    stack.hold_up()
+    other = subprocess.Popen(
+        [sys.executable, "-m", "dusk.cli", "run", "up", "-p", "demo"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        stack.wait_held()
+        with pytest.raises(VaultError, match=rf"up \(pid {other.pid}, started"):
+            runtime_down(stack.entry)
+    finally:
+        other.kill()
+        other.wait()
+        stack.release()
+
+    assert runtime_up(stack.entry)["services"][0]["action"] == "started"
+    stack.pids.add(stack.leader())
+    runtime_down(stack.entry)
+
+
+def test_lock_is_released_after_a_failed_command(stack: _Stack):
+    stack.up({"w": "exec sleep 300"})
+    with pytest.raises(VaultError, match="Unknown service"):
+        runtime_stop(stack.entry, "nope")
+
+    runtime_stop(stack.entry, "w")

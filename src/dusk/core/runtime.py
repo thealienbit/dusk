@@ -10,11 +10,14 @@ Local state & secrets (never committed to git, survives deleting any worktree):
         logs/       <service>.log, infra.log
         pids/       <service>.pid
         state.json  active worktree path per service
+        runtime.lock  held while a command changes the runtime
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
+import functools
 import json
 import os
 import re
@@ -26,6 +29,8 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -195,6 +200,44 @@ def _save_state(slug: str, state: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+
+
+@contextmanager
+def _runtime_lock(slug: str, command: str) -> Iterator[None]:
+    """Let one command at a time change a project's runtime; refuse a second one straight away.
+
+    The operating system drops the lock when its holder exits, so a crash cannot leave it stuck.
+    The file itself stays: deleting it would let two commands lock two different files.
+    """
+    with (runtime_root(slug) / "runtime.lock").open("a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.seek(0)
+            holder = lock.read().strip()
+            detail = f": {holder}" if holder else ""
+            raise VaultError(f"Another runtime command is running for '{slug}'{detail}") from None
+        lock.truncate(0)
+        lock.write(f"{command} (pid {os.getpid()}, started {dt.datetime.now():%H:%M})")
+        lock.flush()
+        try:
+            yield
+        finally:
+            lock.truncate(0)
+
+
+def _exclusive(command: str) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
+    """Run a function that takes a project entry first while holding that project's runtime lock."""
+
+    def decorate(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        @functools.wraps(func)
+        def locked(entry: ProjectEntry, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            with _runtime_lock(entry.slug, command):
+                return func(entry, *args, **kwargs)
+
+        return locked
+
+    return decorate
 
 
 def _safe_name(name: str, kind: str) -> str:
@@ -1259,6 +1302,7 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
     return {"name": svc.name, "action": "stopped", "notes": notes}
 
 
+@_exclusive("up")
 def runtime_up(
     entry: ProjectEntry,
     *,
@@ -1298,6 +1342,7 @@ def runtime_up(
     }
 
 
+@_exclusive("down")
 def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -1320,6 +1365,7 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
     }
 
 
+@_exclusive("restart")
 def runtime_restart(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -1329,6 +1375,7 @@ def runtime_restart(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     return {"stop": stop_res, "start": start_res, "status": runtime_status(entry)}
 
 
+@_exclusive("stop")
 def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -1339,6 +1386,7 @@ def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     return {"stop": stop_res, "status": runtime_status(entry)}
 
 
+@_exclusive("switch")
 def runtime_switch(
     entry: ProjectEntry,
     service_name: str,
