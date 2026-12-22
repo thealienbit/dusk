@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeExternalRow } from "../api";
-import { agreedProcesses, confirmLabel, notStartedNotice, rowsToAsk } from "./replaceExternal";
+import {
+  agreedProcesses,
+  confirmLabel,
+  notStartedNotice,
+  notStoppedNotice,
+  rowsToAsk,
+} from "./replaceExternal";
 
 function row(service: string, pid: number, stoppable = true): RuntimeExternalRow {
   return {
@@ -65,6 +71,18 @@ describe("notStartedNotice", () => {
   it("passes on why an optional service failed", () => {
     const failed = [{ name: "w", action: "failed_optional", reason: "w exited with code 3 after 0.4s" }];
     expect(notStartedNotice(failed)).toBe("w exited with code 3 after 0.4s");
+  });
+});
+
+describe("notStoppedNotice", () => {
+  it("names only what is still running", () => {
+    const rows = [
+      { name: "api", action: "stopped", notes: ["Stopped pids 1"] },
+      { name: "web", action: "stop_failed", notes: ["Still running after SIGKILL: pids 7"] },
+      { name: "db", action: "left_external", notes: ["Left alone: port 5432"] },
+    ];
+    expect(notStoppedNotice(rows)).toBe("web was not stopped: Still running after SIGKILL: pids 7");
+    expect(notStoppedNotice(rows.slice(0, 1))).toBeNull();
   });
 });
 

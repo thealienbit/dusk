@@ -4,7 +4,7 @@ import { AlertTriangle, FileCog, Play, RefreshCw, Search, Server, Sparkles, Squa
 import { api } from "../api";
 import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
 import { dispatchDuskCommand } from "../keybindings";
-import { notStartedNotice } from "../state/replaceExternal";
+import { notStartedNotice, notStoppedNotice } from "../state/replaceExternal";
 import { useRuntimeWorkspace } from "../state/runtimeWorkspace";
 
 const barButton =
@@ -68,6 +68,11 @@ export function RuntimeView() {
     const query = logFilter.trim().toLowerCase();
     return query ? logLines.filter((line) => line.toLowerCase().includes(query)) : logLines;
   }, [logLines, logFilter]);
+
+  const down = async (includeInfra: boolean) => {
+    const res = await api.runtimeDown(slug, includeInfra);
+    return { status: res.status, notice: notStoppedNotice([...res.services, ...res.infra]) };
+  };
 
   const insertScaffoldPrompt = () => {
     const prompt = `Inspect the linked source repositories for project "${slug}" and create _meta/runtime.yaml (using Dusk runtime manifest schema: shared envs/venvs, infra, and services with source, workdir, command, port, health_url, links). Then tell me which shared .env files to populate and the \`dusk run up\` command to start the stack.`;
@@ -199,7 +204,7 @@ export function RuntimeView() {
         <button
           type="button"
           disabled={busyKey !== null}
-          onClick={() => void runAction("down", () => api.runtimeDown(slug, false))}
+          onClick={() => void runAction("down", () => down(false))}
           title="Stop all services"
           className={barButton}
         >
@@ -210,7 +215,7 @@ export function RuntimeView() {
           <button
             type="button"
             disabled={busyKey !== null}
-            onClick={() => void runAction("down-infra", () => api.runtimeDown(slug, true))}
+            onClick={() => void runAction("down-infra", () => down(true))}
             title="Stop all services and infrastructure"
             className={barButton}
           >

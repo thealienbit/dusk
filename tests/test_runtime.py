@@ -269,6 +269,7 @@ class _Stack:
         init_project(reg, name="demo", sources={"app": repo}, init_git=False, auto_detect_source=False)
         self.entry = reg.get("demo")
         self.pids: set[int] = set()
+        self.outside_groups: list[int] = []
 
     def write_manifest(self, infra: dict[str, dict] | None = None, **services: dict) -> None:
         # Most tests are not about slow crashes, so workers are not watched unless a test asks for it.
@@ -293,7 +294,7 @@ class _Stack:
             stderr=subprocess.DEVNULL, **kwargs,
         )  # fmt: skip
         threading.Thread(target=proc.wait, daemon=True).start()
-        self.pids.add(proc.pid)
+        self.outside_groups.append(proc.pid)
         return proc.pid
 
     def outside_on(self, port: int) -> int:
@@ -380,6 +381,11 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DUSK_HOME", str(tmp_path / "dusk-home"))
     made = _Stack(tmp_path)
     yield made
+    for group in made.outside_groups:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # already gone; macOS reports a group of zombies as not permitted
     for pid in made.pids:
         if _running(pid):
             os.kill(pid, signal.SIGKILL)
@@ -1392,3 +1398,33 @@ def test_the_web_api_does_not_overwrite_a_changed_env_file(stack: _Stack, tmp_pa
         empty = client.get(new).json()
         assert client.put(new, json={"content": "B=1\n", "base_hash": empty["hash"]}).status_code == 200
         assert client.put(new, json={"content": "B=2\n", "base_hash": empty["hash"]}).status_code == 409
+
+
+def test_the_move_suggestion_keeps_secrets_out_of_the_repo(stack: _Stack):
+    stack.write_manifest(api={**_SLEEP, "links": {".env": "env:api.env"}})
+    shared = shared_env_path("demo", "api.env")
+    shared.write_text("A=shared\n", encoding="utf-8")
+    dest = stack.repo / ".env"
+    dest.write_text("A=mine\n", encoding="utf-8")
+
+    def suggested() -> str:
+        reason = runtime_up(stack.entry)["services"][0]["reason"]
+        assert "is a real file/dir" in reason
+        return reason.split("Move it aside first: ")[1]
+
+    subprocess.run(["/bin/sh", "-c", suggested()], check=True)
+    backups = shared.parent.parent / "env-backups"
+    assert backups.stat().st_mode & 0o777 == 0o700
+    assert [path.read_text(encoding="utf-8") for path in backups.iterdir()] == ["A=mine\n"]
+    assert runtime_up(stack.entry)["ok"] and dest.is_symlink()
+    runtime_down(stack.entry)
+
+    # The shared file can be a link to the very file that is in the way.
+    dest.unlink()
+    shared.unlink()
+    dest.write_text("A=only copy\n", encoding="utf-8")
+    shared.symlink_to(dest)
+    subprocess.run(["/bin/sh", "-c", suggested()], check=True)
+    assert not shared.is_symlink() and shared.read_text(encoding="utf-8") == "A=only copy\n"
+    assert runtime_up(stack.entry)["ok"] and dest.read_text(encoding="utf-8") == "A=only copy\n"
+    runtime_down(stack.entry)

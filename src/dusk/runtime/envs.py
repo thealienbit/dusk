@@ -25,6 +25,21 @@ def _link_target_path(slug: str, target_spec: str) -> Path:
     raise VaultError(f"Unsupported shared link target: {target_spec!r}")
 
 
+def _move_aside_command(slug: str, dest: Path, target: Path, target_spec: str) -> str:
+    """A shell command that makes room for the link to `target` without losing what is at `dest`."""
+    source = shlex.quote(str(dest))
+    if target.resolve() == dest.resolve():
+        # The shared file is itself a link to this one, so make this one the shared file
+        return f"mv {source} {shlex.quote(str(target))}"
+    now = dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    if not target_spec.startswith("env:"):
+        return f"mv {source} {shlex.quote(f'{dest}.bak-{now}')}"
+    # Outside the repository: git ignores `.env`, but often not a copy with another name
+    backups = runtime_root(slug) / "env-backups"
+    backup = shlex.quote(str(backups / f"{target.name}.{now}"))
+    return f"mkdir -p -m 700 {shlex.quote(str(backups))} && mv {source} {backup}"
+
+
 def ensure_service_links(slug: str, service: ServiceSpec, worktree_path: Path) -> list[str]:
     """Safely symlink shared env/venv files into a worktree. Never overwrites real files/dirs."""
     created: list[str] = []
@@ -51,10 +66,9 @@ def ensure_service_links(slug: str, service: ServiceSpec, worktree_path: Path) -
                 f"Fix with: ln -sfn {shlex.quote(str(target))} {shlex.quote(str(dest))}"
             )
         if dest.exists():
-            today = dt.date.today().isoformat()
             raise VaultError(
                 f"{dest} is a real file/dir, not a symlink to shared {target_spec}. "
-                f"Move it aside first: mv {shlex.quote(str(dest))} {shlex.quote(str(dest))}.bak-{today}"
+                f"Move it aside first: {_move_aside_command(slug, dest, target, target_spec)}"
             )
         os.symlink(target, dest)
         created.append(f"{rel_dest} -> {target}")

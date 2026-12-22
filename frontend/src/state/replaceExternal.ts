@@ -1,4 +1,4 @@
-import type { RuntimeExternalRow, RuntimeReplace, RuntimeStartRow } from "../api";
+import type { RuntimeExternalRow, RuntimeReplace, RuntimeStartRow, RuntimeStopRow } from "../api";
 
 export type ReplaceCommand = "up" | "restart" | "switch";
 
@@ -47,6 +47,14 @@ export function notStartedNotice(
     }
     return [];
   });
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+/** Services and infra that `down` could not stop. */
+export function notStoppedNotice(results: RuntimeStopRow[]): string | null {
+  const lines = results
+    .filter((row) => row.action === "stop_failed")
+    .map((row) => [`${row.name} was not stopped`, ...(row.notes ?? [])].join(": "));
   return lines.length > 0 ? lines.join("\n") : null;
 }
 

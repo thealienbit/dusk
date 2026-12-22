@@ -214,6 +214,13 @@ export interface RuntimeStartRow {
   reason?: string;
 }
 
+/** What happened to one service or infra entry in a `down`. */
+export interface RuntimeStopRow {
+  name: string;
+  action: string;
+  notes?: string[];
+}
+
 export interface RuntimeServiceRow {
   name: string;
   source: string;
@@ -849,7 +856,7 @@ export const api = {
       }
     ),
   runtimeDown: (slug: string, includeInfra = false) =>
-    fetchJson<{ status: RuntimeStatusData }>(
+    fetchJson<{ services: RuntimeStopRow[]; infra: RuntimeStopRow[]; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/down`,
       {
         method: "POST",
