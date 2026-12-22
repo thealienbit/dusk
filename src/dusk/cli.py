@@ -368,6 +368,11 @@ def _print_runtime_status(st: dict[str, object]) -> None:
         print(f"\n  WARN: {warn}")
 
 
+def _reason_suffix(row: dict[str, object]) -> str:
+    reason = str(row.get("reason") or "")
+    return " — " + reason.replace("\n", "\n        ") if reason else ""
+
+
 def _ask_to_replace(
     entry: ProjectEntry,
     services: list[str] | None,
@@ -452,7 +457,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(f"[infra] {row['name']}: {row['action']}")
         for row in res["services"]:
             extra = f" (pid {row['pid']})" if row.get("pid") else ""
-            reason = f" — {row['reason']}" if row.get("reason") else ""
+            reason = _reason_suffix(row)
             print(f"[svc]   {row['name']}: {row['action']}{extra}{reason}")
         return 1 if unanswered else 0
 
@@ -484,7 +489,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         print(f"Switched to worktree: {res['worktree']}")
         for row in res["switched"]:
-            print(f"  - {row['name']}: {row['action']} (pid {row.get('pid')})")
+            print(f"  - {row['name']}: {row['action']} (pid {row.get('pid')}){_reason_suffix(row)}")
         for warn in res["status"]["warnings"]:
             print(f"WARN: {warn}", file=sys.stderr)
         return 0
@@ -495,7 +500,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         res = runtime_restart(entry, args.service, replace=replace)
         st = res["start"]
-        print(f"Restarted {args.service}: {st['action']} (pid {st.get('pid')})")
+        print(f"Restarted {args.service}: {st['action']} (pid {st.get('pid')}){_reason_suffix(st)}")
         return 0
 
     if sub == "stop":

@@ -48,6 +48,9 @@ MANIFEST_REL_PATH = "_meta/runtime.yaml"
 # Programs that publish container ports. One of them can hold the ports of every container.
 _CONTAINER_EXE_RE = re.compile(r"docker|colima|lima|orbstack|vpnkit|gvproxy|podman", re.IGNORECASE)
 _SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
+_START_GRACE = 5  # default for a service's start_grace
+_LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
 _COMMAND_WIDTH = 300  # characters of a command line to show; the telling part is often at the end
 _KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
@@ -98,6 +101,8 @@ class ServiceSpec:
     switch_group: str | None = None
     stop_timeout: int = 10
     start_timeout: int = 60
+    # Seconds a service without a port must stay up before it counts as started
+    start_grace: int = _START_GRACE
     optional: bool = False
 
 
@@ -159,6 +164,7 @@ class RuntimeManifest:
                     "switch_group": v.switch_group,
                     "stop_timeout": v.stop_timeout,
                     "start_timeout": v.start_timeout,
+                    "start_grace": v.start_grace,
                     "optional": v.optional,
                 }
                 for k, v in self.services.items()
@@ -364,6 +370,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
         deps = cfg.get("depends_on") or []
         if isinstance(deps, str):
             deps = [deps]
+        start_grace = _as_optional_int(cfg.get("start_grace"), f"services.{safe}.start_grace")
         services[safe] = ServiceSpec(
             name=safe,
             source=source,
@@ -380,6 +387,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
             switch_group=str(cfg["switch_group"]).strip() if cfg.get("switch_group") else None,
             stop_timeout=_as_optional_int(cfg.get("stop_timeout", 10), f"services.{safe}.stop_timeout") or 10,
             start_timeout=_as_optional_int(cfg.get("start_timeout", 60), f"services.{safe}.start_timeout") or 60,
+            start_grace=_START_GRACE if start_grace is None else max(0, start_grace),
             optional=bool(cfg.get("optional", False)),
         )
 
@@ -437,29 +445,14 @@ def wait_port(port: int, timeout: int, label: str) -> None:
     raise VaultError(f"{label} did not open port :{port} within {timeout}s")
 
 
-def wait_http(url: str, timeout: int, label: str, pid: int | None = None) -> None:
-    deadline = time.monotonic() + max(1, timeout)
-    while time.monotonic() < deadline:
-        if pid is not None and not _pid_alive(pid):
-            raise VaultError(f"{label} exited while starting (check logs for details)")
-        try:
-            with urllib.request.urlopen(url, timeout=1.5):
-                return
-        except urllib.error.HTTPError:
-            # Any HTTP status code means the server is up and responding
-            return
-        except Exception:
-            time.sleep(0.6)
-    raise VaultError(f"{label} did not respond at {url} within {timeout}s")
-
-
-def _pid_alive(pid: int | None) -> bool:
-    if not pid or pid <= 0:
-        return False
+def _http_answers(url: str) -> bool:
     try:
-        os.kill(pid, 0)
+        with urllib.request.urlopen(url, timeout=1.5):
+            return True
+    except urllib.error.HTTPError:
+        # Any HTTP status code means the server is up and responding
         return True
-    except OSError:
+    except Exception:
         return False
 
 
@@ -471,10 +464,6 @@ def _read_pid(slug: str, service_name: str) -> int | None:
         return int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
-
-
-def _is_managed_running(slug: str, service_name: str) -> bool:
-    return _pid_alive(_read_pid(slug, service_name))
 
 
 # Processes the user agreed to stop, per service: rows of {"pid", "started"}.
@@ -1298,6 +1287,78 @@ def _stop_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
     return {"name": inf.name, "action": "stopped"}
 
 
+@dataclass
+class _Launch:
+    """A service that was just started, and where its own log output begins."""
+
+    svc: ServiceSpec
+    proc: subprocess.Popen[bytes]
+    started: float
+    log_file: Path
+    log_start: int
+
+
+def _start_error(launch: _Launch, problem: str) -> VaultError:
+    """What went wrong, the last lines the service logged in this run, and where the log is."""
+    with launch.log_file.open("rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        fh.seek(max(launch.log_start, size - 8192))
+        text = _ANSI_RE.sub("", fh.read().decode("utf-8", errors="replace"))
+    tail = [line.strip()[:200] for line in text.splitlines() if line.strip()][-_LOG_TAIL_LINES:]
+    return VaultError("\n  ".join([f"{launch.svc.name} {problem}", *tail, f"Log: {launch.log_file}"]))
+
+
+def _raise_if_exited(slug: str, launch: _Launch) -> None:
+    # Ask the process itself. Until its exit status is collected, a dead child still has a PID.
+    code = launch.proc.poll()
+    if code is None:
+        return
+    has_port = launch.svc.port or launch.svc.health_url
+    if has_port and _service_processes(slug, launch.svc.name, _process_table()):
+        return  # the command left the real server in the background, so keep waiting for its port
+    how = f"was killed by {signal.Signals(-code).name}" if code < 0 else f"exited with code {code}"
+    raise _start_error(launch, f"{how} after {time.monotonic() - launch.started:.1f}s")
+
+
+def _wait_until_started(slug: str, launch: _Launch) -> None:
+    """Wait for a service's health URL or port; without either, watch that it stays up for a while."""
+    svc = launch.svc
+    if svc.health_url or svc.port:
+        deadline = launch.started + max(1, svc.start_timeout)
+        while True:
+            _raise_if_exited(slug, launch)
+            if _http_answers(svc.health_url) if svc.health_url else port_open(svc.port or 0):
+                return
+            if time.monotonic() >= deadline:
+                missing = f"respond at {svc.health_url}" if svc.health_url else f"open port :{svc.port}"
+                raise _start_error(launch, f"did not {missing} within {svc.start_timeout}s")
+            time.sleep(0.5)
+
+    deadline = launch.started + svc.start_grace
+    while True:
+        _raise_if_exited(slug, launch)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.2, left))
+
+
+def _confirm_workers(slug: str, pending: list[_Launch], rows: list[dict[str, Any]]) -> None:
+    """Watch workers that were started together, so the wait is shared. Updates rows of optional ones."""
+    failures: list[str] = []
+    for launch in pending:
+        try:
+            _wait_until_started(slug, launch)
+        except VaultError as exc:
+            if not launch.svc.optional:
+                failures.append(str(exc))
+                continue
+            row = next(row for row in rows if row["name"] == launch.svc.name)
+            row.update(action="failed_optional", reason=str(exc))
+    if failures:
+        raise VaultError("\n".join(failures))
+
+
 def start_service(
     entry: ProjectEntry,
     manifest: RuntimeManifest,
@@ -1305,7 +1366,13 @@ def start_service(
     *,
     worktree_arg: str | None = None,
     replace: list[dict[str, Any]] | None = None,
+    pending: list[_Launch] | None = None,
 ) -> dict[str, Any]:
+    """Start one service and wait until it is up.
+
+    With `pending`, a service without a port is added to that list instead of being watched here.
+    Pass the list to `_confirm_workers` once everything has been started.
+    """
     svc = manifest.services.get(service_name)
     if svc is None:
         raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
@@ -1387,6 +1454,7 @@ def start_service(
 
     _append_log(log_file, f"Starting '{svc.name}' in {workdir} (worktree={wt_path}): {cmd}")
 
+    log_start = log_file.stat().st_size
     with log_file.open("ab") as lf:
         proc = subprocess.Popen(
             ["/bin/sh", "-c", cmd],
@@ -1402,20 +1470,16 @@ def start_service(
     service_pid_path(entry.slug, svc.name).write_text(f"{proc.pid}\n", encoding="utf-8")
     _record_worktree(entry.slug, svc.name, wt_path)
 
-    if svc.health_url:
+    launch = _Launch(svc, proc, time.monotonic(), log_file, log_start)
+    if pending is not None and not (svc.port or svc.health_url):
+        pending.append(launch)
+    else:
         try:
-            wait_http(svc.health_url, svc.start_timeout, svc.name, pid=proc.pid)
-        except VaultError:
+            _wait_until_started(entry.slug, launch)
+        except VaultError as exc:
             if not svc.optional:
                 raise
-            return {"name": svc.name, "action": "failed_optional", "pid": proc.pid}
-    elif svc.port:
-        try:
-            wait_port(svc.port, svc.start_timeout, svc.name)
-        except VaultError:
-            if not svc.optional:
-                raise
-            return {"name": svc.name, "action": "failed_optional", "pid": proc.pid}
+            return {"name": svc.name, "action": "failed_optional", "pid": proc.pid, "reason": str(exc)}
 
     return {
         "name": svc.name,
@@ -1497,14 +1561,23 @@ def runtime_up(
     targets = services or list(manifest.services.keys())
     overrides = worktree_overrides or {}
     service_results: list[dict[str, Any]] = []
+    pending: list[_Launch] = []
     for name in targets:
         svc = manifest.services.get(name)
         if svc is None:
             raise VaultError(f"Unknown service '{name}'")
         wt_override = overrides.get(name) or overrides.get(svc.source)
         service_results.append(
-            start_service(entry, manifest, name, worktree_arg=wt_override, replace=(replace or {}).get(name))
+            start_service(
+                entry,
+                manifest,
+                name,
+                worktree_arg=wt_override,
+                replace=(replace or {}).get(name),
+                pending=pending,
+            )
         )
+    _confirm_workers(entry.slug, pending, service_results)
 
     return {
         "project": entry.slug,
@@ -1591,14 +1664,21 @@ def runtime_switch(
     _refuse_unapproved(entry, targets, replace)
 
     switched: list[dict[str, Any]] = []
+    pending: list[_Launch] = []
     for svc in targets:
         stop_service(entry, manifest, svc.name)
         res = start_service(
-            entry, manifest, svc.name, worktree_arg=str(wt_path), replace=(replace or {}).get(svc.name)
+            entry,
+            manifest,
+            svc.name,
+            worktree_arg=str(wt_path),
+            replace=(replace or {}).get(svc.name),
+            pending=pending,
         )
         if res["action"] == "skipped_external":
             raise VaultError(f"'{svc.name}' was not started: {res['reason']}")
         switched.append(res)
+    _confirm_workers(entry.slug, pending, switched)
 
     return {
         "project": entry.slug,

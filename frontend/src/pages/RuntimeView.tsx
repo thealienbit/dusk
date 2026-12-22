@@ -4,7 +4,7 @@ import { AlertTriangle, Play, RefreshCw, Search, Server, Sparkles, Square } from
 import { api } from "../api";
 import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
 import { dispatchDuskCommand } from "../keybindings";
-import { skippedNotice } from "../state/replaceExternal";
+import { notStartedNotice } from "../state/replaceExternal";
 import { useRuntimeWorkspace } from "../state/runtimeWorkspace";
 
 const barButton =
@@ -176,7 +176,7 @@ export function RuntimeView() {
               command: "up",
               run: async (replace, declined) => {
                 const res = await api.runtimeUp(slug, { replace });
-                return { status: res.status, notice: skippedNotice(res.services, declined) };
+                return { status: res.status, notice: notStartedNotice(res.services, declined) };
               },
             })
           }

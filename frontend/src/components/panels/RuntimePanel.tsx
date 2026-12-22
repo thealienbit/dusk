@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, Copy, FileKey2, GitBranch, RefreshCw, RotateCw, Square, X } from "lucide-react";
 import { api, type RuntimeServiceRow } from "../../api";
 import { subscribeDuskCommands } from "../../keybindings";
+import { notStartedNotice } from "../../state/replaceExternal";
 import { useRuntimeWorkspace } from "../../state/runtimeWorkspace";
 import { panelHeader, panelIconButton, panelSelect, treeRow } from "./panelStyles";
 
@@ -80,7 +81,10 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
       command: "switch",
       service: svc.name,
       includeGroup: group,
-      run: (replace) => api.runtimeSwitch(slug, svc.name, { worktree, include_group: group, replace }),
+      run: async (replace) => {
+        const res = await api.runtimeSwitch(slug, svc.name, { worktree, include_group: group, replace });
+        return { status: res.status, notice: notStartedNotice(res.switched) };
+      },
     });
 
   const openEnv = async (name: string) => {
@@ -195,7 +199,10 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                             key: `restart:${svc.name}`,
                             command: "restart",
                             service: svc.name,
-                            run: (replace) => api.runtimeRestart(slug, svc.name, replace),
+                            run: async (replace) => {
+                              const res = await api.runtimeRestart(slug, svc.name, replace);
+                              return { status: res.status, notice: notStartedNotice([res.start]) };
+                            },
                           })
                         }
                         title={`Restart ${svc.name}`}

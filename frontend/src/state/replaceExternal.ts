@@ -1,4 +1,4 @@
-import type { RuntimeExternalRow, RuntimeReplace, RuntimeUpRow } from "../api";
+import type { RuntimeExternalRow, RuntimeReplace, RuntimeStartRow } from "../api";
 
 export type ReplaceCommand = "up" | "restart" | "switch";
 
@@ -27,11 +27,21 @@ export function agreedProcesses(rows: RuntimeExternalRow[], agreed: ReadonlySet<
   );
 }
 
-/** What `up` skipped, leaving out the services the user just chose to skip. */
-export function skippedNotice(results: RuntimeUpRow[], declined: ReadonlySet<string>): string | null {
-  const skipped = results.filter((row) => row.action === "skipped_external" && !declined.has(row.name));
-  if (skipped.length === 0) return null;
-  return skipped.map((row) => `${row.name} was not started: ${row.reason}`).join("\n");
+/**
+ * Services that are not running after a command that otherwise succeeded: blocked ones, except
+ * those the user just chose to skip, and optional ones that failed to start.
+ */
+export function notStartedNotice(
+  results: RuntimeStartRow[],
+  declined: ReadonlySet<string> = new Set()
+): string | null {
+  const lines = results.flatMap((row) => {
+    if (row.action === "skipped_external" && !declined.has(row.name))
+      return [`${row.name} was not started: ${row.reason}`];
+    if (row.action === "failed_optional") return [row.reason || `${row.name} failed to start`];
+    return [];
+  });
+  return lines.length > 0 ? lines.join("\n") : null;
 }
 
 export function confirmLabel(command: ReplaceCommand, agreed: number): string {

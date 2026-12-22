@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeExternalRow } from "../api";
-import { agreedProcesses, confirmLabel, rowsToAsk, skippedNotice } from "./replaceExternal";
+import { agreedProcesses, confirmLabel, notStartedNotice, rowsToAsk } from "./replaceExternal";
 
 function row(service: string, pid: number, stoppable = true): RuntimeExternalRow {
   return {
@@ -33,18 +33,23 @@ describe("agreedProcesses", () => {
   });
 });
 
-describe("skippedNotice", () => {
+describe("notStartedNotice", () => {
   const results = [
     { name: "api", action: "skipped_external", reason: "port 8080 is used by pid 1" },
     { name: "web", action: "started" },
   ];
 
   it("explains services that `up` could not start", () => {
-    expect(skippedNotice(results, new Set())).toBe("api was not started: port 8080 is used by pid 1");
+    expect(notStartedNotice(results)).toBe("api was not started: port 8080 is used by pid 1");
   });
 
   it("stays quiet about services the user chose to skip", () => {
-    expect(skippedNotice(results, new Set(["api"]))).toBeNull();
+    expect(notStartedNotice(results, new Set(["api"]))).toBeNull();
+  });
+
+  it("passes on why an optional service failed", () => {
+    const failed = [{ name: "w", action: "failed_optional", reason: "w exited with code 3 after 0.4s" }];
+    expect(notStartedNotice(failed)).toBe("w exited with code 3 after 0.4s");
   });
 });
 

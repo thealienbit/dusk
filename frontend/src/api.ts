@@ -199,7 +199,8 @@ export interface RuntimeExternalRow extends RuntimeExternal {
 /** Processes the user agreed to stop, per service. */
 export type RuntimeReplace = Record<string, Pick<RuntimeExternalProcess, "pid" | "started">[]>;
 
-export interface RuntimeUpRow {
+/** What happened to one service in an `up`, restart or switch. */
+export interface RuntimeStartRow {
   name: string;
   action: string;
   reason?: string;
@@ -833,7 +834,7 @@ export const api = {
       replace?: RuntimeReplace;
     } = {}
   ) =>
-    fetchJson<{ services: RuntimeUpRow[]; status: RuntimeStatusData }>(
+    fetchJson<{ services: RuntimeStartRow[]; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/up`,
       {
         method: "POST",
@@ -851,7 +852,7 @@ export const api = {
       }
     ),
   runtimeRestart: (slug: string, service: string, replace: RuntimeReplace = {}) =>
-    fetchJson<{ status: RuntimeStatusData }>(
+    fetchJson<{ start: RuntimeStartRow; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
         service
       )}/restart`,
@@ -873,7 +874,7 @@ export const api = {
     service: string,
     payload: { worktree?: string; include_group?: boolean; replace?: RuntimeReplace }
   ) =>
-    fetchJson<{ worktree: string; status: RuntimeStatusData }>(
+    fetchJson<{ worktree: string; switched: RuntimeStartRow[]; status: RuntimeStatusData }>(
       `/api/projects/${encodeURIComponent(slug)}/runtime/services/${encodeURIComponent(
         service
       )}/switch`,

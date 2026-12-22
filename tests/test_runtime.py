@@ -269,7 +269,9 @@ class _Stack:
         self.pids: set[int] = set()
 
     def write_manifest(self, **services: dict) -> None:
-        full = {name: {"source": "app", "stop_timeout": 5, **svc} for name, svc in services.items()}
+        # Most tests are not about slow crashes, so workers are not watched unless a test asks for it.
+        defaults = {"source": "app", "stop_timeout": 5, "start_grace": 0}
+        full = {name: {**defaults, **svc} for name, svc in services.items()}
         manifest = {"version": 1, "services": full}
         (self.entry.vault_path / "_meta" / "runtime.yaml").write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -781,3 +783,88 @@ def test_web_api_replaces_only_what_the_user_agreed_to(stack: _Stack):
     assert not _running(pid)
     assert _served_by(port) == "dusk"
     runtime_down(stack.entry)
+
+
+# ---------------------------------------------------------------------------
+# Crashes during startup
+# ---------------------------------------------------------------------------
+
+_CRASH = "echo noise; echo 'redis: connection refused'; exit 3"
+
+
+def test_up_reports_a_worker_that_crashes(stack: _Stack):
+    stack.write_manifest(w={"command": f"sleep 0.7; {_CRASH}", "start_grace": 10})
+
+    started = time.monotonic()
+    with pytest.raises(VaultError) as error:
+        runtime_up(stack.entry)
+
+    assert time.monotonic() - started < 6
+    first, *quoted, log = str(error.value).splitlines()
+    assert first.startswith("w exited with code 3 after ")
+    assert [line.strip() for line in quoted] == ["noise", "redis: connection refused"]
+    assert log.strip() == f"Log: {service_log_path('demo', 'w')}"
+
+
+def test_an_optional_worker_that_crashes_does_not_stop_up(stack: _Stack, capsys: pytest.CaptureFixture):
+    stack.write_manifest(
+        bad={"command": _CRASH, "optional": True, "start_grace": 1},
+        good={"command": "exec sleep 300", "start_grace": 1},
+    )
+
+    assert cli_main(["run", "up", "-p", "demo"]) == 0
+
+    out = capsys.readouterr().out
+    assert "bad: failed_optional" in out and "exited with code 3" in out and "redis: connection refused" in out
+    assert "good: started" in out
+    runtime_down(stack.entry)
+
+
+@pytest.mark.parametrize("health", [False, True], ids=["port", "health-url"])
+def test_a_crash_is_reported_without_waiting_for_the_timeout(stack: _Stack, health: bool):
+    port = _find_free_port()
+    service = {"command": _CRASH, "port": port, "start_timeout": 30}
+    if health:
+        service["health_url"] = f"http://127.0.0.1:{port}/"
+    stack.write_manifest(api=service)
+
+    started = time.monotonic()
+    with pytest.raises(VaultError, match="api exited with code 3"):
+        runtime_up(stack.entry)
+
+    assert time.monotonic() - started < 6
+
+
+def test_a_command_may_leave_its_server_in_the_background(stack: _Stack):
+    port = _find_free_port()
+    command = f"(sleep 1; exec {sys.executable} server.py {port} dusk) &"
+    stack.write_manifest(api={"command": command, "port": port, "start_timeout": 15})
+
+    assert runtime_up(stack.entry)["services"][0]["action"] == "started"
+    runtime_down(stack.entry)
+    assert not port_open(port)
+
+
+def test_workers_are_watched_together(stack: _Stack):
+    stack.write_manifest(**{f"w{i}": {"command": "exec sleep 300", "start_grace": 2} for i in range(4)})
+
+    started = time.monotonic()
+    result = runtime_up(stack.entry)
+    took = time.monotonic() - started
+
+    assert [row["action"] for row in result["services"]] == ["started"] * 4
+    assert 2 <= took < 6  # one after another would take at least 8
+    runtime_down(stack.entry)
+
+
+def test_the_error_quotes_only_this_run(stack: _Stack):
+    stack.write_manifest(w={"command": "echo old failure; exit 1", "start_grace": 2})
+    with pytest.raises(VaultError, match="old failure"):
+        runtime_up(stack.entry)
+
+    stack.write_manifest(w={"command": "kill -9 $$", "start_grace": 2})
+    with pytest.raises(VaultError) as error:
+        runtime_restart(stack.entry, "w")
+
+    assert "w was killed by SIGKILL" in str(error.value)
+    assert "old failure" not in str(error.value)
