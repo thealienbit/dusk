@@ -10,8 +10,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterator
 
-from dusk.excalidraw import cardlib, exlib, legend, templates, uilib
+from dusk.excalidraw import exlib, templates
 from dusk.excalidraw.exlib import Diagram
+from dusk.excalidraw.templates.helpers import cards, legend, ui
 
 DEFAULT_SP = 1.3
 DEFAULT_SS = 1.12
@@ -34,8 +35,8 @@ def _module_import_env(diagrams_dir: Path) -> Iterator[None]:
     added_path = str(diagrams_dir)
     shorthands = {
         "exlib": exlib,
-        "uilib": uilib,
-        "cardlib": cardlib,
+        "uilib": ui,
+        "cardlib": cards,
         "legend": legend,
         "templates": templates,
     }

@@ -1,0 +1,26 @@
+"""Reusable Excalidraw diagram templates with automatic layout.
+
+These keep all coordinate math, spacing, box sizing, frame sizing and legend placement inside
+Dusk, so a vault's diagram modules only declare their nodes and edges.
+
+Modules, lowest first. `helpers` and `layouts` do not import from each other:
+    building_blocks.py  what the layouts share: box sizing, header, arrows, legend row and frame
+    helpers/            step-flow cards, UI mock-ups and a legend row, for frames drawn by hand
+    layouts/            the ready-made layouts, one module each
+"""
+
+from dusk.excalidraw.templates.helpers.legend import legend as draw_legend
+from dusk.excalidraw.templates.layouts import (
+    columns_arch,
+    er_schema,
+    layered_arch,
+    swimlane_flow,
+)
+
+__all__ = [
+    "columns_arch",
+    "draw_legend",
+    "er_schema",
+    "layered_arch",
+    "swimlane_flow",
+]
