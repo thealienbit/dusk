@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,11 +18,14 @@ from fastapi.testclient import TestClient
 
 from dusk.cli import main as cli_main
 from dusk.core.runtime import (
+    active_runtime_worktrees,
     ensure_service_links,
     init_shared_envs,
     load_manifest,
+    port_open,
     read_service_logs,
     runtime_down,
+    runtime_externals,
     runtime_restart,
     runtime_status,
     runtime_stop,
@@ -235,27 +239,68 @@ _NEW_SESSION = """import subprocess, sys
 subprocess.Popen([sys.executable, "graceful.py", "0"], start_new_session=True).wait()
 """
 
+# Stops the service it runs as, like the Dusk UI when it is a Dusk service itself.
+_STOPS_ITSELF = """import os, signal, time
+from dusk.core.runtime import runtime_status, runtime_stop
+from dusk.registry import Registry
+
+signal.signal(signal.SIGTERM, lambda *_: print("TERM", flush=True))
+entry = Registry().get("demo")
+while not os.path.exists("go"):
+    time.sleep(0.05)
+print("state", runtime_status(entry)["services"][0]["state"], flush=True)
+runtime_stop(entry, "w")
+print("ready", os.getpid(), flush=True)
+"""
+
 
 class _Stack:
     """A Dusk project whose services run small scripts from a temporary repo."""
 
     def __init__(self, tmp_path: Path):
-        repo = tmp_path / "app-repo"
+        self.repo = repo = tmp_path / "app-repo"
         _make_service_repo(repo)
         (repo / "graceful.py").write_text(_GRACEFUL, encoding="utf-8")
+        (repo / "stops_itself.py").write_text(_STOPS_ITSELF, encoding="utf-8")
         (repo / "new_session.py").write_text(_NEW_SESSION, encoding="utf-8")
         reg = Registry()
         init_project(reg, name="demo", sources={"app": repo}, init_git=False, auto_detect_source=False)
         self.entry = reg.get("demo")
         self.pids: set[int] = set()
 
-    def up(self, commands: dict[str, str], stop_timeout: int = 10) -> None:
-        services = {
-            name: {"source": "app", "command": command, "stop_timeout": stop_timeout}
-            for name, command in commands.items()
-        }
-        manifest = {"version": 1, "services": services}
+    def write_manifest(self, **services: dict) -> None:
+        full = {name: {"source": "app", "stop_timeout": 5, **svc} for name, svc in services.items()}
+        manifest = {"version": 1, "services": full}
         (self.entry.vault_path / "_meta" / "runtime.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def server(self, port: int) -> dict:
+        """A service that answers on `port`, with a pattern that also matches a hand-started copy."""
+        return {
+            "port": port,
+            "command": f"exec {sys.executable} server.py {port} dusk",
+            "process_pattern": f"server\\.py {port}",
+            "start_timeout": 15,
+        }
+
+    def outside(self, *args: str, cwd: Path | None = None, **kwargs) -> int:
+        """Start a process the way a user would, without Dusk."""
+        proc = subprocess.Popen(
+            list(args), cwd=cwd or self.repo, start_new_session=True, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, **kwargs,
+        )  # fmt: skip
+        threading.Thread(target=proc.wait, daemon=True).start()
+        self.pids.add(proc.pid)
+        return proc.pid
+
+    def outside_on(self, port: int) -> int:
+        pid = self.outside(sys.executable, "server.py", str(port), "outside")
+        _wait_port(port)
+        return pid
+
+    def up(self, commands: dict[str, str], stop_timeout: int = 10) -> None:
+        self.write_manifest(
+            **{name: {"command": command, "stop_timeout": stop_timeout} for name, command in commands.items()}
+        )
         runtime_up(self.entry)
         self.pids.update(self.leader(name) for name in commands)
 
@@ -307,6 +352,18 @@ def _reap(pid: int) -> None:
         os.waitpid(pid, 0)
     except ChildProcessError:
         pass
+
+
+def _wait_port(port: int) -> None:
+    deadline = time.monotonic() + 15
+    while not port_open(port):
+        assert time.monotonic() < deadline, f"nothing opened port {port}"
+        time.sleep(0.05)
+
+
+def _served_by(port: int) -> str:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+        return response.read().decode().split(":")[0]
 
 
 def _running(pid: int) -> bool:
@@ -384,6 +441,17 @@ def test_stop_reaches_children(stack: _Stack, command: str):
 
     assert stack.log().count("TERM\n") == 1
     assert not _running(pid)
+
+
+def test_a_service_can_stop_itself(stack: _Stack):
+    stack.up({"w": f"exec {sys.executable} stops_itself.py"})
+    (stack.repo / "go").touch()
+
+    # "ready" is printed only if the stop returned, so it did not wait for itself or kill itself.
+    stack.wait_ready()
+
+    assert "state up\n" in stack.log()
+    assert stack.log().count("TERM\n") == 1
 
 
 def test_stop_finds_children_of_a_crashed_service(stack: _Stack):
@@ -500,3 +568,178 @@ def test_lock_is_released_after_a_failed_command(stack: _Stack):
         runtime_stop(stack.entry, "nope")
 
     runtime_stop(stack.entry, "w")
+
+
+# ---------------------------------------------------------------------------
+# Processes Dusk did not start
+# ---------------------------------------------------------------------------
+
+
+def _agree(stack: _Stack, **kwargs) -> dict:
+    return {row["service"]: row["processes"] for row in runtime_externals(stack.entry, **kwargs)}
+
+
+def test_a_process_dusk_did_not_start_is_external_even_if_it_matches(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    pid = stack.outside_on(port)
+
+    row = runtime_status(stack.entry)["services"][0]
+    assert row["state"] == "external"
+    assert [proc["pid"] for proc in row["external"]["processes"]] == [pid]
+    assert f"pid {pid}: " in row["external"]["reason"] and "server.py" in row["external"]["reason"]
+    assert active_runtime_worktrees(stack.entry) == {}
+
+    assert runtime_up(stack.entry)["services"][0]["action"] == "skipped_external"
+    with pytest.raises(VaultError, match=f"left as it is: port {port} is used by"):
+        runtime_restart(stack.entry, "api")
+    with pytest.raises(VaultError, match=f"left as it is: port {port} is used by"):
+        runtime_switch(stack.entry, "api")
+    with pytest.raises(VaultError, match=f"Left alone: port {port}"):
+        runtime_stop(stack.entry, "api")
+    assert runtime_down(stack.entry)["services"][0]["action"] == "left_external"
+    assert _running(pid)
+
+
+def test_an_approved_process_is_replaced(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    outside = stack.outside_on(port)
+
+    result = runtime_up(stack.entry, replace=_agree(stack))
+
+    assert result["services"][0]["action"] == "started"
+    assert not _running(outside)
+    assert _served_by(port) == "dusk"
+    assert active_runtime_worktrees(stack.entry) == {"app": str(stack.repo.resolve())}
+    runtime_down(stack.entry)
+
+
+def test_approval_does_not_cover_a_different_process(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    pid = stack.outside_on(port)
+    agreed = _agree(stack)["api"]
+
+    other_pid = [{**agreed[0], "pid": pid + 1}]
+    reused_pid = [{**agreed[0], "started": agreed[0]["started"] - 60}]
+    for replace in (other_pid, reused_pid):
+        assert runtime_up(stack.entry, replace={"api": replace})["services"][0]["action"] == "skipped_external"
+        with pytest.raises(VaultError, match="left as it is"):
+            runtime_restart(stack.entry, "api", replace={"api": replace})
+    assert _running(pid)
+
+
+def test_dusk_recognises_its_service_without_the_pid_file(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    runtime_up(stack.entry)
+    pid = stack.leader("api")
+    stack.pids.add(pid)
+    service_pid_path("demo", "api").unlink()
+
+    row = runtime_status(stack.entry)["services"][0]
+    assert (row["state"], row["pid"]) == ("up", pid)
+    assert runtime_up(stack.entry)["services"][0]["action"] == "already_running"
+    runtime_stop(stack.entry, "api")
+    assert not _running(pid)
+
+
+def test_dusk_recognises_a_child_of_its_crashed_service(stack: _Stack):
+    port = _find_free_port()
+    server = stack.server(port)
+    stack.write_manifest(api={**server, "command": server["command"].removeprefix("exec ") + "; true"})
+    runtime_up(stack.entry)
+    stack.crash_leader("api")
+    assert port_open(port)
+
+    assert runtime_status(stack.entry)["services"][0]["state"] == "up"
+    runtime_stop(stack.entry, "api")
+    assert not port_open(port)
+
+
+def test_worker_started_outside_dusk(stack: _Stack):
+    command = f"exec {sys.executable} graceful.py 0 worker-{os.getpid()}"
+    stack.write_manifest(w={"command": command, "process_pattern": f"worker-{os.getpid()}"})
+    outside = stack.outside(sys.executable, "graceful.py", "0", f"worker-{os.getpid()}")
+
+    assert runtime_status(stack.entry)["services"][0]["state"] == "external"
+    with pytest.raises(VaultError, match="Dusk did not start it"):
+        runtime_restart(stack.entry, "w")
+    assert _running(outside)
+
+    runtime_restart(stack.entry, "w", replace=_agree(stack, before_restart=True))
+    assert not _running(outside)
+
+    # A second copy started by hand must not cost the user the one Dusk runs.
+    ours = stack.wait_ready()
+    outside = stack.outside(sys.executable, "graceful.py", "0", f"worker-{os.getpid()}")
+    with pytest.raises(VaultError, match="left as it is"):
+        runtime_restart(stack.entry, "w")
+    assert _running(ours) and _running(outside)
+    runtime_down(stack.entry)
+
+
+def test_container_ports_are_never_offered(stack: _Stack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    # Colima publishes every container port through one ssh process with a title like this.
+    title = "ssh: /home/me/.colima/_lima/colima/ssh.sock [mux]"
+    pid = stack.outside(title, "server.py", str(port), "x", executable=sys.executable)
+    _wait_port(port)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "docker").write_text("#!/bin/sh\necho auth-adminer\n", encoding="utf-8")
+    (fake / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+
+    row = runtime_externals(stack.entry)[0]
+    assert row["container"] == "auth-adminer" and not row["stoppable"]
+    assert "docker stop auth-adminer" in row["reason"]
+    with pytest.raises(VaultError, match="auth-adminer"):
+        runtime_restart(stack.entry, "api", replace={"api": row["processes"]})
+    assert _running(pid)
+
+
+def test_another_dusk_service_on_the_port_is_named(stack: _Stack):
+    port = _find_free_port()
+    stack.write_manifest(first=stack.server(port), second=stack.server(port))
+    runtime_up(stack.entry, services=["first"])
+    stack.pids.add(stack.leader("first"))
+
+    row = runtime_externals(stack.entry, ["second"])[0]
+    assert "dusk run stop first -p demo" in row["reason"] and not row["stoppable"]
+    runtime_down(stack.entry)
+
+
+def test_cli_asks_before_replacing(stack: _Stack, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    port = _find_free_port()
+    stack.write_manifest(api=stack.server(port))
+    pid = stack.outside_on(port)
+    answers = iter(["", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt: print(prompt) or next(answers))
+
+    # Nobody to ask: say how to go on, fail, and touch nothing.
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    assert cli_main(["run", "up", "-p", "demo"]) == 1
+    assert "--replace-external" in capsys.readouterr().err
+    assert _running(pid)
+
+    # Enter means no.
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    assert cli_main(["run", "up", "-p", "demo"]) == 0
+    out = capsys.readouterr().out
+    assert f"Port {port} is needed by api" in out and f"pid {pid}  " in out
+    assert "Stop it and start api? [y/N]" in out and "skipped_external" in out
+    assert _running(pid)
+
+    assert cli_main(["run", "restart", "api", "-p", "demo"]) == 0
+    assert not _running(pid)
+    assert _served_by(port) == "dusk"
+    runtime_down(stack.entry)
+
+    pid = stack.outside_on(port)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    assert cli_main(["run", "up", "--replace-external", "-p", "demo"]) == 0
+    assert not _running(pid)
+    runtime_down(stack.entry)

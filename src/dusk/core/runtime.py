@@ -26,6 +26,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -44,8 +45,10 @@ from dusk.registry import ProjectEntry
 
 
 MANIFEST_REL_PATH = "_meta/runtime.yaml"
-_SHELL_BOUNDARY_RE = re.compile(r"^(-?(zsh|bash|fish|sh)( |$)|tmux|login|/sbin/launchd)")
+# Programs that publish container ports. One of them can hold the ports of every container.
+_CONTAINER_EXE_RE = re.compile(r"docker|colima|lima|orbstack|vpnkit|gvproxy|podman", re.IGNORECASE)
 _START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
+_COMMAND_WIDTH = 300  # characters of a command line to show; the telling part is often at the end
 _KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
 _VAR_TOKEN_RE = re.compile(r"\$\{(ENV|VENV|REPO|WORKTREE|WORKDIR|PORT)(?::([^}]+))?\}")
 
@@ -473,26 +476,8 @@ def _is_managed_running(slug: str, service_name: str) -> bool:
     return _pid_alive(_read_pid(slug, service_name))
 
 
-def _child_pids(pid: int) -> list[int]:
-    proc = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        return []
-    out: list[int] = []
-    for line in proc.stdout.splitlines():
-        try:
-            out.append(int(line.strip()))
-        except ValueError:
-            pass
-    return out
-
-
-def _kill_tree(pid: int, sig: int = signal.SIGTERM) -> None:
-    for child in _child_pids(pid):
-        _kill_tree(child, sig)
-    try:
-        os.kill(pid, sig)
-    except OSError:
-        pass
+# Processes the user agreed to stop, per service: rows of {"pid", "started"}.
+Replace = dict[str, list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -555,20 +540,23 @@ def _service_processes(slug: str, service_name: str, table: dict[int, _Proc]) ->
         if pid in table and table[pid].started > recorded + _START_TIME_SLACK:
             return set()
 
-    children: dict[int, list[int]] = {}
-    for pid, proc in table.items():
-        children.setdefault(proc.ppid, []).append(pid)
     found = {pid for pid, proc in table.items() if proc.pgid == leader}
     if leader in table:
         found.add(leader)
-    queue = list(found)
+    return _with_descendants(found, table)
+
+
+def _with_descendants(pids: set[int], table: dict[int, _Proc]) -> set[int]:
+    children: dict[int, list[int]] = {}
+    for pid, proc in table.items():
+        children.setdefault(proc.ppid, []).append(pid)
+    found = set(pids)
+    queue = list(pids)
     while queue:
         for child in children.get(queue.pop(), []):
             if child not in found:
                 found.add(child)
                 queue.append(child)
-    # Dusk's own UI can run as a Dusk service. It must not wait for itself to exit.
-    found.discard(os.getpid())
     return found
 
 
@@ -579,36 +567,29 @@ def _signal_pid(pid: int, sig: int) -> None:
         pass
 
 
-def _stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple[list[int], list[int]]:
-    """Stop everything Dusk started for a service. Returns (found, still running) PIDs.
+def _terminate(
+    find: Callable[[dict[int, _Proc]], set[int]], timeout: int, *, group: int | None = None
+) -> tuple[list[int], list[int]]:
+    """Stop the processes that `find` picks from a process table. Returns (found, still running) PIDs.
 
     Each process gets one SIGTERM, because many programs treat a second one as "quit now".
-    Whatever is left after `timeout` seconds gets SIGKILL. The PID file is removed only once
-    everything is gone, so a failed stop can be retried.
+    Whatever is left after `timeout` seconds gets SIGKILL. Members of `group` are signalled with
+    one call for the whole group.
     """
     table = _process_table()
-    first = _service_processes(slug, service_name, table)
-    pid_file = service_pid_path(slug, service_name)
+    first = find(table)
     if not first:
-        pid_file.unlink(missing_ok=True)
         return [], []
-
-    leader = _read_pid(slug, service_name)
     tracked = {pid: table[pid].started for pid in first}
-    _append_log(
-        service_log_path(slug, service_name),
-        f"Stopping '{service_name}' (pids {', '.join(map(str, sorted(first)))})",
-    )
 
     def remaining() -> set[int]:
         now = _process_table()
-        for pid in _service_processes(slug, service_name, now):
+        for pid in find(now):
             tracked.setdefault(pid, now[pid].started)
-        return {
-            pid
-            for pid, started in tracked.items()
-            if pid in now and abs(now[pid].started - started) <= _START_TIME_SLACK
-        }
+        alive = {pid for pid, started in tracked.items() if _is_same_process(pid, started, now)}
+        # Dusk's own UI can run as a Dusk service. It is signalled like the rest, but it cannot
+        # wait for itself to exit.
+        return alive - {os.getpid()}
 
     def wait_until_gone(seconds: float) -> set[int]:
         deadline = time.monotonic() + seconds
@@ -618,14 +599,13 @@ def _stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple
             left = remaining()
         return left
 
-    # One call signals the whole group, so only processes outside it are signalled one by one.
-    if leader is not None and any(table[pid].pgid == leader for pid in first):
+    if group is not None and any(table[pid].pgid == group for pid in first):
         try:
-            os.killpg(leader, signal.SIGTERM)
+            os.killpg(group, signal.SIGTERM)
         except OSError:
             pass
     for pid in first:
-        if table[pid].pgid != leader:
+        if group is None or table[pid].pgid != group:
             _signal_pid(pid, signal.SIGTERM)
 
     left = wait_until_gone(max(1, timeout))
@@ -633,75 +613,254 @@ def _stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple
         for pid in left:
             _signal_pid(pid, signal.SIGKILL)
         left = wait_until_gone(_KILL_WAIT)
-    if not left:
-        pid_file.unlink(missing_ok=True)
     return sorted(first), sorted(left)
 
 
-def _matching_root(pid: int, pattern: str) -> int | None:
-    """Walk process ancestry up to (never past) shell/tmux/launchd to find highest matching command."""
+def _is_same_process(pid: int, started: float, table: dict[int, _Proc]) -> bool:
+    return pid in table and abs(table[pid].started - started) <= _START_TIME_SLACK
+
+
+def _stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple[list[int], list[int]]:
+    """Stop everything Dusk recorded for a service. Returns (found, still running) PIDs.
+
+    The PID file is removed only once everything is gone, so a failed stop can be retried.
+    """
+    stopped, left = _terminate(
+        lambda table: _service_processes(slug, service_name, table),
+        timeout,
+        group=_read_pid(slug, service_name),
+    )
+    if stopped:
+        _append_log(
+            service_log_path(slug, service_name),
+            f"Stopped '{service_name}' (pids {', '.join(map(str, stopped))})",
+        )
+    if not left:
+        service_pid_path(slug, service_name).unlink(missing_ok=True)
+    return stopped, left
+
+
+# ---------------------------------------------------------------------------
+# Who is running a service: Dusk, or something else
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Observed:
+    """What is running for a service right now."""
+
+    state: str  # "up": started by Dusk; "external": something else is there; "DOWN"
+    pid: int | None = None
+    # Started by Dusk for this service, but no longer reachable from the recorded PID.
+    unrecorded: set[int] = field(default_factory=set)
+    external: dict[str, Any] | None = None
+
+
+def _pids_from(cmd: list[str]) -> set[int]:
     try:
-        regex = re.compile(pattern)
-    except re.error:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        return set()
+    return {int(line) for line in proc.stdout.split() if line.isdigit()}
+
+
+def _ps_commands(pids: set[int], *, with_env: bool = False) -> dict[int, str]:
+    if not pids:
+        return {}
+    flags = [] if not with_env else (["-E"] if sys.platform == "darwin" else ["e"])
+    cmd = ["ps", *flags, "-ww", "-o", "pid=,command=", "-p", ",".join(map(str, sorted(pids)))]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=False)
+    except OSError:
+        return {}
+    rows = (line.split(None, 1) for line in proc.stdout.splitlines())
+    return {int(row[0]): row[1].strip() for row in rows if len(row) == 2 and row[0].isdigit()}
+
+
+def _started_by_dusk_for(slug: str, service_name: str, pids: set[int]) -> set[int]:
+    """PIDs that carry the variables Dusk sets on what it starts. Some programs hide them."""
+    wanted = {f"DUSK_PROJECT={slug}", f"DUSK_SERVICE={service_name}"}
+    return {pid for pid, text in _ps_commands(pids, with_env=True).items() if wanted <= set(text.split())}
+
+
+def _dusk_service_of(pids: set[int], table: dict[int, _Proc]) -> tuple[str, str] | None:
+    """The (project, service) whose recorded process group holds one of these PIDs."""
+    for pid_file in (get_home() / "runtime").glob("*/pids/*.pid"):
+        slug, name = pid_file.parent.parent.name, pid_file.stem
+        leader = _read_pid(slug, name)
+        in_group = {pid for pid in pids if pid in table and table[pid].pgid == leader}
+        if in_group & _service_processes(slug, name, table):
+            return slug, name
+    return None
+
+
+def _container_on_port(port: int) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["docker", "ps", "--filter", f"publish={port}", "--format", "{{.Names}}"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return None
-    cur = pid
-    found: int | None = None
-    for _ in range(6):
-        if cur <= 1:
-            break
-        cmd_p = subprocess.run(["ps", "-o", "command=", "-p", str(cur)], capture_output=True, text=True, check=False)
-        cmd = cmd_p.stdout.strip()
-        if not cmd or _SHELL_BOUNDARY_RE.search(cmd):
-            break
-        if regex.search(cmd):
-            found = cur
-        ppid_p = subprocess.run(["ps", "-o", "ppid=", "-p", str(cur)], capture_output=True, text=True, check=False)
-        try:
-            cur = int(ppid_p.stdout.strip())
-        except ValueError:
-            break
+    names = proc.stdout.split()
+    return names[0] if proc.returncode == 0 and names else None
+
+
+def _is_container_runtime(command: str) -> bool:
+    exe = command.split(" ", 1)[0]
+    # Colima and Lima publish ports through an ssh process, whose title holds the socket path.
+    return bool(_CONTAINER_EXE_RE.search(command if Path(exe).name.rstrip(":") == "ssh" else exe))
+
+
+def _describe_external(svc: ServiceSpec, pids: set[int], table: dict[int, _Proc]) -> dict[str, Any]:
+    """Details of processes Dusk did not start, and whether it may offer to stop them."""
+    commands = _ps_commands(pids)
+    # Show the topmost processes only: a worker pool can have a dozen identical children.
+    top = sorted(pid for pid in pids if table[pid].ppid not in pids)
+    listed = "; ".join(f"pid {pid}: {commands.get(pid, '?')[:_COMMAND_WIDTH]}" for pid in top)
+    container = None
+    stoppable = False
+    if svc.port:
+        from_runtime = any(_is_container_runtime(command) for command in commands.values())
+        if from_runtime or not pids:
+            container = _container_on_port(svc.port)
+        dusk_service = _dusk_service_of(pids, table)
+        if container:
+            reason = f"port {svc.port} is published by container '{container}' (`docker stop {container}` frees it)"
+        elif from_runtime:
+            reason = f"port {svc.port} is published by a container runtime, which Dusk will not stop ({listed})"
+        elif dusk_service:
+            slug, name = dusk_service
+            reason = f"port {svc.port} is used by Dusk service '{name}' (`dusk run stop {name} -p {slug}` frees it)"
+        elif not pids:
+            reason = f"port {svc.port} is in use, but Dusk cannot see which process holds it"
+        elif pids & _own_ancestry(table):
+            reason = f"port {svc.port} is used by the process running this command ({listed})"
+        else:
+            reason = f"port {svc.port} is used by something Dusk did not start ({listed})"
+            stoppable = True
+    else:
+        reason = f"already running, but Dusk did not start it ({listed})"
+        stoppable = True
+    return {
+        "reason": reason,
+        "container": container,
+        "stoppable": stoppable,
+        "processes": [
+            {"pid": pid, "started": table[pid].started, "command": commands.get(pid, "?")[:_COMMAND_WIDTH]} for pid in top
+        ],
+    }
+
+
+def _own_ancestry(table: dict[int, _Proc]) -> set[int]:
+    """This process and its parents, such as the shell or agent that ran the command."""
+    found: set[int] = set()
+    pid = os.getpid()
+    while pid in table and pid > 1 and pid not in found:
+        found.add(pid)
+        pid = table[pid].ppid
     return found
 
 
-def _stop_port_if_matches(port: int, pattern: str | None) -> list[str]:
-    notes: list[str] = []
-    if not pattern or not shutil.which("lsof"):
-        return notes
-    proc = subprocess.run(
-        ["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"],
-        capture_output=True,
-        text=True,
-        check=False,
+def _observe(
+    entry: ProjectEntry, svc: ServiceSpec, table: dict[int, _Proc] | None = None, *, before_restart: bool = False
+) -> _Observed:
+    """Decide who runs a service by where its processes came from, not by what they look like.
+
+    With `before_restart`, also look for something else in the way while Dusk's own copy is up:
+    it would block the new copy once the old one has stopped.
+    """
+    if table is None:
+        table = _process_table()
+    ours = _service_processes(entry.slug, svc.name, table)
+    leader = _read_pid(entry.slug, svc.name)
+    managed = _Observed("up", leader) if leader in ours else None
+    if managed and not before_restart:
+        return managed
+
+    if svc.port:
+        if not port_open(svc.port):
+            return managed or _Observed("DOWN")
+        found = _pids_from(["lsof", "-nP", f"-tiTCP:{svc.port}", "-sTCP:LISTEN"]) & set(table)
+        if found & ours:
+            return managed or _Observed("up", min(found & ours))
+    else:
+        # Nothing but the command line can identify a worker that Dusk did not start.
+        found = _pids_from(["pgrep", "-f", svc.process_pattern]) & set(table) if svc.process_pattern else set()
+        found -= ours | _own_ancestry(table)
+        if not found:
+            return managed or _Observed("DOWN")
+
+    unrecorded = _started_by_dusk_for(entry.slug, svc.name, found)
+    if unrecorded:
+        return managed or _Observed("up", min(unrecorded), unrecorded=unrecorded)
+    external = _describe_external(svc, found, table)
+    if managed:
+        managed.external = external
+        return managed
+    return _Observed("external", external=external)
+
+
+def _switch_targets(manifest: RuntimeManifest, service_name: str, include_group: bool) -> list[ServiceSpec]:
+    primary = manifest.services.get(service_name)
+    if primary is None:
+        raise VaultError(f"Unknown service '{service_name}'")
+    targets = [primary]
+    if include_group and primary.switch_group:
+        for svc in manifest.services.values():
+            if svc.name != primary.name and svc.switch_group == primary.switch_group and svc.source == primary.source:
+                targets.append(svc)
+    return targets
+
+
+def runtime_externals(
+    entry: ProjectEntry,
+    services: list[str] | None = None,
+    *,
+    before_restart: bool = False,
+    include_group: bool = False,
+) -> list[dict[str, Any]]:
+    """Processes Dusk did not start that are in the way of these services (default: all).
+
+    Use `before_restart` for a restart or switch, where Dusk's own copy is about to stop.
+    Ask the user about each row that is `stoppable`, then pass its `processes` back in the
+    `replace` argument of `runtime_up`, `runtime_restart` or `runtime_switch`.
+    """
+    manifest = load_manifest(entry.vault_path)
+    if manifest is None:
+        return []
+    names = services or list(manifest.services)
+    if include_group:
+        names = [svc.name for name in names for svc in _switch_targets(manifest, name, True)]
+    table = _process_table()
+    rows: list[dict[str, Any]] = []
+    for name in names:
+        svc = manifest.services.get(name)
+        observed = _observe(entry, svc, table, before_restart=before_restart) if svc else None
+        if svc and observed and observed.external:
+            rows.append({"service": svc.name, "port": svc.port, "optional": svc.optional, **observed.external})
+    return rows
+
+
+def _is_approved(external: dict[str, Any], approved: list[dict[str, Any]] | None) -> bool:
+    """True if every process in the way is one the user agreed to stop, not a newer one."""
+    agreed = {int(row["pid"]): float(row["started"]) for row in approved or []}
+    return bool(external["stoppable"]) and all(
+        row["pid"] in agreed and abs(agreed[row["pid"]] - row["started"]) <= _START_TIME_SLACK
+        for row in external["processes"]
     )
-    if proc.returncode != 0:
-        return notes
-    killed = False
-    for raw in proc.stdout.splitlines():
-        try:
-            pid = int(raw.strip())
-        except ValueError:
-            continue
-        if not _pid_alive(pid):
-            continue
-        root = _matching_root(pid, pattern)
-        if root is not None:
-            _kill_tree(root, signal.SIGTERM)
-            killed = True
-            notes.append(f"Stopped external process pid {root} on :{port}")
-        else:
-            notes.append(f"Port :{port} held by unrelated pid {pid} — left alone")
-    if killed:
-        deadline = time.monotonic() + 8.0
-        while port_open(port) and time.monotonic() < deadline:
-            time.sleep(0.3)
-    return notes
 
 
-def _external_proc_matches(pattern: str | None) -> bool:
-    if not pattern or not shutil.which("pgrep"):
-        return False
-    proc = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True, check=False)
-    return proc.returncode == 0 and bool(proc.stdout.strip())
+def _refuse_unapproved(entry: ProjectEntry, services: list[ServiceSpec], replace: Replace | None) -> None:
+    """Fail before anything is stopped if a service is blocked by a process the user did not approve."""
+    table = _process_table()
+    for svc in services:
+        external = _observe(entry, svc, table, before_restart=True).external
+        if external and not _is_approved(external, (replace or {}).get(svc.name)):
+            raise VaultError(f"'{svc.name}' was left as it is: {external['reason']}")
 
 
 def _resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = None) -> Path:
@@ -976,39 +1135,21 @@ def write_shared_env_text(entry: ProjectEntry, env_name: str, content: str) -> d
     }
 
 
-def _service_state(entry: ProjectEntry, svc: ServiceSpec) -> tuple[str, int | None]:
-    pid = _read_pid(entry.slug, svc.name)
-    if _pid_alive(pid):
-        return "up", pid
-    if svc.port and port_open(svc.port):
-        return "external", None
-    if not svc.port and _external_proc_matches(svc.process_pattern):
-        return "external", None
-    return "DOWN", None
-
-
 def active_runtime_worktrees(entry: ProjectEntry) -> dict[str, str]:
-    """Return {repo_name: resolved_worktree_path} for repos with a currently running runtime service."""
+    """Return {repo_name: resolved_worktree_path} for repos with a service that Dusk is running."""
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
         return {}
-    managed_active: dict[str, str] = {}
-    external_active: dict[str, str] = {}
+    active: dict[str, str] = {}
+    table = _process_table()
     for svc in manifest.services.values():
-        if svc.source not in entry.source_configs:
+        if svc.source in active or svc.source not in entry.source_configs:
             continue
         if not entry.source_configs[svc.source].path.is_dir():
             continue
-        state, _ = _service_state(entry, svc)
-        if state == "up" and svc.source not in managed_active:
-            wt = _saved_worktree(entry, entry.slug, svc)
-            managed_active[svc.source] = str(wt.resolve())
-        elif state == "external" and svc.source not in external_active:
-            wt = _saved_worktree(entry, entry.slug, svc)
-            external_active[svc.source] = str(wt.resolve())
-    merged = dict(external_active)
-    merged.update(managed_active)
-    return merged
+        if _observe(entry, svc, table).state == "up":
+            active[svc.source] = str(_saved_worktree(entry, entry.slug, svc).resolve())
+    return active
 
 
 def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
@@ -1044,8 +1185,10 @@ def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
 
     service_rows: list[dict[str, Any]] = []
     group_worktrees: dict[str, set[str]] = {}
+    table = _process_table()
     for svc in manifest.services.values():
-        state, pid = _service_state(entry, svc)
+        observed = _observe(entry, svc, table)
+        state = observed.state
         wt_path: Path | None = None
         branch: str | None = None
         dirty = 0
@@ -1063,7 +1206,8 @@ def runtime_status(entry: ProjectEntry) -> dict[str, Any]:
                 "port": svc.port,
                 "health_url": svc.health_url,
                 "state": state,
-                "pid": pid,
+                "pid": observed.pid,
+                "external": observed.external,
                 "worktree": str(wt_path) if wt_path else None,
                 "worktree_name": wt_path.name if wt_path else None,
                 "branch": branch,
@@ -1153,21 +1297,18 @@ def start_service(
     service_name: str,
     *,
     worktree_arg: str | None = None,
-    skip_if_external: bool = True,
+    replace: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     svc = manifest.services.get(service_name)
     if svc is None:
         raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
 
-    state, cur_pid = _service_state(entry, svc)
-    if state == "up":
-        return {"name": svc.name, "action": "already_running", "pid": cur_pid}
-    if state == "external" and skip_if_external:
-        return {
-            "name": svc.name,
-            "action": "skipped_external",
-            "reason": f"already running outside dusk (stop it or run `dusk run restart {svc.name}`)",
-        }
+    observed = _observe(entry, svc)
+    if observed.state == "up":
+        return {"name": svc.name, "action": "already_running", "pid": observed.pid}
+    external = observed.external
+    if external and not _is_approved(external, replace):
+        return {"name": svc.name, "action": "skipped_external", "reason": external["reason"]}
 
     try:
         wt_path = (
@@ -1223,6 +1364,19 @@ def start_service(
         if svc.optional:
             return {"name": svc.name, "action": "skipped_optional", "reason": reason}
         raise VaultError(f"Service '{svc.name}' not started: {reason}")
+
+    if external:
+        agreed = {row["pid"]: row["started"] for row in external["processes"]}
+        _append_log(log_file, f"Stopping processes Dusk did not start, as agreed: {external['reason']}")
+        _terminate(
+            lambda table: _with_descendants(
+                {pid for pid, started in agreed.items() if _is_same_process(pid, started, table)}, table
+            ),
+            svc.stop_timeout,
+        )
+        still_there = _observe(entry, svc).external
+        if still_there:
+            return {"name": svc.name, "action": "skipped_external", "reason": still_there["reason"]}
 
     _append_log(log_file, f"Starting '{svc.name}' in {workdir} (worktree={wt_path}): {cmd}")
 
@@ -1293,11 +1447,21 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
     if left:
         notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
         return {"name": svc.name, "action": "stop_failed", "notes": notes}
+    observed = _observe(entry, svc)
+    if observed.unrecorded:
+        lost = observed.unrecorded
+        more, left = _terminate(lambda table: _with_descendants(lost & set(table), table), svc.stop_timeout)
+        stopped += more
+        if left:
+            notes.append(f"Still running after SIGKILL: pids {', '.join(map(str, left))}")
+            return {"name": svc.name, "action": "stop_failed", "notes": notes}
+        observed = _observe(entry, svc)
     if stopped:
-        notes.append(f"Stopped managed pids {', '.join(map(str, stopped))}")
-
-    if svc.port and port_open(svc.port):
-        notes.extend(_stop_port_if_matches(svc.port, svc.process_pattern))
+        notes.append(f"Stopped pids {', '.join(map(str, stopped))}")
+    if observed.external:
+        notes.append(f"Left alone: {observed.external['reason']}")
+        if not stopped:
+            return {"name": svc.name, "action": "left_external", "notes": notes}
 
     return {"name": svc.name, "action": "stopped", "notes": notes}
 
@@ -1309,6 +1473,7 @@ def runtime_up(
     services: list[str] | None = None,
     worktree_overrides: dict[str, str] | None = None,
     start_infra: bool = True,
+    replace: Replace | None = None,
 ) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
@@ -1331,7 +1496,7 @@ def runtime_up(
             raise VaultError(f"Unknown service '{name}'")
         wt_override = overrides.get(name) or overrides.get(svc.source)
         service_results.append(
-            start_service(entry, manifest, name, worktree_arg=wt_override, skip_if_external=True)
+            start_service(entry, manifest, name, worktree_arg=wt_override, replace=(replace or {}).get(name))
         )
 
     return {
@@ -1366,12 +1531,17 @@ def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[st
 
 
 @_exclusive("restart")
-def runtime_restart(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
+def runtime_restart(
+    entry: ProjectEntry, service_name: str, *, replace: Replace | None = None
+) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
         raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+    _refuse_unapproved(entry, _switch_targets(manifest, service_name, False), replace)
     stop_res = stop_service(entry, manifest, service_name)
-    start_res = start_service(entry, manifest, service_name, skip_if_external=False)
+    start_res = start_service(entry, manifest, service_name, replace=(replace or {}).get(service_name))
+    if start_res["action"] == "skipped_external":
+        raise VaultError(f"'{service_name}' was not started: {start_res['reason']}")
     return {"stop": stop_res, "start": start_res, "status": runtime_status(entry)}
 
 
@@ -1381,7 +1551,7 @@ def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     if manifest is None:
         raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
     stop_res = stop_service(entry, manifest, service_name)
-    if stop_res["action"] == "stop_failed":
+    if stop_res["action"] in ("stop_failed", "left_external"):
         raise VaultError(f"Could not stop '{service_name}': {'; '.join(stop_res['notes'])}")
     return {"stop": stop_res, "status": runtime_status(entry)}
 
@@ -1393,22 +1563,15 @@ def runtime_switch(
     worktree_arg: str | None = None,
     *,
     include_group: bool = False,
+    replace: Replace | None = None,
 ) -> dict[str, Any]:
     """Switch one service (or its entire switch_group) to a different git worktree."""
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
         raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
 
-    primary = manifest.services.get(service_name)
-    if primary is None:
-        raise VaultError(f"Unknown service '{service_name}'")
-
-    targets = [primary]
-    if include_group and primary.switch_group:
-        for svc in manifest.services.values():
-            if svc.name != primary.name and svc.switch_group == primary.switch_group and svc.source == primary.source:
-                targets.append(svc)
-
+    targets = _switch_targets(manifest, service_name, include_group)
+    primary = targets[0]
     wt_path = _resolve_worktree(entry, primary.source, worktree_arg)
 
     # Validate links and workdirs BEFORE stopping any running service!
@@ -1418,12 +1581,16 @@ def runtime_switch(
             raise VaultError(f"Worktree '{wt_path}' has no directory '{svc.workdir}' for '{svc.name}'")
         ensure_service_links(entry.slug, svc, wt_path)
 
+    _refuse_unapproved(entry, targets, replace)
+
     switched: list[dict[str, Any]] = []
     for svc in targets:
         stop_service(entry, manifest, svc.name)
         res = start_service(
-            entry, manifest, svc.name, worktree_arg=str(wt_path), skip_if_external=False
+            entry, manifest, svc.name, worktree_arg=str(wt_path), replace=(replace or {}).get(svc.name)
         )
+        if res["action"] == "skipped_external":
+            raise VaultError(f"'{svc.name}' was not started: {res['reason']}")
         switched.append(res)
 
     return {

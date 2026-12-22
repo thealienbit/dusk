@@ -20,6 +20,7 @@ from dusk.core.runtime import (
     load_manifest,
     read_service_logs,
     runtime_down,
+    runtime_externals,
     runtime_restart,
     runtime_status,
     runtime_stop,
@@ -355,6 +356,8 @@ def _print_runtime_status(st: dict[str, object]) -> None:
                 dirty = row.get("uncommitted") or 0
                 wt_s = f"{row['worktree_name']} ({branch}, {dirty} dirty)"
             print(f"    {row['name']:<16} {row['state']:<10} {port_s:<8} {pid_s:<11} {wt_s}")
+            if row.get("external"):
+                print(f"      {row['external']['reason']}")
     envs = st["shared_envs"]  # type: ignore[assignment]
     if envs:
         print("\n  Shared Envs:")
@@ -363,6 +366,47 @@ def _print_runtime_status(st: dict[str, object]) -> None:
             print(f"    {env_row['name']:<20} {mark:<18} {env_row['path']}")
     for warn in st["warnings"]:  # type: ignore[union-attr]
         print(f"\n  WARN: {warn}")
+
+
+def _ask_to_replace(
+    entry: ProjectEntry,
+    services: list[str] | None,
+    *,
+    replace_all: bool,
+    before_restart: bool = False,
+    include_group: bool = False,
+) -> tuple[dict[str, list[dict[str, object]]], bool]:
+    """Ask about processes Dusk did not start that are in the way of these services.
+
+    Returns the processes the user agreed to stop, per service, and whether a required service is
+    blocked by one nobody could be asked about.
+    """
+    agreed: dict[str, list[dict[str, object]]] = {}
+    unanswered = False
+    rows = runtime_externals(entry, services, before_restart=before_restart, include_group=include_group)
+    for row in rows:
+        name = row["service"]
+        if not row["stoppable"]:
+            unanswered = unanswered or not row["optional"]
+        elif replace_all:
+            agreed[name] = row["processes"]
+        elif sys.stdin.isatty():
+            if row["port"]:
+                print(f"Port {row['port']} is needed by {name}, but Dusk didn't start what is using it:")
+            else:
+                print(f"{name} is already running, but Dusk didn't start it:")
+            for proc in row["processes"]:
+                print(f"  pid {proc['pid']}  {proc['command']}")
+            try:
+                answer = input(f"Stop it and start {name}? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() in ("y", "yes"):
+                agreed[name] = row["processes"]
+        else:
+            unanswered = unanswered or not row["optional"]
+            print(f"{name}: pass --replace-external to stop the process in its way", file=sys.stderr)
+    return agreed, unanswered
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -396,11 +440,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if sub == "up":
         overrides = _parse_kv_pairs(args.worktree, "--worktree")
+        replace, unanswered = _ask_to_replace(entry, args.service or None, replace_all=args.replace_external)
         res = runtime_up(
             entry,
             services=args.service or None,
             worktree_overrides=overrides or None,
             start_infra=not args.no_infra,
+            replace=replace,
         )
         for row in res["infra"]:
             print(f"[infra] {row['name']}: {row['action']}")
@@ -408,22 +454,33 @@ def _cmd_run(args: argparse.Namespace) -> int:
             extra = f" (pid {row['pid']})" if row.get("pid") else ""
             reason = f" — {row['reason']}" if row.get("reason") else ""
             print(f"[svc]   {row['name']}: {row['action']}{extra}{reason}")
-        return 0
+        return 1 if unanswered else 0
 
     if sub == "down":
         res = runtime_down(entry, include_infra=args.infra)
         for row in res["services"]:
             print(f"[svc]   {row['name']}: {row['action']}")
+            if row["action"] != "stopped":
+                for note in row["notes"]:
+                    print(f"          {note}")
         for row in res["infra"]:
             print(f"[infra] {row['name']}: {row['action']}")
         return 0
 
     if sub == "switch":
+        replace, _ = _ask_to_replace(
+            entry,
+            [args.service],
+            replace_all=args.replace_external,
+            before_restart=True,
+            include_group=args.group,
+        )
         res = runtime_switch(
             entry,
             args.service,
             args.worktree,
             include_group=args.group,
+            replace=replace,
         )
         print(f"Switched to worktree: {res['worktree']}")
         for row in res["switched"]:
@@ -433,7 +490,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 0
 
     if sub == "restart":
-        res = runtime_restart(entry, args.service)
+        replace, _ = _ask_to_replace(
+            entry, [args.service], replace_all=args.replace_external, before_restart=True
+        )
+        res = runtime_restart(entry, args.service, replace=replace)
         st = res["start"]
         print(f"Restarted {args.service}: {st['action']} (pid {st.get('pid')})")
         return 0
@@ -710,6 +770,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_renv.add_argument("name", nargs="?", help="Shared env filename (for 'path')")
     p_renv.add_argument("-p", "--project")
     p_renv.set_defaults(func=_cmd_run)
+
+    for parser_with_flag in (p_rup, p_rsw, p_rrst):
+        parser_with_flag.add_argument(
+            "--replace-external",
+            action="store_true",
+            help="Stop processes Dusk did not start if they are in the way, without asking",
+        )
 
     return parser
 
