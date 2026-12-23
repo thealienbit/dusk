@@ -9,15 +9,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from dusk.core.settings import (
-    DEFAULT_SETTINGS,
-    build_neovim_launch,
-    load_settings,
-    save_settings,
-)
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.registry import Registry
 from dusk.scaffold import init_project
+from dusk.settings import DEFAULT_SETTINGS, build_neovim_launch, load_settings, save_settings
 from dusk.ui.app import create_app
 from dusk.ui.terminal import TerminalManager
 
@@ -149,7 +144,7 @@ def test_build_neovim_launch_modes(tmp_path: Path):
     cmd, _ = build_neovim_launch(s_custom, socket_path=sock, file_path=target)
     assert "-u" in cmd and str(init_lua.resolve()) in cmd
 
-    # custom_init directory without init.lua or init.vim raises VaultError
+    # custom_init directory without init.lua or init.vim raises DuskError
     empty_dir = tmp_path / "empty-cfg"
     empty_dir.mkdir()
     s_empty = {
@@ -160,7 +155,7 @@ def test_build_neovim_launch_modes(tmp_path: Path):
             "neovim_config_path": str(empty_dir),
         },
     }
-    with pytest.raises(VaultError):
+    with pytest.raises(DuskError):
         build_neovim_launch(s_empty, socket_path=sock, file_path=target)
 
 

@@ -10,9 +10,16 @@ import time
 import webbrowser
 from pathlib import Path
 
+from dusk.common.errors import DuskError
+from dusk.common.git import SourceSpec
 from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT, __version__
-from dusk.core.audit import audit as run_audit
-from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
+from dusk.excalidraw.runner import (
+    build_diagrams,
+    check_diagrams,
+    discover_diagrams,
+    render_diagram,
+)
+from dusk.registry import ProjectEntry, Registry
 from dusk.runtime import (
     MANIFEST_REL_PATH,
     init_shared_envs,
@@ -30,15 +37,9 @@ from dusk.runtime import (
     shared_env_path,
     validate_manifest,
 )
-from dusk.core.vault import SourceSpec, VaultError
-from dusk.excalidraw.runner import (
-    build_diagrams,
-    check_diagrams,
-    discover_diagrams,
-    render_diagram,
-)
-from dusk.registry import ProjectEntry, Registry
 from dusk.scaffold import add_area, init_project
+from dusk.vault.audit import audit as run_audit
+from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 
 
 def _parse_sources(values: list[str]) -> dict[str, Path]:
@@ -46,7 +47,7 @@ def _parse_sources(values: list[str]) -> dict[str, Path]:
     for value in values:
         name, sep, raw_path = value.partition("=")
         if not sep or not name.strip() or not raw_path.strip():
-            raise VaultError(f"--source must be NAME=PATH, got {value!r}")
+            raise DuskError(f"--source must be NAME=PATH, got {value!r}")
         sources[name.strip()] = Path(raw_path.strip()).expanduser().resolve()
     return sources
 
@@ -213,7 +214,7 @@ def _resolve_project_entry(project: str | None) -> ProjectEntry:
         return registry.get(project)
     matched = registry.match_path(Path.cwd())
     if matched is None:
-        raise VaultError("specify a project slug or run inside a registered project directory")
+        raise DuskError("specify a project slug or run inside a registered project directory")
     return matched
 
 
@@ -306,6 +307,70 @@ def _cmd_diagram(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_db(args: argparse.Namespace) -> int:
+    # Imported here so other commands do not pay for loading SQLAlchemy.
+    from dusk.db import db_path
+    from dusk.db import upgrade as db_upgrade
+
+    path = db_path()
+    if args.db_cmd == "status":
+        st = db_upgrade.status(path)
+        if args.format == "json":
+            print(json.dumps(st, indent=2))
+            return 0
+        print(f"Database: {st['path']}{'' if st['exists'] else ' (not created yet)'}")
+        print(f"At migration: {st['current'] or '-'}    Latest: {st['head']}")
+        if st["adopt_at"]:
+            print(
+                f"Created by phase 1 of Dusk, before migrations were recorded. Its first use "
+                f"marks it as at {st['adopt_at']} without changing its tables."
+            )
+        if st["unrecognised"]:
+            print("It has tables Dusk does not recognise and no migration record; Dusk will not use it.")
+        if not st["known"]:
+            print("This database was upgraded by a newer version of Dusk.")
+        for line in st["pending"]:
+            print(f"  pending {line}")
+        if not st["pending"] and st["known"] and not st["unrecognised"]:
+            print("Up to date.")
+        return 0
+    if args.db_cmd == "upgrade":
+        before = db_upgrade.status(path)["current"]
+        head = db_upgrade.ensure_ready(path)
+        print(f"{path}: {'up to date at' if before == head else f'upgraded from {before or chr(45)} to'} {head}")
+        return 0
+    if args.db_cmd == "revision":
+        return _db_revision(args.message, autogenerate=args.autogenerate)
+    return 1
+
+
+def _db_revision(message: str, *, autogenerate: bool) -> int:
+    """Write a new migration file into the source checkout (for Dusk developers)."""
+    import tempfile
+
+    from alembic import command
+
+    from dusk.db import upgrade as db_upgrade
+    from dusk.db.engine import get_engine
+
+    head = db_upgrade.head_revision()
+    next_id = f"{int(head) + 1:04d}"
+    with tempfile.TemporaryDirectory() as scratch:
+        # Autogenerate compares the models with a scratch database at the latest migration.
+        engine = get_engine(Path(scratch) / "scratch.db")
+        with engine.connect() as conn:
+            config = db_upgrade.alembic_config(conn)
+            command.upgrade(config, "head")
+            conn.commit()
+            script = command.revision(
+                config, message=message, autogenerate=autogenerate, rev_id=next_id
+            )
+    paths = [s.path for s in (script if isinstance(script, list) else [script]) if s]
+    for written in paths:
+        print(f"Wrote {written}")
+    return 0
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -324,7 +389,7 @@ def _parse_kv_pairs(values: list[str], flag_name: str) -> dict[str, str]:
     for value in values:
         key, sep, val = value.partition("=")
         if not sep or not key.strip() or not val.strip():
-            raise VaultError(f"{flag_name} must be KEY=VALUE, got {value!r}")
+            raise DuskError(f"{flag_name} must be KEY=VALUE, got {value!r}")
         out[key.strip()] = val.strip()
     return out
 
@@ -449,7 +514,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if sub == "up":
         overrides = _parse_kv_pairs(args.worktree, "--worktree")
         if args.no_deps and not args.service:
-            raise VaultError("--no-deps only makes sense with --service")
+            raise DuskError("--no-deps only makes sense with --service")
         with_deps = not args.no_deps
         replace, unanswered = _ask_to_replace(
             entry, args.service or None, replace_all=args.replace_external, include_deps=with_deps
@@ -565,7 +630,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 0
         if action == "path":
             if not args.name:
-                raise VaultError("pass an env filename: `dusk run env path <name>`")
+                raise DuskError("pass an env filename: `dusk run env path <name>`")
             print(shared_env_path(entry.slug, args.name))
             return 0
         rows = list_shared_envs(entry)
@@ -719,6 +784,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.set_defaults(func=_cmd_diagram)
 
     # ui
+    # db (state database)
+    p_db = sub.add_parser("db", help="Check or upgrade Dusk's state database (<DUSK_HOME>/dusk.db)")
+    dsub = p_db.add_subparsers(dest="db_cmd", required=True)
+    p_dbs = dsub.add_parser("status", help="Show the database's migration and any pending ones")
+    p_dbs.add_argument("--format", choices=("text", "json"), default="text")
+    p_dbs.set_defaults(func=_cmd_db)
+    p_dbu = dsub.add_parser("upgrade", help="Apply pending migrations now (Dusk also does this on first use)")
+    p_dbu.set_defaults(func=_cmd_db)
+    p_dbr = dsub.add_parser("revision", help="Developers: write a new migration file")
+    p_dbr.add_argument("-m", "--message", required=True, help="What the migration does")
+    p_dbr.add_argument("--autogenerate", action="store_true", help="Draft it from model changes")
+    p_dbr.set_defaults(func=_cmd_db)
+
     p_ui = sub.add_parser("ui", help="Launch the localhost read-only documentation browser")
     p_ui.add_argument("--host", default=DEFAULT_UI_HOST)
     p_ui.add_argument("--port", type=int, default=DEFAULT_UI_PORT)
@@ -806,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except VaultError as error:
+    except DuskError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

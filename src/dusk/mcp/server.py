@@ -5,8 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
 from dusk.constants import APP_NAME
-from dusk.core.audit import audit as run_audit, build_refresh_queue
+from dusk.excalidraw.guide import GUIDE_HINT, diagram_guide as get_diagram_guide
+from dusk.excalidraw.runner import (
+    build_diagrams,
+    check_diagrams,
+    discover_diagrams,
+    render_diagram,
+)
+from dusk.registry import ProjectEntry, Registry
 from dusk.runtime import (
     MANIFEST_REL_PATH,
     list_shared_envs,
@@ -17,15 +25,8 @@ from dusk.runtime import (
     runtime_status as get_runtime_status,
     validate_manifest,
 )
-from dusk.core.vault import Vault, VaultError
-from dusk.excalidraw.guide import GUIDE_HINT, diagram_guide as get_diagram_guide
-from dusk.excalidraw.runner import (
-    build_diagrams,
-    check_diagrams,
-    discover_diagrams,
-    render_diagram,
-)
-from dusk.registry import ProjectEntry, Registry
+from dusk.vault.audit import audit as run_audit, build_refresh_queue
+from dusk.vault.vault import Vault
 
 
 INSTRUCTIONS = """\
@@ -83,11 +84,11 @@ class DuskSession:
             entry = self.registry.match_path(Path(path))
             if entry is None:
                 available = [p.slug for p in self.registry.list_projects()]
-                raise VaultError(
+                raise DuskError(
                     f"no registered project matches path {path!r}; available projects: {available}"
                 )
         else:
-            raise VaultError("pass `project` (slug) or `path` (repo or vault directory) to select_project")
+            raise DuskError("pass `project` (slug) or `path` (repo or vault directory) to select_project")
 
         vault = entry.open_vault()
         config = vault.config()
@@ -102,10 +103,10 @@ class DuskSession:
         if not self.active_slug:
             available = [p.slug for p in self.registry.list_projects()]
             if available:
-                raise VaultError(
+                raise DuskError(
                     f"no project selected; call select_project first. Available projects: {', '.join(available)}"
                 )
-            raise VaultError("no project selected and no projects registered yet; run `dusk init` first")
+            raise DuskError("no project selected and no projects registered yet; run `dusk init` first")
         entry = self.registry.get(self.active_slug)
         return entry, entry.open_vault()
 

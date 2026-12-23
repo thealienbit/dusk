@@ -12,8 +12,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
+from dusk.common.files import content_hash
 from dusk.constants import get_home
-from dusk.core.vault import VaultError, content_hash
 from dusk.registry import ProjectEntry
 
 _LOG_LIMIT = 50 * 1024 * 1024  # bytes; a larger log is set aside when its service next starts
@@ -65,7 +66,7 @@ def _runtime_lock(slug: str, command: str) -> Iterator[None]:
             lock.seek(0)
             holder = lock.read().strip()
             detail = f": {holder}" if holder else ""
-            raise VaultError(f"Another runtime command is running for '{slug}'{detail}") from None
+            raise DuskError(f"Another runtime command is running for '{slug}'{detail}") from None
         lock.truncate(0)
         lock.write(f"{command} (pid {os.getpid()}, started {dt.datetime.now():%H:%M})")
         lock.flush()
@@ -92,7 +93,7 @@ def exclusive(command: str) -> Callable[[Callable[..., dict[str, Any]]], Callabl
 def safe_name(name: str, kind: str) -> str:
     cleaned = name.strip()
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in (".", ".."):
-        raise VaultError(f"Invalid {kind} name: {name!r}")
+        raise DuskError(f"Invalid {kind} name: {name!r}")
     return cleaned
 
 
@@ -112,7 +113,7 @@ def service_pid_path(slug: str, service_name: str) -> Path:
     return runtime_root(slug) / "pids" / f"{safe_name(service_name, 'pid')}.pid"
 
 
-class StaleFileError(VaultError):
+class StaleFileError(DuskError):
     """Someone else changed a file while it was being edited."""
 
 

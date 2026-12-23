@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 
 # Each page gets a frame of its own size. Its scripts stay off, but this page may look inside.
 _MEASURE_PAGE = """<!doctype html><meta charset="utf-8"><body><script src="pages.js"></script><script>
@@ -68,7 +68,7 @@ def measure(queries: tuple[PageQuery, ...]) -> list[dict[str, Box | None]]:
     """
     chrome = find_chrome()
     if chrome is None:
-        raise VaultError(
+        raise DuskError(
             "finding an element inside a screen needs Google Chrome; install it, set CHROME_PATH, "
             "or leave out `from` so that the arrow starts at the screen"
         )
@@ -83,10 +83,10 @@ def measure(queries: tuple[PageQuery, ...]) -> list[dict[str, Box | None]]:
                 capture_output=True, encoding="utf-8", check=False, timeout=60,
             )  # fmt: skip
         except subprocess.TimeoutExpired as error:
-            raise VaultError("Chrome took too long to measure the screens") from error
+            raise DuskError("Chrome took too long to measure the screens") from error
     result = re.search(r"<pre>(.*?)</pre>", run.stdout, re.DOTALL)
     if result is None:
-        raise VaultError(f"Chrome could not measure the screens: {run.stderr.strip()[-300:]}")
+        raise DuskError(f"Chrome could not measure the screens: {run.stderr.strip()[-300:]}")
     boxes = json.loads(html.unescape(result[1]))
     return [
         {name: tuple(box) if box else None for name, box in zip(query.ids, found)}

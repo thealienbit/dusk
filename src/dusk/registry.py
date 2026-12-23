@@ -8,12 +8,16 @@ import json
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
+from dusk.common.files import write_atomic
+from dusk.common.git import SourceSpec
+from dusk.common.text import slugify
+from dusk.common.worktrees import detect_linked_worktree, ensure_main_repo_source
 from dusk.constants import get_registry_path
-from dusk.core.vault import SourceSpec, Vault, VaultError, slugify, write_atomic
-from dusk.core.worktrees import detect_linked_worktree, ensure_main_repo_source
+from dusk.vault.vault import Vault
 
 
-class RegistryError(VaultError):
+class RegistryError(DuskError):
     """Raised on invalid project registry operations."""
 
 

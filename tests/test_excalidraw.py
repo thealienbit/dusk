@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw import runner
 from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_layout
 from dusk.excalidraw.exlib import Diagram, wrap
@@ -88,7 +88,7 @@ def test_excalidraw_refuses_overlapping_boxes(
     assert not checked["ok"]
     assert checked["results"]["architecture"]["problems"][0]["kind"] == "overlap"
 
-    with pytest.raises(VaultError, match="layout problems"):
+    with pytest.raises(DuskError, match="layout problems"):
         build_diagrams(vault_root)
 
 
@@ -458,5 +458,5 @@ def test_sequence_flow_keeps_long_labels_and_nested_blocks_apart() -> None:
     ],
 )
 def test_sequence_flow_explains_bad_input(messages, blocks, people, error) -> None:
-    with pytest.raises(VaultError, match=error):
+    with pytest.raises(DuskError, match=error):
         _sequence(messages, blocks, people)

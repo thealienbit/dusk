@@ -9,8 +9,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError, resolve_tracked_ref
-from dusk.core.worktrees import list_repo_worktrees
+from dusk.common.errors import DuskError
+from dusk.common.git import is_git_repo, run_git, resolve_tracked_ref
+from dusk.common.worktrees import list_repo_worktrees
 from dusk.registry import SourceSpec
 
 
@@ -110,22 +111,10 @@ def _safe_repo_path(repo_root: Path, rel_path: str) -> tuple[Path, str]:
         return root, ""
     candidate = (root / cleaned).resolve()
     if candidate != root and not candidate.is_relative_to(root):
-        raise VaultError("Path escapes repository root")
+        raise DuskError("Path escapes repository root")
     return candidate, candidate.relative_to(root).as_posix()
 
 
-def _run_git(repo_root: Path, args: list[str], *, text: bool = True) -> subprocess.CompletedProcess[Any]:
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=text,
-        check=False,
-    )
-
-
-def _is_git_repo(repo_root: Path) -> bool:
-    proc = _run_git(repo_root, ["rev-parse", "--is-inside-work-tree"])
-    return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
 def resolve_worktree_spec(spec: SourceSpec, worktree_path: str | None) -> SourceSpec:
@@ -139,11 +128,11 @@ def resolve_worktree_spec(spec: SourceSpec, worktree_path: str | None) -> Source
     for wt in worktrees:
         if Path(wt["path"]).resolve() == requested:
             return SourceSpec(path=requested, branch=spec.branch, remote=spec.remote)
-    raise VaultError(f"Worktree '{worktree_path}' is not linked to repository '{spec.path.name}'")
+    raise DuskError(f"Worktree '{worktree_path}' is not linked to repository '{spec.path.name}'")
 
 
 def _git_ignored_names(repo_root: Path, rel_paths: list[str]) -> set[str]:
-    if not rel_paths or not _is_git_repo(repo_root):
+    if not rel_paths or not is_git_repo(repo_root):
         return set()
     proc = subprocess.run(
         ["git", "-C", str(repo_root), "check-ignore", "--stdin"],
@@ -166,7 +155,7 @@ def list_repo_dir(
     """List one directory level inside a source repository (lazy tree)."""
     target, norm_rel = _safe_repo_path(repo_root, rel_dir)
     if not target.is_dir():
-        raise VaultError(f"Directory not found: {rel_dir or '.'}")
+        raise DuskError(f"Directory not found: {rel_dir or '.'}")
 
     raw_entries: list[Path] = []
     for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
@@ -207,8 +196,8 @@ def search_repo_files(repo_root: Path, query: str = "", limit: int = 80) -> list
     q = query.strip().lower()
     paths: list[str] = []
 
-    if _is_git_repo(root):
-        proc = _run_git(root, ["ls-files", "--cached", "--others", "--exclude-standard"])
+    if is_git_repo(root):
+        proc = run_git(root, ["ls-files", "--cached", "--others", "--exclude-standard"])
         if proc.returncode == 0:
             paths = [line for line in proc.stdout.splitlines() if line]
     if not paths:
@@ -241,9 +230,9 @@ def list_folder_files(folder: Path, *, include_ignored: bool = False, limit: int
     """
     root = folder.resolve()
     paths: set[str] | None = None
-    if not include_ignored and _is_git_repo(root):
-        listed = _run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        deleted = _run_git(root, ["ls-files", "-z", "--deleted"])
+    if not include_ignored and is_git_repo(root):
+        listed = run_git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        deleted = run_git(root, ["ls-files", "-z", "--deleted"])
         if listed.returncode == 0:
             paths = set(listed.stdout.split("\0")) - set(deleted.stdout.split("\0")) - {""}
     if paths is None:
@@ -270,7 +259,7 @@ def read_repo_file(repo_root: Path, rel_path: str) -> dict[str, Any]:
     """Read a single source file (strictly read-only)."""
     target, norm_rel = _safe_repo_path(repo_root, rel_path)
     if not target.is_file():
-        raise VaultError(f"File not found: {rel_path}")
+        raise DuskError(f"File not found: {rel_path}")
     raw = target.read_bytes()
     content, is_binary, truncated = _decode_bytes(raw)
     line_count = 0 if is_binary else (content.count("\n") + (1 if content and not content.endswith("\n") else 0))
@@ -318,9 +307,9 @@ def repo_git_changes(spec: SourceSpec, base: str = "HEAD") -> dict[str, Any]:
     """Summarize working tree and branch changes for a linked source repository."""
     root = spec.path.resolve()
     if not root.is_dir():
-        raise VaultError(f"Source repository path missing: {root}")
+        raise DuskError(f"Source repository path missing: {root}")
 
-    if not _is_git_repo(root):
+    if not is_git_repo(root):
         return {
             "is_git_repo": False,
             "branch": None,
@@ -333,18 +322,18 @@ def repo_git_changes(spec: SourceSpec, base: str = "HEAD") -> dict[str, Any]:
             "total_deletions": 0,
         }
 
-    branch_proc = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch_proc = run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
-    head_proc = _run_git(root, ["rev-parse", "--short", "HEAD"])
+    head_proc = run_git(root, ["rev-parse", "--short", "HEAD"])
     head = head_proc.stdout.strip() if head_proc.returncode == 0 else None
 
     base_ref, base_label = _resolve_base_ref(spec, base)
-    has_base = _run_git(root, ["rev-parse", "--verify", base_ref]).returncode == 0
+    has_base = run_git(root, ["rev-parse", "--verify", base_ref]).returncode == 0
 
     status_map: dict[str, dict[str, Any]] = {}
 
     # 1. Working tree + index status vs HEAD
-    porcelain = _run_git(root, ["status", "--porcelain=v1", "-uall"])
+    porcelain = run_git(root, ["status", "--porcelain=v1", "-uall"])
     if porcelain.returncode == 0:
         for line in porcelain.stdout.splitlines():
             if len(line) < 4:
@@ -378,7 +367,7 @@ def repo_git_changes(spec: SourceSpec, base: str = "HEAD") -> dict[str, Any]:
 
     # 2. If comparing against tracked branch, also include committed diffs since base_ref
     if base == "tracked" and has_base:
-        diff_ns = _run_git(root, ["diff", "--name-status", base_ref])
+        diff_ns = run_git(root, ["diff", "--name-status", base_ref])
         if diff_ns.returncode == 0:
             for line in diff_ns.stdout.splitlines():
                 parts = line.split("\t")
@@ -398,7 +387,7 @@ def repo_git_changes(spec: SourceSpec, base: str = "HEAD") -> dict[str, Any]:
     # 3. Line addition/deletion counts
     numstats: dict[str, tuple[int, int]] = {}
     if has_base:
-        ns_proc = _run_git(root, ["diff", "--numstat", base_ref])
+        ns_proc = run_git(root, ["diff", "--numstat", base_ref])
         if ns_proc.returncode == 0:
             numstats = _parse_numstat(ns_proc.stdout)
 
@@ -463,10 +452,10 @@ def repo_file_line_changes(
         "base": base,
         "base_label": base_label,
     }
-    if not _is_git_repo(root) or not target.is_file():
+    if not is_git_repo(root) or not target.is_file():
         return empty
 
-    in_base = _run_git(root, ["cat-file", "-e", f"{base_ref}:{norm_rel}"]).returncode == 0
+    in_base = run_git(root, ["cat-file", "-e", f"{base_ref}:{norm_rel}"]).returncode == 0
     if not in_base:
         if line_count is None:
             raw = target.read_bytes()
@@ -482,7 +471,7 @@ def repo_file_line_changes(
             "base_label": base_label,
         }
 
-    diff_proc = _run_git(root, ["diff", "--unified=0", "--no-color", base_ref, "--", norm_rel])
+    diff_proc = run_git(root, ["diff", "--unified=0", "--no-color", base_ref, "--", norm_rel])
     if diff_proc.returncode not in (0, 1) or not diff_proc.stdout:
         return empty
 
@@ -529,8 +518,8 @@ def read_repo_diff(spec: SourceSpec, rel_path: str, base: str = "HEAD") -> dict[
     original_binary = False
     original_exists = False
 
-    if _is_git_repo(root):
-        show = _run_git(root, ["show", f"{base_ref}:{norm_rel}"], text=False)
+    if is_git_repo(root):
+        show = run_git(root, ["show", f"{base_ref}:{norm_rel}"], text=False)
         if show.returncode == 0:
             original_exists = True
             original, original_binary, _ = _decode_bytes(show.stdout)
@@ -542,7 +531,7 @@ def read_repo_diff(spec: SourceSpec, rel_path: str, base: str = "HEAD") -> dict[
         modified, modified_binary, _ = _decode_bytes(target.read_bytes())
 
     if not original_exists and not modified_exists:
-        raise VaultError(f"File not found in working tree or {base_label}: {norm_rel}")
+        raise DuskError(f"File not found in working tree or {base_label}: {norm_rel}")
 
     if not original_exists:
         status = "A"
@@ -571,10 +560,10 @@ def repo_revision(repo_root: Path) -> str:
     if not root.is_dir():
         return ""
     hasher = hashlib.sha1()
-    if _is_git_repo(root):
-        head = _run_git(root, ["rev-parse", "HEAD"])
+    if is_git_repo(root):
+        head = run_git(root, ["rev-parse", "HEAD"])
         hasher.update(head.stdout.encode("utf-8", errors="ignore"))
-        status = _run_git(root, ["status", "--porcelain=v1", "-uall"])
+        status = run_git(root, ["status", "--porcelain=v1", "-uall"])
         hasher.update(b"\nSTATUS\n")
         hasher.update(status.stdout.encode("utf-8", errors="ignore"))
         for line in status.stdout.splitlines():

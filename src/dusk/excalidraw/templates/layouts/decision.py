@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram, line_w
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -27,7 +27,7 @@ def _flatten(root: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
     while todo:
         node, depth = todo.pop(0)
         if node["id"] in seen:
-            raise VaultError(
+            raise DuskError(
                 f"decision_tree id {node['id']!r} is used twice; each node has one parent, "
                 "so repeat an outcome under a new id"
             )
@@ -35,7 +35,7 @@ def _flatten(root: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
         out.append((node, depth))
         for answer in node.get("answers", []):
             if "to" not in answer:
-                raise VaultError(f"decision_tree answer {answer.get('label', '')!r} of {node['id']!r} needs a 'to'")
+                raise DuskError(f"decision_tree answer {answer.get('label', '')!r} of {node['id']!r} needs a 'to'")
             todo.append((answer["to"], depth + 1))
     return out
 

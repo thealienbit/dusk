@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram, line_w, text_size
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -29,26 +29,26 @@ def _check_input(
 ) -> None:
     ids = [p["id"] for p in participants]
     if not ids:
-        raise VaultError("sequence_flow needs at least one participant")
+        raise DuskError("sequence_flow needs at least one participant")
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
-        raise VaultError(f"sequence_flow participant ids must be unique; repeated: {repeated}")
+        raise DuskError(f"sequence_flow participant ids must be unique; repeated: {repeated}")
     for n, message in enumerate(messages):
         for end in ("src", "dst"):
             if message[end] not in ids:
-                raise VaultError(
+                raise DuskError(
                     f"sequence_flow message {n} has unknown {end} {message[end]!r}; participants: {ids}"
                 )
     for n, block in enumerate(blocks):
         if not 0 <= block["start"] <= block["end"] < len(messages):
-            raise VaultError(
+            raise DuskError(
                 f"sequence_flow block {n} covers messages {block['start']} to {block['end']}, "
                 f"but messages are numbered 0 to {len(messages) - 1}"
             )
         for other in blocks[:n]:
             first, second = sorted((block, other), key=lambda b: (b["start"], -b["end"]))
             if second["start"] <= first["end"] < second["end"]:
-                raise VaultError(
+                raise DuskError(
                     f"sequence_flow blocks {first['label']!r} and {second['label']!r} partly overlap; "
                     "put one inside the other, or make them separate"
                 )

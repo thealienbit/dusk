@@ -18,10 +18,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from dusk.common.errors import DuskError
+from dusk.common.text import slugify
+from dusk.common.worktrees import create_repo_worktree, discover_local_git_repos, list_repo_branches
 from dusk.constants import APP_NAME, __version__, get_home
-from dusk.core.audit import audit as run_audit
-from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
-from dusk.core.parser import IGNORED_PARTS, LinkIndex, load_pages
+from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
+from dusk.registry import ProjectEntry, Registry, SourceSpec
 from dusk.runtime import (
     StaleFileError,
     active_runtime_worktrees,
@@ -40,16 +42,8 @@ from dusk.runtime import (
     write_manifest_text,
     write_shared_env_text,
 )
-from dusk.core.settings import detect_neovim, load_settings, save_settings
-from dusk.core.vault import VaultError, parse_text, slugify, split_text
-from dusk.core.worktrees import (
-    create_repo_worktree,
-    discover_local_git_repos,
-    list_repo_branches,
-)
-from dusk.excalidraw.reader import load_excalidraw_scene, write_excalidraw_scene
-from dusk.registry import ProjectEntry, Registry, SourceSpec
 from dusk.scaffold import add_area, init_project
+from dusk.settings import detect_neovim, load_settings, save_settings
 from dusk.ui.source_code import (
     list_folder_files,
     list_repo_dir,
@@ -62,12 +56,6 @@ from dusk.ui.source_code import (
     resolve_worktree_spec,
     search_repo_files,
 )
-from dusk.ui.ui_state import (
-    load_global_state,
-    load_project_state,
-    save_global_state,
-    save_project_state,
-)
 from dusk.ui.terminal import (
     TerminalManager,
     delete_agent_session_record,
@@ -75,6 +63,16 @@ from dusk.ui.terminal import (
     rename_agent_session_record,
     vault_revision,
 )
+from dusk.ui.ui_state import (
+    load_global_state,
+    load_project_state,
+    save_global_state,
+    save_project_state,
+)
+from dusk.vault.audit import audit as run_audit
+from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
+from dusk.vault.parser import IGNORED_PARTS, LinkIndex, load_pages
+from dusk.vault.vault import parse_text, split_text
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -135,7 +133,7 @@ def _project_or_404(registry: Registry, slug: str) -> ProjectEntry:
         if not entry.vault_path.is_dir():
             raise HTTPException(status_code=404, detail=f"Vault folder missing for {slug}")
         return entry
-    except VaultError as error:
+    except DuskError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
@@ -262,7 +260,7 @@ def _summarize_project(entry: ProjectEntry) -> dict[str, Any]:
 
     try:
         areas = vault.config().get("zones", {}).get("systems", {}).get("areas", [])
-    except VaultError:
+    except DuskError:
         areas = []
 
     return {
@@ -339,7 +337,7 @@ def create_app(
     def api_put_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:
             updated = save_settings(payload)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         nvim = detect_neovim(str(updated["editor"].get("neovim_binary") or ""))
         return {
@@ -357,7 +355,7 @@ def create_app(
     def api_put_ui_state(section: str, payload: Any = Body(...)) -> dict[str, Any]:
         try:
             return save_global_state(section, payload)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/system/pick-folder")
@@ -407,7 +405,7 @@ def create_app(
             src_name_raw = str(item.get("name") or "").strip() or resolved.name
             try:
                 src_slug = slugify(src_name_raw)
-            except VaultError as error:
+            except DuskError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
             sources_map[src_slug] = resolved
             branch = str(item.get("branch") or "main").strip() or "main"
@@ -436,7 +434,7 @@ def create_app(
             entry = result.project
             for src_slug, branch, remote in branch_overrides:
                 entry = reg.set_source_branch(entry.slug, src_slug, branch, remote=remote)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
         return {
@@ -462,7 +460,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return save_project_state(entry.slug, section, payload)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/dashboard")
@@ -549,7 +547,7 @@ def create_app(
         vault = entry.open_vault()
         try:
             file_path, relative, text = vault.read_page(path)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
         is_excalidraw = relative.endswith(".excalidraw.md") or relative.endswith(".excalidraw")
@@ -574,7 +572,7 @@ def create_app(
         # Pre-resolve every wikilink target appearing on this page for instant UI navigation.
         link_map: dict[str, str | None] = {}
         if current is not None:
-            from dusk.core.parser import WIKILINK
+            from dusk.vault.parser import WIKILINK
 
             link_index = LinkIndex(pages)
             for raw_target in WIKILINK.findall(current.text):
@@ -602,7 +600,7 @@ def create_app(
         vault = entry.open_vault()
         try:
             return vault.search(q, zone=zone or None, limit=limit)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/audit")
@@ -638,7 +636,7 @@ def create_app(
         try:
             file_path, relative = vault.resolve(path)
             scene = load_excalidraw_scene(file_path)
-        except (VaultError, ValueError, OSError) as error:
+        except (DuskError, ValueError, OSError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"path": relative, "scene": scene}
 
@@ -655,7 +653,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="body must include path and scene object")
         try:
             file_path, relative = vault.resolve(raw_path, must_exist=False)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         if not relative.startswith("Excalidraw/") or not (
             relative.endswith(".excalidraw.md") or relative.endswith(".excalidraw")
@@ -681,7 +679,7 @@ def create_app(
             name_slug = slugify(title)
             relative = f"Excalidraw/{name_slug}.excalidraw.md"
             file_path, relative = vault.resolve(relative, must_exist=False)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         if file_path.exists():
             raise HTTPException(status_code=409, detail=f"{relative} already exists")
@@ -714,7 +712,7 @@ def create_app(
             areas: list[str] | None = None
             if payload.get("add_area"):
                 areas = add_area(updated.vault_path, repo_name)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {
             "project": _summarize_project(updated),
@@ -740,7 +738,7 @@ def create_app(
                 branch,
                 remote=str(remote).strip() if remote is not None else None,
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": _summarize_project(updated)}
 
@@ -749,7 +747,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             updated = reg.remove_source(entry.slug, repo_name)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return {"project": _summarize_project(updated), "removed": repo_name}
 
@@ -827,7 +825,7 @@ def create_app(
                 folder=str(payload.get("folder") or ""),
                 remote=spec.remote,
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "repo": repo_name, "worktree": worktree}
 
@@ -844,7 +842,7 @@ def create_app(
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
             data = list_repo_dir(wt_spec.path, dir, include_ignored=include_ignored)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
 
@@ -860,7 +858,7 @@ def create_app(
         spec = _source_or_404(entry, repo_name)
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         items = search_repo_files(wt_spec.path, query=q, limit=max(1, min(limit, 300)))
         return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), "files": items}
@@ -888,7 +886,7 @@ def create_app(
                     line_count=int(data.get("line_count") or 0),
                 )
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return {
             "project": entry.slug,
@@ -910,7 +908,7 @@ def create_app(
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
             data = repo_git_changes(wt_spec, base=base)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
 
@@ -927,7 +925,7 @@ def create_app(
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
             data = read_repo_diff(wt_spec, path, base=base)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         return {"project": entry.slug, "repo": repo_name, "worktree": str(wt_spec.path), **data}
 
@@ -943,7 +941,7 @@ def create_app(
         spec = _source_or_404(entry, repo_name)
         try:
             wt_spec = resolve_worktree_spec(spec, worktree)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         poll_interval = max(0.3, min(interval, 5.0))
 
@@ -988,7 +986,7 @@ def create_app(
                 user_name=payload.get("user_name"),
                 user_email=payload.get("user_email"),
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "git": updated}
 
@@ -997,7 +995,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             res = pull_vault(entry.vault_path)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, **res, "git": vault_git_status(entry.vault_path)}
 
@@ -1008,7 +1006,7 @@ def create_app(
         fetch_sources = bool(payload.get("fetch_sources")) if isinstance(payload, dict) else False
         try:
             res = push_vault(entry, message=message, fetch_sources=fetch_sources)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, **res, "git": vault_git_status(entry.vault_path)}
 
@@ -1019,7 +1017,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return get_runtime_status(entry)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/runtime/externals")
@@ -1034,7 +1032,7 @@ def create_app(
             rows = runtime_externals(
                 entry, service or None, before_restart=before_restart, include_group=include_group
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"externals": rows}
 
@@ -1056,7 +1054,7 @@ def create_app(
                 start_infra=start_infra,
                 replace=_agreed_replacements(payload),
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/projects/{slug}/runtime/down")
@@ -1068,7 +1066,7 @@ def create_app(
         include_infra = bool(payload.get("include_infra", False)) if isinstance(payload, dict) else False
         try:
             return await asyncio.to_thread(runtime_down, entry, include_infra=include_infra)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/projects/{slug}/runtime/services/{service_name}/restart")
@@ -1080,7 +1078,7 @@ def create_app(
             return await asyncio.to_thread(
                 runtime_restart, entry, service_name, replace=_agreed_replacements(payload)
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/projects/{slug}/runtime/services/{service_name}/stop")
@@ -1088,7 +1086,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return await asyncio.to_thread(runtime_stop, entry, service_name)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.post("/api/projects/{slug}/runtime/services/{service_name}/switch")
@@ -1109,7 +1107,7 @@ def create_app(
                 include_group=include_group,
                 replace=_agreed_replacements(payload),
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/runtime/logs/{service_name}")
@@ -1122,7 +1120,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return read_service_logs(entry, service_name, lines=lines, search=search)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/projects/{slug}/runtime/logs/{service_name}/stream")
@@ -1136,7 +1134,7 @@ def create_app(
         try:
             log_file = service_log_path(entry.slug, service_name)
             initial = read_service_logs(entry, service_name, lines=lines)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
         async def event_stream():
@@ -1176,7 +1174,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return read_manifest_text(entry)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.put("/api/projects/{slug}/runtime/manifest")
@@ -1189,7 +1187,7 @@ def create_app(
             write_manifest_text(entry, content, base_hash)
         except StaleFileError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"status": get_runtime_status(entry)}
 
@@ -1198,7 +1196,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             created = init_shared_envs(entry)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "results": created, "status": get_runtime_status(entry)}
 
@@ -1207,7 +1205,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             return read_shared_env_text(entry, env_name)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.put("/api/projects/{slug}/runtime/envs/{env_name}")
@@ -1223,7 +1221,7 @@ def create_app(
             res = write_shared_env_text(entry, env_name, content, str(base_hash) if base_hash else None)
         except StaleFileError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {**res, "status": get_runtime_status(entry)}
 
@@ -1271,7 +1269,7 @@ def create_app(
         entry = _project_or_404(reg, slug)
         try:
             records = terminals.list_session_history(entry, cwd=cwd)
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "sessions": records}
 
@@ -1320,7 +1318,7 @@ def create_app(
                 cols=cols,
                 rows=rows,
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "session": session.public_dict()}
 
@@ -1384,7 +1382,7 @@ def create_app(
             if rel_path:
                 candidate = (wt_spec.path.resolve() / rel_path.lstrip("/")).resolve()
                 if not candidate.is_relative_to(wt_spec.path.resolve()):
-                    raise VaultError("File path escapes worktree root")
+                    raise DuskError("File path escapes worktree root")
                 target_file = candidate
             session, reused = terminals.open_neovim_session(
                 entry,
@@ -1394,7 +1392,7 @@ def create_app(
                 cols=cols,
                 rows=rows,
             )
-        except VaultError as error:
+        except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return {"project": entry.slug, "session": session.public_dict(), "reused": reused}
 
@@ -1413,7 +1411,7 @@ def create_app(
 
         try:
             entry = reg.get(slug)
-        except VaultError:
+        except DuskError:
             await websocket.close(code=1008)
             return
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw import Diagram
 from dusk.excalidraw.checker import check_layout
 from dusk.excalidraw.components import build_page
@@ -76,7 +76,7 @@ def test_values_are_escaped_once(ui: Path) -> None:
 )
 def test_mistakes_are_reported(ui: Path, screen: str, message: str) -> None:
     write(ui, "screens/bad", screen)
-    with pytest.raises(VaultError, match=message):
+    with pytest.raises(DuskError, match=message):
         build_page(ui, "screens/bad")
 
 
@@ -86,20 +86,20 @@ def test_an_id_goes_on_the_first_tag_unless_the_component_uses_it(ui: Path) -> N
     write(ui, "screens/ids", '<use-component name="button" id="save" label="A"/><use-component name="row" id="7"/>')
     assert body(build_page(ui, "screens/ids")) == '<button id="save" class="main">A</button><p>7</p>'
     write(ui, "screens/none", '<use-component name="plain" id="x"/>')
-    with pytest.raises(VaultError, match="no tag to put the id"):
+    with pytest.raises(DuskError, match="no tag to put the id"):
         build_page(ui, "screens/none")
 
 
 def test_a_component_cannot_use_itself(ui: Path) -> None:
     write(ui, "components/a", '<use-component name="b"/>')
     write(ui, "components/b", '<use-component name="a"/>')
-    with pytest.raises(VaultError, match="a -> b -> a"):
+    with pytest.raises(DuskError, match="a -> b -> a"):
         build_page(ui, "components/a")
 
 
 @pytest.mark.parametrize("source", ["orders", "screens/../../x", "/etc/passwd", "screens/a.html"])
 def test_only_the_ui_folder_can_be_read(ui: Path, source: str) -> None:
-    with pytest.raises(VaultError, match="unknown UI source"):
+    with pytest.raises(DuskError, match="unknown UI source"):
         build_page(ui, source)
 
 
@@ -130,5 +130,5 @@ def test_live_html_keeps_css_pixels_takes_arrows_and_is_checked(ui: Path) -> Non
 
 
 def test_live_html_needs_a_ui_folder() -> None:
-    with pytest.raises(VaultError, match="ui_dir"):
+    with pytest.raises(DuskError, match="ui_dir"):
         Diagram().html("a", 0, 0, 10, 10, "screens/a")

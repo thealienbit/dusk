@@ -12,7 +12,7 @@ import string
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.components import build_page
 
 random.seed(42)
@@ -306,7 +306,7 @@ class Diagram:
     def page(self, source: str, values: dict[str, str] | None = None) -> str:
         """Return the HTML page of a screen or component."""
         if self.ui_dir is None:
-            raise VaultError(f"cannot show {source!r}: this Diagram was made without a ui_dir")
+            raise DuskError(f"cannot show {source!r}: this Diagram was made without a ui_dir")
         return build_page(self.ui_dir, source, values)
 
     def place_page(

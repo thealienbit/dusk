@@ -25,13 +25,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from sqlalchemy import delete, func, select, update
+
+from dusk.common.errors import DuskError
+from dusk.common.worktrees import list_repo_worktrees
 from dusk.constants import get_home
-from dusk.core.db import connect, now_iso, transaction
-from dusk.core.parser import IGNORED_PARTS
-from dusk.core.settings import build_neovim_launch, resolve_neovim_binary
-from dusk.core.vault import VaultError
-from dusk.core.worktrees import list_repo_worktrees
+from dusk.db import now_iso, session, transaction
+from dusk.db.models import AgentSession
 from dusk.registry import ProjectEntry
+from dusk.settings import build_neovim_launch, resolve_neovim_binary
+from dusk.vault.parser import IGNORED_PARTS
 
 
 MAX_BUFFER_BYTES = 256 * 1024  # 256 KB replay buffer per terminal tab
@@ -191,7 +194,7 @@ def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -
         if resolved == path or resolved.is_relative_to(path):
             return resolved, label
 
-    raise VaultError(
+    raise DuskError(
         f"Working directory '{requested_cwd}' is not part of project '{entry.slug}' sources, worktrees, or vault"
     )
 
@@ -222,50 +225,53 @@ _AGY_CONVERSATION_RE = re.compile(rf"for conversation ({_UUID})")
 _ANSI_RE = re.compile(rb"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]")
 _LOG_TAIL_BYTES = 512 * 1024
 
-_RECORD_COLUMNS = (
-    "id, project, preset, preset_label, name, cwd, cwd_label, cli_session_id, resumable, "
-    "created_at, last_used_at, is_open, tab_order"
-)
-
-
 def agent_log_path(record_id: str) -> Path:
     """Antigravity writes its log here, so Dusk can read the conversation id back."""
     return get_home() / "agent-logs" / f"{record_id}.log"
 
 
-def _record_dict(row: Any) -> dict[str, Any]:
-    record = dict(row)
-    record["resumable"] = bool(record["resumable"])
-    record["open"] = bool(record.pop("is_open"))
-    return record
+def _record_dict(row: AgentSession) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "project": row.project,
+        "preset": row.preset,
+        "preset_label": row.preset_label,
+        "name": row.name,
+        "cwd": row.cwd,
+        "cwd_label": row.cwd_label,
+        "cli_session_id": row.cli_session_id,
+        "resumable": bool(row.resumable),
+        "created_at": row.created_at,
+        "last_used_at": row.last_used_at,
+        "open": bool(row.is_open),
+        "tab_order": row.tab_order,
+    }
 
 
 def load_session_history(project: str, *, include_shells: bool = False) -> list[dict[str, Any]]:
     """Saved agent sessions for a project, most recently used first."""
-    query = f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE project = ?"
+    query = select(AgentSession).where(AgentSession.project == project)
     if not include_shells:
-        query += " AND preset != 'shell'"
-    with connect() as conn:
-        rows = conn.execute(query + " ORDER BY last_used_at DESC", (project,)).fetchall()
+        query = query.where(AgentSession.preset != "shell")
+    with session() as s:
+        rows = s.scalars(query.order_by(AgentSession.last_used_at.desc())).all()
     return [_record_dict(row) for row in rows]
 
 
 def get_session_record(record_id: str) -> dict[str, Any] | None:
-    with connect() as conn:
-        row = conn.execute(
-            f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE id = ?", (record_id,)
-        ).fetchone()
-    return _record_dict(row) if row else None
+    with session() as s:
+        row = s.get(AgentSession, record_id)
+        return _record_dict(row) if row else None
 
 
 def open_session_records(project: str) -> list[dict[str, Any]]:
     """Records whose tabs are in the agent panel, in tab order."""
-    with connect() as conn:
-        rows = conn.execute(
-            f"SELECT {_RECORD_COLUMNS} FROM agent_sessions WHERE project = ? AND is_open = 1 "
-            "ORDER BY tab_order, created_at",
-            (project,),
-        ).fetchall()
+    with session() as s:
+        rows = s.scalars(
+            select(AgentSession)
+            .where(AgentSession.project == project, AgentSession.is_open)
+            .order_by(AgentSession.tab_order, AgentSession.created_at)
+        ).all()
     return [_record_dict(row) for row in rows]
 
 
@@ -283,45 +289,62 @@ def record_agent_session(
 ) -> dict[str, Any]:
     """Save a session that has a tab open now. A tab reopened from history goes last."""
     now = now_iso()
-    with transaction() as conn:
-        existing = conn.execute(
-            "SELECT is_open, tab_order FROM agent_sessions WHERE id = ?", (record_id,)
-        ).fetchone()
-        if existing and existing["is_open"] and existing["tab_order"] is not None:
-            tab_order = existing["tab_order"]
+    with transaction() as s:
+        existing = s.get(AgentSession, record_id)
+        if existing is not None and existing.is_open and existing.tab_order is not None:
+            tab_order = existing.tab_order
         else:
-            tab_order = conn.execute(
-                "SELECT COALESCE(MAX(tab_order), 0) + 1 FROM agent_sessions "
-                "WHERE project = ? AND is_open = 1",
-                (project,),
-            ).fetchone()[0]
-        if existing:
-            conn.execute(
-                """UPDATE agent_sessions SET
-                       name = CASE WHEN ? != '' THEN ? ELSE name END,
-                       cwd = ?, cwd_label = ?, last_used_at = ?, is_open = 1, tab_order = ?,
-                       cli_session_id = COALESCE(?, cli_session_id),
-                       resumable = CASE WHEN ? IS NOT NULL THEN ? ELSE resumable END
-                   WHERE id = ?""",
-                (
-                    name.strip(), name.strip(), cwd, cwd_label, now, tab_order,
-                    cli_session_id, cli_session_id, int(resumable), record_id,
-                ),
-            )
+            tab_order = (
+                s.scalar(
+                    select(func.max(AgentSession.tab_order)).where(
+                        AgentSession.project == project, AgentSession.is_open
+                    )
+                )
+                or 0
+            ) + 1
+        if existing is not None:
+            if name.strip():
+                existing.name = name.strip()
+            existing.cwd = cwd
+            existing.cwd_label = cwd_label
+            existing.last_used_at = now
+            existing.is_open = True
+            existing.tab_order = tab_order
+            if cli_session_id is not None:
+                existing.cli_session_id = cli_session_id
+                existing.resumable = resumable
         else:
-            conn.execute(
-                f"INSERT INTO agent_sessions ({_RECORD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-                (
-                    record_id, project, preset, preset_label, name.strip(), cwd, cwd_label,
-                    cli_session_id, int(bool(resumable and cli_session_id)), now, now, tab_order,
-                ),
+            s.add(
+                AgentSession(
+                    id=record_id,
+                    project=project,
+                    preset=preset,
+                    preset_label=preset_label,
+                    name=name.strip(),
+                    cwd=cwd,
+                    cwd_label=cwd_label,
+                    cli_session_id=cli_session_id,
+                    resumable=bool(resumable and cli_session_id),
+                    created_at=now,
+                    last_used_at=now,
+                    is_open=True,
+                    tab_order=tab_order,
+                )
             )
+        s.flush()
         # Keep the newest records; never drop one whose tab is open.
-        conn.execute(
-            """DELETE FROM agent_sessions WHERE project = ? AND is_open = 0 AND id NOT IN (
-                   SELECT id FROM agent_sessions WHERE project = ?
-                   ORDER BY last_used_at DESC LIMIT ?)""",
-            (project, project, MAX_SAVED_SESSIONS),
+        newest = (
+            select(AgentSession.id)
+            .where(AgentSession.project == project)
+            .order_by(AgentSession.last_used_at.desc())
+            .limit(MAX_SAVED_SESSIONS)
+        )
+        s.execute(
+            delete(AgentSession).where(
+                AgentSession.project == project,
+                AgentSession.is_open.is_(False),
+                AgentSession.id.not_in(newest),
+            )
         )
     record = get_session_record(record_id)
     assert record is not None
@@ -329,39 +352,42 @@ def record_agent_session(
 
 
 def set_session_open(project: str, record_id: str, is_open: bool) -> bool:
-    with transaction() as conn:
-        cur = conn.execute(
-            "UPDATE agent_sessions SET is_open = ? WHERE id = ? AND project = ?",
-            (int(is_open), record_id, project),
+    with transaction() as s:
+        result = s.execute(
+            update(AgentSession)
+            .where(AgentSession.id == record_id, AgentSession.project == project)
+            .values(is_open=is_open)
         )
-    return cur.rowcount > 0
+    return result.rowcount > 0
 
 
 def set_cli_session_id(record_id: str, cli_session_id: str) -> None:
-    with transaction() as conn:
-        conn.execute(
-            "UPDATE agent_sessions SET cli_session_id = ?, resumable = 1 WHERE id = ?",
-            (cli_session_id, record_id),
+    with transaction() as s:
+        s.execute(
+            update(AgentSession)
+            .where(AgentSession.id == record_id)
+            .values(cli_session_id=cli_session_id, resumable=True)
         )
 
 
 def rename_agent_session_record(project: str, record_id: str, new_name: str) -> dict[str, Any] | None:
-    with transaction() as conn:
-        cur = conn.execute(
-            "UPDATE agent_sessions SET name = ? WHERE id = ? AND project = ?",
-            (new_name.strip(), record_id, project),
+    with transaction() as s:
+        result = s.execute(
+            update(AgentSession)
+            .where(AgentSession.id == record_id, AgentSession.project == project)
+            .values(name=new_name.strip())
         )
-    return get_session_record(record_id) if cur.rowcount else None
+    return get_session_record(record_id) if result.rowcount else None
 
 
 def delete_agent_session_record(project: str, record_id: str) -> bool:
-    with transaction() as conn:
-        cur = conn.execute(
-            "DELETE FROM agent_sessions WHERE id = ? AND project = ?", (record_id, project)
+    with transaction() as s:
+        result = s.execute(
+            delete(AgentSession).where(AgentSession.id == record_id, AgentSession.project == project)
         )
-    if cur.rowcount:
+    if result.rowcount:
         agent_log_path(record_id).unlink(missing_ok=True)
-    return cur.rowcount > 0
+    return result.rowcount > 0
 
 
 def _read_tail(path: Path, limit: int = _LOG_TAIL_BYTES) -> str:
@@ -824,7 +850,7 @@ class TerminalManager:
         if resume_record_id:
             saved = get_session_record(resume_record_id)
             if saved is None or saved["project"] != entry.slug:
-                raise VaultError(f"Saved agent session not found: {resume_record_id}")
+                raise DuskError(f"Saved agent session not found: {resume_record_id}")
 
             # If this saved session is already running in an open tab, reuse it directly
             for existing in self._sessions.values():
@@ -866,10 +892,10 @@ class TerminalManager:
         else:
             preset = PRESETS_BY_ID.get(preset_id)
             if preset is None:
-                raise VaultError(f"Unknown terminal preset: {preset_id}")
+                raise DuskError(f"Unknown terminal preset: {preset_id}")
             binary, base_cmd = _resolve_preset_command(preset)
             if not binary or not base_cmd:
-                raise VaultError(f"CLI for '{preset.label}' is not installed on PATH")
+                raise DuskError(f"CLI for '{preset.label}' is not installed on PATH")
             label = label_override or preset.label
             effective_preset = preset.id
             log_path = None
@@ -945,7 +971,7 @@ class TerminalManager:
         except Exception as exc:
             os.close(master_fd)
             os.close(slave_fd)
-            raise VaultError(f"Failed to launch {label}: {exc}") from exc
+            raise DuskError(f"Failed to launch {label}: {exc}") from exc
         finally:
             try:
                 os.close(slave_fd)

@@ -11,8 +11,11 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
-from dusk.core.db import connect, now_iso, transaction
-from dusk.core.vault import VaultError
+from sqlalchemy import select
+
+from dusk.common.errors import DuskError
+from dusk.db import now_iso, session, transaction
+from dusk.db.models import UiState
 
 MAX_SECTION_BYTES = 256 * 1024
 GLOBAL_SCOPE = ""
@@ -66,33 +69,31 @@ def _validate(
 ) -> dict[str, Any]:
     fields = sections.get(section)
     if fields is None:
-        raise VaultError(f"Unknown UI state section '{section}'")
+        raise DuskError(f"Unknown UI state section '{section}'")
     if not isinstance(value, dict):
-        raise VaultError(f"UI state '{section}' must be an object")
+        raise DuskError(f"UI state '{section}' must be an object")
     for key, item in value.items():
         check = fields.get(key)
         if check is None:
-            raise VaultError(f"Unknown field '{key}' in UI state '{section}'")
+            raise DuskError(f"Unknown field '{key}' in UI state '{section}'")
         if not check(item):
-            raise VaultError(f"Invalid value for '{key}' in UI state '{section}'")
+            raise DuskError(f"Invalid value for '{key}' in UI state '{section}'")
     if len(json.dumps(value)) > MAX_SECTION_BYTES:
-        raise VaultError(f"UI state '{section}' is larger than {MAX_SECTION_BYTES // 1024} KB")
+        raise DuskError(f"UI state '{section}' is larger than {MAX_SECTION_BYTES // 1024} KB")
     return value
 
 
 def _load(scope: str, sections: dict[str, dict[str, Callable[[Any], bool]]]) -> dict[str, Any]:
     """Every known section that is stored and still valid; anything else is ignored."""
-    with connect() as conn:
-        rows = conn.execute(
-            "SELECT section, value FROM ui_state WHERE scope = ?", (scope,)
-        ).fetchall()
+    with session() as s:
+        rows = s.scalars(select(UiState).where(UiState.scope == scope)).all()
     result: dict[str, Any] = {}
     for row in rows:
-        if row["section"] not in sections:
+        if row.section not in sections:
             continue
         try:
-            result[row["section"]] = _validate(sections, row["section"], json.loads(row["value"]))
-        except (VaultError, ValueError):
+            result[row.section] = _validate(sections, row.section, json.loads(row.value))
+        except (DuskError, ValueError):
             pass
     return result
 
@@ -104,11 +105,8 @@ def _save(
     value: Any,
 ) -> dict[str, Any]:
     clean = _validate(sections, section, value)
-    with transaction() as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO ui_state (scope, section, value, updated_at) VALUES (?, ?, ?, ?)",
-            (scope, section, json.dumps(clean), now_iso()),
-        )
+    with transaction() as s:
+        s.merge(UiState(scope=scope, section=section, value=json.dumps(clean), updated_at=now_iso()))
     return clean
 
 

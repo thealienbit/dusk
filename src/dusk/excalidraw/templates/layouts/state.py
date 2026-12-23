@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -25,21 +25,21 @@ INK = "#1e1e1e"
 
 def _cells(states: list[dict[str, Any]], transitions: list[dict[str, Any]], cols: int) -> dict[str, tuple[int, int]]:
     if not states:
-        raise VaultError("state_machine needs at least one state")
+        raise DuskError("state_machine needs at least one state")
     cells: dict[str, tuple[int, int]] = {}
     for n, s in enumerate(states):
         cell = (int(s.get("row", n // max(1, cols))), int(s.get("col", n % max(1, cols))))
         if s["id"] in cells:
-            raise VaultError(f"state_machine state id {s['id']!r} is used twice")
+            raise DuskError(f"state_machine state id {s['id']!r} is used twice")
         if cell in cells.values():
-            raise VaultError(f"state_machine has two states at row {cell[0]}, col {cell[1]}; move {s['id']!r}")
+            raise DuskError(f"state_machine has two states at row {cell[0]}, col {cell[1]}; move {s['id']!r}")
         if s.get("kind", "normal") not in ("start", "normal", "end"):
-            raise VaultError(f"state_machine state {s['id']!r} has kind {s['kind']!r}; use start, normal or end")
+            raise DuskError(f"state_machine state {s['id']!r} has kind {s['kind']!r}; use start, normal or end")
         cells[s["id"]] = cell
     for n, t in enumerate(transitions):
         for end in ("src", "dst"):
             if t[end] not in cells:
-                raise VaultError(f"state_machine transition {n} has unknown {end} {t[end]!r}; states: {list(cells)}")
+                raise DuskError(f"state_machine transition {n} has unknown {end} {t[end]!r}; states: {list(cells)}")
     return cells
 
 

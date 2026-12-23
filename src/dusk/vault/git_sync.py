@@ -9,10 +9,11 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from dusk.core.audit import audit as run_audit
-from dusk.core.parser import CONFIG_PATH, load_config
-from dusk.core.vault import VaultError, write_atomic
+from dusk.common.files import write_atomic
 from dusk.registry import ProjectEntry
+from dusk.vault.audit import audit as run_audit
+from dusk.vault.parser import CONFIG_PATH, load_config
+from dusk.vault.vault import VaultError
 
 
 PUSH_AUTH_ENV = "DUSK_PUSH_AUTHORIZED"

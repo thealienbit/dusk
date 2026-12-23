@@ -1,28 +1,17 @@
-"""Git worktree discovery helper shared across Dusk core, runtime, and UI."""
+"""Git worktrees and branches of source repositories, shared by the registry, runtime and UI."""
 
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError, slugify
+from dusk.common.errors import DuskError
+from dusk.common.git import is_git_repo, run_git
+from dusk.common.text import slugify
 
 
-def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _is_git_repo(repo_root: Path) -> bool:
-    proc = _run_git(repo_root, ["rev-parse", "--is-inside-work-tree"])
-    return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
 def list_repo_worktrees(repo_root: Path) -> list[dict[str, Any]]:
@@ -31,7 +20,7 @@ def list_repo_worktrees(repo_root: Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
 
-    if not _is_git_repo(root):
+    if not is_git_repo(root):
         return [
             {
                 "path": str(root),
@@ -44,10 +33,10 @@ def list_repo_worktrees(repo_root: Path) -> list[dict[str, Any]]:
             }
         ]
 
-    proc = _run_git(root, ["worktree", "list", "--porcelain"])
+    proc = run_git(root, ["worktree", "list", "--porcelain"])
     if proc.returncode != 0 or not proc.stdout.strip():
-        branch_p = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
-        head_p = _run_git(root, ["rev-parse", "--short", "HEAD"])
+        branch_p = run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        head_p = run_git(root, ["rev-parse", "--short", "HEAD"])
         return [
             {
                 "path": str(root),
@@ -135,7 +124,7 @@ def list_repo_worktrees(repo_root: Path) -> list[dict[str, Any]]:
 
 def list_repo_branches(repo_root: Path) -> dict[str, list[str]]:
     """Local and remote-tracking branch names, most recently committed first."""
-    proc = _run_git(
+    proc = run_git(
         repo_root,
         [
             "for-each-ref",
@@ -163,7 +152,7 @@ def _containing_git_dir(path: Path) -> str | None:
     """The git directory of the repository `path` is in, using its nearest existing parent."""
     while not path.is_dir():
         path = path.parent
-    proc = _run_git(path, ["rev-parse", "--absolute-git-dir"])
+    proc = run_git(path, ["rev-parse", "--absolute-git-dir"])
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
@@ -182,54 +171,54 @@ def create_repo_worktree(
     inside the repository's parent folder, outside every git repository there.
     """
     root = repo_root.resolve()
-    if not _is_git_repo(root):
-        raise VaultError(f"'{root.name}' is not a git repository")
+    if not is_git_repo(root):
+        raise DuskError(f"'{root.name}' is not a git repository")
 
     branch = branch.strip()
     if (
         branch.startswith("-")
-        or _run_git(root, ["check-ref-format", f"refs/heads/{branch}"]).returncode != 0
+        or run_git(root, ["check-ref-format", f"refs/heads/{branch}"]).returncode != 0
     ):
-        raise VaultError(f"'{branch}' is not a valid branch name")
+        raise DuskError(f"'{branch}' is not a valid branch name")
 
     folder = (folder or "").strip() or f"../{root.name}-{branch.replace('/', '-')}"
     target = (root / Path(folder).expanduser()).resolve()
     if target == root.parent or not target.is_relative_to(root.parent):
-        raise VaultError(f"The worktree folder must be inside '{root.parent}'")
+        raise DuskError(f"The worktree folder must be inside '{root.parent}'")
     if target.exists():
-        raise VaultError(f"'{target}' already exists")
+        raise DuskError(f"'{target}' already exists")
     if _containing_git_dir(target.parent) != _containing_git_dir(root.parent):
-        raise VaultError(f"'{target}' is inside another git repository or worktree")
+        raise DuskError(f"'{target}' is inside another git repository or worktree")
 
     def ref_exists(ref: str) -> bool:
-        return _run_git(root, ["show-ref", "--verify", "--quiet", ref]).returncode == 0
+        return run_git(root, ["show-ref", "--verify", "--quiet", ref]).returncode == 0
 
     if ref_exists(f"refs/heads/{branch}"):
         for wt in list_repo_worktrees(root):
             if wt["branch"] == branch:
-                raise VaultError(f"Branch '{branch}' is already checked out in '{wt['path']}'")
+                raise DuskError(f"Branch '{branch}' is already checked out in '{wt['path']}'")
         args = [str(target), branch]
     elif ref_exists(f"refs/remotes/{remote}/{branch}"):
         args = ["--track", "-b", branch, str(target), f"{remote}/{branch}"]
     else:
         base = (base or "").strip()
         if not base:
-            raise VaultError(f"Choose a branch to start '{branch}' from")
+            raise DuskError(f"Choose a branch to start '{branch}' from")
         if (
             base.startswith("-")
-            or _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"]).returncode
+            or run_git(root, ["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"]).returncode
             != 0
         ):
-            raise VaultError(f"Cannot start from '{base}': no such branch")
+            raise DuskError(f"Cannot start from '{base}': no such branch")
         args = ["--no-track", "-b", branch, str(target), base]
 
-    proc = _run_git(root, ["worktree", "add", *args])
+    proc = run_git(root, ["worktree", "add", *args])
     # A failing post-checkout hook makes git report an error after the worktree is ready.
     for wt in list_repo_worktrees(root):
         if Path(wt["path"]) == target:
             return wt
     detail = proc.stderr.strip().splitlines()
-    raise VaultError(f"Could not create the worktree: {detail[-1] if detail else 'git failed'}")
+    raise DuskError(f"Could not create the worktree: {detail[-1] if detail else 'git failed'}")
 
 
 def detect_linked_worktree(path: Path) -> Path | None:
@@ -237,7 +226,7 @@ def detect_linked_worktree(path: Path) -> Path | None:
     target = path.expanduser().resolve()
     if not target.is_dir():
         return None
-    proc = _run_git(target, ["rev-parse", "--git-dir", "--git-common-dir"])
+    proc = run_git(target, ["rev-parse", "--git-dir", "--git-common-dir"])
     if proc.returncode != 0:
         return None
     lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
@@ -267,7 +256,7 @@ def ensure_main_repo_source(path: Path) -> None:
     resolved = path.expanduser().resolve()
     main_root = detect_linked_worktree(resolved)
     if main_root is not None:
-        raise VaultError(
+        raise DuskError(
             f"'{resolved}' is a linked git worktree, not the main repository. "
             f"Add the main repository instead: '{main_root}' "
             f"(Dusk discovers all linked worktrees automatically)."
@@ -382,7 +371,7 @@ def discover_local_git_repos(
                     git_dir = Path(e.path)
                     try:
                         repo_slug = slugify(directory.name)
-                    except VaultError:
+                    except DuskError:
                         repo_slug = directory.name.lower()
                     found.append(
                         {

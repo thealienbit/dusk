@@ -9,7 +9,8 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError, content_hash
+from dusk.common.errors import DuskError
+from dusk.common.files import content_hash
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import MANIFEST_REL_PATH, ServiceSpec, load_manifest
 from dusk.runtime.state import check_unchanged, runtime_root, shared_env_path, shared_venv_path
@@ -22,7 +23,7 @@ def _link_target_path(slug: str, target_spec: str) -> Path:
         return shared_env_path(slug, target_spec[4:])
     if target_spec.startswith("venv:"):
         return shared_venv_path(slug, target_spec[5:])
-    raise VaultError(f"Unsupported shared link target: {target_spec!r}")
+    raise DuskError(f"Unsupported shared link target: {target_spec!r}")
 
 
 def _move_aside_command(slug: str, dest: Path, target: Path, target_spec: str) -> str:
@@ -48,25 +49,25 @@ def ensure_service_links(slug: str, service: ServiceSpec, worktree_path: Path) -
         target = _link_target_path(slug, target_spec)
         if not target.exists():
             kind = "shared env file" if target_spec.startswith("env:") else "shared venv"
-            raise VaultError(
+            raise DuskError(
                 f"Missing {kind} '{target}' required by service '{service.name}'. "
                 f"Create it first (e.g. `dusk run env init` or populate {target})."
             )
         dest = (wt_root / rel_dest).resolve() if not (wt_root / rel_dest).is_symlink() else (wt_root / rel_dest)
         # Ensure destination stays inside worktree
         if not dest.parent.resolve().is_relative_to(wt_root) and dest.parent.resolve() != wt_root:
-            raise VaultError(f"Link destination '{rel_dest}' escapes worktree root")
+            raise DuskError(f"Link destination '{rel_dest}' escapes worktree root")
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.is_symlink():
             cur = Path(os.readlink(dest))
             if cur == target:
                 continue
-            raise VaultError(
+            raise DuskError(
                 f"{dest} currently symlinks to {cur}, expected {target}. "
                 f"Fix with: ln -sfn {shlex.quote(str(target))} {shlex.quote(str(dest))}"
             )
         if dest.exists():
-            raise VaultError(
+            raise DuskError(
                 f"{dest} is a real file/dir, not a symlink to shared {target_spec}. "
                 f"Move it aside first: {_move_aside_command(slug, dest, target, target_spec)}"
             )
@@ -93,7 +94,7 @@ def interpolate(
         if kind == "REPO":
             spec = entry.source_configs.get(arg)
             if spec is None:
-                raise VaultError(f"Unknown repo placeholder '${{REPO:{arg}}}'")
+                raise DuskError(f"Unknown repo placeholder '${{REPO:{arg}}}'")
             return str(spec.path.resolve())
         if kind == "WORKTREE":
             return str(worktree)
@@ -139,7 +140,7 @@ def init_shared_envs(entry: ProjectEntry) -> list[dict[str, Any]]:
     """Create missing shared .env files (copying from declared template if present) with chmod 600."""
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+        raise DuskError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
 
     results: list[dict[str, Any]] = []
     for name, spec in manifest.shared_envs.items():

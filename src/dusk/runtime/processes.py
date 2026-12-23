@@ -13,7 +13,7 @@ import urllib.request
 from collections.abc import Callable, Container
 from dataclasses import dataclass
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.runtime.state import append_log, runtime_root, service_log_path, service_pid_path
 
 START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
@@ -34,7 +34,7 @@ def wait_port(port: int, timeout: int, label: str) -> None:
         if port_open(port):
             return
         time.sleep(0.5)
-    raise VaultError(f"{label} did not open port :{port} within {timeout}s")
+    raise DuskError(f"{label} did not open port :{port} within {timeout}s")
 
 
 def http_answers(url: str) -> bool:
@@ -77,7 +77,7 @@ def process_table() -> dict[int, Proc]:
         )
         out, _ = ps.communicate()
     except OSError as exc:
-        raise VaultError(f"Could not list processes with ps: {exc}") from exc
+        raise DuskError(f"Could not list processes with ps: {exc}") from exc
 
     table: dict[int, Proc] = {}
     for line in out.splitlines():
@@ -96,7 +96,7 @@ def process_table() -> dict[int, Proc]:
     table.pop(ps.pid, None)
     # An empty table would read as "everything has stopped", so never return one.
     if not table:
-        raise VaultError("Could not list processes: ps returned nothing usable")
+        raise DuskError("Could not list processes: ps returned nothing usable")
     return table
 
 

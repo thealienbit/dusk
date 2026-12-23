@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from dusk.core.vault import Vault, VaultError
+from dusk.common.errors import DuskError
 from dusk.registry import Registry
 from dusk.scaffold import init_project
+from dusk.vault.vault import Vault
 
 TODAY = dt.date(2026, 10, 6)
 
@@ -65,20 +66,20 @@ def test_create_strips_dates_from_titles_and_enforces_destinations(vault: Vault)
         ("system", "systems/platform/workflows/deeper/page.md", "systems/<area>"),
     ]
     for ptype, path, pattern in bad_cases:
-        with pytest.raises(VaultError, match=pattern):
+        with pytest.raises(DuskError, match=pattern):
             vault.create(ptype, "Thing", path=path)
 
-    with pytest.raises(VaultError, match="does not accept type"):
+    with pytest.raises(DuskError, match="does not accept type"):
         vault.create("task", "Thing", path="reference/thing.md")
 
     vault.validate_destination("systems/platform/workflows/ap-invoice.md", "system")
 
-    with pytest.raises(VaultError, match="create the epic first"):
+    with pytest.raises(DuskError, match="create the epic first"):
         vault.create("spec", "Thing", epic="missing-epic")
 
 
 def test_create_rejects_missing_required_and_bad_vocabulary(vault: Vault) -> None:
-    with pytest.raises(VaultError, match="provenance"):
+    with pytest.raises(DuskError, match="provenance"):
         vault.create("decision", "Use one lane", frontmatter={"source_repo": "cross-cutting"})
 
     created = vault.create(
@@ -89,7 +90,7 @@ def test_create_rejects_missing_required_and_bad_vocabulary(vault: Vault) -> Non
     assert created["path"] == "decisions/use-one-lane.md"
 
     vault.create("epic", "Core")
-    with pytest.raises(VaultError, match="status 'doing'"):
+    with pytest.raises(DuskError, match="status 'doing'"):
         vault.create("task", "Bad status", epic="core", frontmatter={"status": "doing"})
 
 
@@ -115,7 +116,7 @@ def test_create_writes_audit_assertions_the_parser_reads_back(vault: Vault) -> N
     assert yaml.safe_load(text.split("---\n")[1])["audit_assertions"] == assertions
 
     frontmatter["audit_assertions"] = [{"kind": "file_contains", "path": "a.py", "pattern": "['\"]x"}]
-    with pytest.raises(VaultError, match="mixes quotes"):
+    with pytest.raises(DuskError, match="mixes quotes"):
         vault.create("system", "Mixed quotes", area="platform", frontmatter=frontmatter)
 
 
@@ -140,7 +141,7 @@ def test_update_ops_atomic_hash_and_append_only_decisions(vault: Vault) -> None:
     assert "- [ ] warning shown" in page
 
     before = page
-    with pytest.raises(VaultError, match="found 0 times"):
+    with pytest.raises(DuskError, match="found 0 times"):
         vault.update(
             path,
             [
@@ -150,7 +151,7 @@ def test_update_ops_atomic_hash_and_append_only_decisions(vault: Vault) -> None:
         )
     assert (vault.root / path).read_text(encoding="utf-8") == before
 
-    with pytest.raises(VaultError, match="changed since it was read"):
+    with pytest.raises(DuskError, match="changed since it was read"):
         vault.update(path, [{"op": "append", "content": "x"}], expected_hash="stale")
 
     dec = vault.create(
@@ -158,7 +159,7 @@ def test_update_ops_atomic_hash_and_append_only_decisions(vault: Vault) -> None:
         "Single truth",
         frontmatter={"source_repo": "cross-cutting", "provenance": "session 1"},
     )["path"]
-    with pytest.raises(VaultError, match="append-only"):
+    with pytest.raises(DuskError, match="append-only"):
         vault.update(dec, [{"op": "append", "content": "edit"}])
     vault.update(dec, [{"op": "set_frontmatter", "field": "superseded_by", "value": "[[new-dec]]"}])
     dec_text = (vault.root / dec).read_text(encoding="utf-8")
@@ -167,12 +168,12 @@ def test_update_ops_atomic_hash_and_append_only_decisions(vault: Vault) -> None:
 
 def test_pushed_links_archive_freeze_and_commit_verification(vault: Vault, tmp_path: Path) -> None:
     vault.create("epic", "Core")
-    with pytest.raises(VaultError, match="may not link into work/"):
+    with pytest.raises(DuskError, match="may not link into work/"):
         vault.update("reference/overview.md", [{"op": "append", "content": "[[core]]"}])
 
     (vault.root / "archive" / "old").mkdir(parents=True)
     (vault.root / "archive" / "old" / "page.md").write_text("# Old\n", encoding="utf-8")
-    with pytest.raises(VaultError, match="frozen"):
+    with pytest.raises(DuskError, match="frozen"):
         vault.update("archive/old/page.md", [{"op": "append", "content": "x"}])
 
     source = tmp_path / "sample-repo"
@@ -189,7 +190,7 @@ def test_pushed_links_archive_freeze_and_commit_verification(vault: Vault, tmp_p
         "Sample lookup",
         frontmatter={"source_repo": "sample", "source_paths": ["README.md"], "last_validated_commit": ""},
     )["path"]
-    with pytest.raises(VaultError, match="is not a commit"):
+    with pytest.raises(DuskError, match="is not a commit"):
         vault.update(ref, [{"op": "set_frontmatter", "field": "last_validated_commit", "value": "deadbeef"}])
     assert vault.update(ref, [{"op": "set_frontmatter", "field": "last_validated_commit", "value": rev}])["changed"]
 
@@ -199,7 +200,7 @@ def test_move_rewrites_links_and_archives_finished_epic(vault: Vault) -> None:
     note = vault.create("note", "Findings", epic="billing")["path"]
     vault.update(manifest, [{"op": "append", "content": "See [[work/billing/notes/findings#Outcome]]."}])
 
-    with pytest.raises(VaultError, match="finish the epic first"):
+    with pytest.raises(DuskError, match="finish the epic first"):
         vault.move("work/billing", "archive")
 
     vault.update(manifest, [{"op": "set_frontmatter", "field": "status", "value": "done"}])
@@ -223,5 +224,5 @@ def test_read_search_query_links_and_traversal_guard(vault: Vault) -> None:
     assert {"from": manifest, "to": task} in vault.links(task, direction="back")["edges"]
 
     for bad in ("../outside.md", "/etc/passwd", ".git/config"):
-        with pytest.raises(VaultError):
+        with pytest.raises(DuskError):
             vault.read(bad)

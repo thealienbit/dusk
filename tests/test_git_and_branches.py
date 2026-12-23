@@ -6,12 +6,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from dusk.core.audit import audit
-from dusk.core.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
-from dusk.core.vault import SourceSpec, VaultError
+from dusk.common.errors import DuskError
+from dusk.common.git import SourceSpec
 from dusk.registry import Registry
 from dusk.scaffold import init_project
 from dusk.ui.app import create_app
+from dusk.vault.audit import audit
+from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -93,7 +94,7 @@ def test_audit_tracks_configured_branch_ref_while_checkout_is_dirty_feature_bran
     assert findings == []
 
     # Attempting to record the unmerged feature-branch commit as last_validated_commit is refused!
-    with pytest.raises(VaultError, match="not on tracked branch"):
+    with pytest.raises(DuskError, match="not on tracked branch"):
         vault.update(page, [{"op": "set_frontmatter", "field": "last_validated_commit", "value": feat_sha}])
 
     # Now advance origin/main with a real change -> audit detects drift cleanly.

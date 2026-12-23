@@ -1,18 +1,19 @@
-"""Core Vault engine enforcing the _meta/vault.json contract on every read and write."""
+"""Vault engine enforcing the _meta/vault.json contract on every read and write."""
 
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
-import hashlib
 import os
 import re
 import subprocess
-import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
-from dusk.core.parser import (
+from dusk.common.errors import DuskError
+from dusk.common.files import content_hash, write_atomic
+from dusk.common.git import SourceSpec, resolve_tracked_ref
+from dusk.common.text import DATE_PREFIX, slugify
+from dusk.vault.parser import (
     IGNORED_PARTS,
     WIKILINK,
     LinkIndex,
@@ -24,7 +25,6 @@ from dusk.core.parser import (
 )
 
 
-DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}[-_ ]*")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 FOLDER_NAME = re.compile(r"^_?[a-z0-9]+(-[a-z0-9]+)*$")
@@ -34,54 +34,11 @@ TOP_LEVEL_FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):(.*)$")
 EMPTY_ALLOWED = {"last_validated_commit", "source_paths"}
 
 
-class VaultError(Exception):
+class VaultError(DuskError):
     """A request the vault contract refuses. The message says what to do instead."""
 
 
-@dataclasses.dataclass(frozen=True)
-class SourceSpec:
-    """A source repository checkout and the branch shared docs track against."""
-
-    path: Path
-    branch: str = "main"
-    remote: str = "origin"
-
-
-def resolve_tracked_ref(spec: SourceSpec) -> str | None:
-    """Resolve `<remote>/<branch>` if present, falling back to local `<branch>`."""
-    for ref in (
-        f"refs/remotes/{spec.remote}/{spec.branch}",
-        f"refs/heads/{spec.branch}",
-        spec.branch,
-    ):
-        res = subprocess.run(
-            ["git", "-C", str(spec.path), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0:
-            if ref.startswith("refs/remotes/"):
-                return f"{spec.remote}/{spec.branch}"
-            if ref.startswith("refs/heads/"):
-                return spec.branch
-            return ref
-    return None
-
-
 # --- text helpers -----------------------------------------------------------------
-
-
-def content_hash(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-
-
-def slugify(title: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    slug = DATE_PREFIX.sub("", slug)[:80].strip("-")
-    if not slug:
-        raise VaultError(f"cannot derive a file name from {title!r}; give a title with letters")
-    return slug
 
 
 def split_text(text: str) -> tuple[list[str] | None, str]:
@@ -225,18 +182,6 @@ def find_section(lines: list[str], heading_path: str) -> tuple[int, int]:
         )
         start = found + 1
     return found, end
-
-
-def write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
 
 
 def replace_link_targets(text: str, replacement: Callable[[str], str | None]) -> tuple[str, int]:

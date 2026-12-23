@@ -10,12 +10,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
+from dusk.common.files import write_atomic
+from dusk.common.git import SourceSpec
+from dusk.common.text import slugify
+from dusk.common.worktrees import ensure_main_repo_source
 from dusk.constants import get_vaults_dir
-from dusk.core.git_sync import install_pre_push_hook
-from dusk.core.parser import CONFIG_PATH, load_config
-from dusk.core.vault import SourceSpec, VaultError, slugify, write_atomic
-from dusk.core.worktrees import ensure_main_repo_source
 from dusk.registry import ProjectEntry, Registry
+from dusk.vault.git_sync import install_pre_push_hook
+from dusk.vault.parser import CONFIG_PATH, load_config
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -253,7 +256,7 @@ def init_project(
         if isinstance(repo_path, SourceSpec):
             resolved = repo_path.path.expanduser().resolve()
             if not resolved.is_dir():
-                raise VaultError(f"source path does not exist: {resolved}")
+                raise DuskError(f"source path does not exist: {resolved}")
             ensure_main_repo_source(resolved)
             resolved_sources[repo_name] = SourceSpec(
                 path=resolved, branch=repo_path.branch, remote=repo_path.remote
@@ -261,7 +264,7 @@ def init_project(
         else:
             resolved = repo_path.expanduser().resolve()
             if not resolved.is_dir():
-                raise VaultError(f"source path does not exist: {resolved}")
+                raise DuskError(f"source path does not exist: {resolved}")
             ensure_main_repo_source(resolved)
             resolved_sources[repo_name] = SourceSpec(path=resolved, branch="main", remote="origin")
 

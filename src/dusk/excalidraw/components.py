@@ -18,7 +18,7 @@ import html
 import re
 from pathlib import Path
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 
 # Excalidraw lets scripts run inside a live element. This stops them, and anything from the internet.
 _POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'"
@@ -48,7 +48,7 @@ def build_page(ui_dir: Path, source: str, values: dict[str, str] | None = None) 
     """Return the complete HTML page for `screens/<name>` or `components/<name>`."""
     match = _SOURCE.fullmatch(source)
     if match is None:
-        raise VaultError(f"unknown UI source {source!r}; use 'screens/<name>' or 'components/<name>'")
+        raise DuskError(f"unknown UI source {source!r}; use 'screens/<name>' or 'components/<name>'")
     builder = _PageBuilder(ui_dir)
     chain = (match[2],) if match[1] == "components" else ()
     body = builder.build(source, values or {}, "", chain, used_by="the diagram")
@@ -57,7 +57,7 @@ def build_page(ui_dir: Path, source: str, values: dict[str, str] | None = None) 
     page = f"<!doctype html><html><head>{_HEAD}<style>{css}</style></head><body>{body}</body></html>"
     for pattern, problem in _BLOCKED:
         if pattern.search(page):
-            raise VaultError(f"{source} {problem}")
+            raise DuskError(f"{source} {problem}")
     return page
 
 
@@ -81,7 +81,7 @@ class _PageBuilder:
         if own_id is not None:
             body, added = _FIRST_TAG.subn(lambda tag: f'{tag[0]} id="{html.escape(own_id)}"', body, count=1)
             if not added:
-                raise VaultError(f"{source} starts with text, so it has no tag to put the id {own_id!r} on")
+                raise DuskError(f"{source} starts with text, so it has no tag to put the id {own_id!r} on")
         # Added after the components inside it, so that a page can override the styles of its parts.
         self.styles += [css for css in own_styles if css not in self.styles]
         return body
@@ -90,7 +90,7 @@ class _PageBuilder:
         path = self.ui_dir / f"{source}.html"
         if not path.is_file():
             known = sorted(p.stem for p in path.parent.glob("*.html"))
-            raise VaultError(f"{used_by} uses {source}, but {path} does not exist; found: {', '.join(known) or 'none'}")
+            raise DuskError(f"{used_by} uses {source}, but {path} does not exist; found: {', '.join(known) or 'none'}")
         return _COMMENT.sub("", path.read_text(encoding="utf-8"))
 
     def _expand(self, text: str, chain: tuple[str, ...], where: str) -> str:
@@ -102,7 +102,7 @@ class _PageBuilder:
             closes = tag[1] is None
             if depth == 0:
                 if closes:
-                    raise VaultError(f"{where} has a </use-component> without an opening tag")
+                    raise DuskError(f"{where} has a </use-component> without an opening tag")
                 out.append(text[done : tag.start()])
                 done = tag.end()
                 if tag[1].rstrip().endswith("/"):
@@ -117,16 +117,16 @@ class _PageBuilder:
             elif not tag[1].rstrip().endswith("/"):
                 depth += 1
         if depth:
-            raise VaultError(f"{where} has a <use-component> that is never closed")
+            raise DuskError(f"{where} has a <use-component> that is never closed")
         return "".join(out) + text[done:]
 
     def _component(self, attributes: str, inner: str, chain: tuple[str, ...], where: str) -> str:
         values = _attributes(attributes, where)
         name = values.pop("name", "")
         if not _SOURCE.fullmatch(f"components/{name}"):
-            raise VaultError(f"{where} has a <use-component> without a valid name: {name!r}")
+            raise DuskError(f"{where} has a <use-component> without a valid name: {name!r}")
         if name in chain:
-            raise VaultError(f"component {name} uses itself: {' -> '.join((*chain, name))}")
+            raise DuskError(f"component {name} uses itself: {' -> '.join((*chain, name))}")
         content = self._expand(inner, chain, where).strip()
         return self.build(f"components/{name}", values, content, (*chain, name), used_by=where)
 
@@ -136,11 +136,11 @@ def _attributes(text: str, where: str) -> dict[str, str]:
     for name, double, single in _ATTRIBUTE.findall(text):
         if name in values:
             hint = "; name picks the component, so call its placeholder something else" if name == "name" else ""
-            raise VaultError(f"{where} has a <use-component> with {name} twice{hint}")
+            raise DuskError(f"{where} has a <use-component> with {name} twice{hint}")
         values[name] = html.unescape(double or single)
     rest = _ATTRIBUTE.sub("", text).strip()
     if rest:
-        raise VaultError(f'{where} has a <use-component> with an attribute not written as name="value": {rest}')
+        raise DuskError(f'{where} has a <use-component> with an attribute not written as name="value": {rest}')
     return values
 
 
@@ -149,9 +149,9 @@ def _fill(text: str, values: dict[str, str], content: str, where: str) -> str:
     names = {match[1] for match in _PLACEHOLDER.finditer(text)}
     unknown = sorted(set(values) - (names - {"content"}))
     if unknown:
-        raise VaultError(f"{where} has no placeholder for {', '.join(unknown)}")
+        raise DuskError(f"{where} has no placeholder for {', '.join(unknown)}")
     if content and "content" not in names:
-        raise VaultError(f"{where} is given HTML between its tags, but has no {{{{content}}}} placeholder")
+        raise DuskError(f"{where} is given HTML between its tags, but has no {{{{content}}}} placeholder")
 
     def value(match: re.Match[str]) -> str:
         name, default = match[1], match[2]
@@ -160,7 +160,7 @@ def _fill(text: str, values: dict[str, str], content: str, where: str) -> str:
         if name in values:
             return html.escape(str(values[name]))
         if default is None:
-            raise VaultError(f"{where} needs a value for {name}; or give it a default: {{{{{name}|text}}}}")
+            raise DuskError(f"{where} needs a value for {name}; or give it a default: {{{{{name}|text}}}}")
         return html.escape(default)
 
     return _PLACEHOLDER.sub(value, text)

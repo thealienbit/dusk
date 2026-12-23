@@ -5,8 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from dusk.core.vault import VaultError
-from dusk.core.worktrees import list_repo_worktrees
+from dusk.common.errors import DuskError
+from dusk.common.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import ServiceSpec
 from dusk.runtime.state import load_state, save_state
@@ -15,7 +15,7 @@ from dusk.runtime.state import load_state, save_state
 def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = None) -> Path:
     spec = entry.source_configs.get(source_name)
     if spec is None or not spec.path.is_dir():
-        raise VaultError(f"Source repository '{source_name}' is not linked or missing on disk")
+        raise DuskError(f"Source repository '{source_name}' is not linked or missing on disk")
     root = spec.path.resolve()
     if not arg:
         return root
@@ -26,7 +26,7 @@ def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = No
         resolved = candidate.resolve()
         if any(Path(w["path"]).resolve() == resolved for w in worktrees):
             return resolved
-        raise VaultError(f"'{arg}' is not a registered git worktree of '{source_name}'")
+        raise DuskError(f"'{arg}' is not a registered git worktree of '{source_name}'")
 
     key = arg.strip()
     for wt in worktrees:
@@ -41,7 +41,7 @@ def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = No
     available = ", ".join(
         f"{w.get('branch') or w.get('name')} ({w.get('name')})" for w in worktrees
     )
-    raise VaultError(f"No worktree of '{source_name}' matches '{arg}'. Available: {available}")
+    raise DuskError(f"No worktree of '{source_name}' matches '{arg}'. Available: {available}")
 
 
 def saved_worktree(entry: ProjectEntry, slug: str, service: ServiceSpec) -> Path:
@@ -50,7 +50,7 @@ def saved_worktree(entry: ProjectEntry, slug: str, service: ServiceSpec) -> Path
     if saved and Path(saved).is_dir():
         try:
             return resolve_worktree(entry, service.source, saved)
-        except VaultError:
+        except DuskError:
             pass
     return resolve_worktree(entry, service.source, None)
 

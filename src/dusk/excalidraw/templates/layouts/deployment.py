@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -34,14 +34,14 @@ def _all_nodes(zones: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _check_input(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
     ids = [n["id"] for n in nodes]
     if not ids:
-        raise VaultError("deployment_map needs at least one node inside its zones")
+        raise DuskError("deployment_map needs at least one node inside its zones")
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
-        raise VaultError(f"deployment_map node ids must be unique; repeated: {repeated}")
+        raise DuskError(f"deployment_map node ids must be unique; repeated: {repeated}")
     for n, edge in enumerate(edges):
         for end in ("src", "dst"):
             if edge[end] not in ids:
-                raise VaultError(
+                raise DuskError(
                     f"deployment_map edge {n} has unknown {end} {edge[end]!r}; edges join nodes, not zones: {ids}"
                 )
 

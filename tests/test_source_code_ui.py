@@ -219,7 +219,7 @@ def test_git_worktrees_discovery_code_review_and_terminal_launch(
         assert matched is not None and matched.slug == "demo"
 
         # 8. Local git repo discovery returns only main repositories (skipping linked worktrees)
-        from dusk.core.worktrees import discover_local_git_repos
+        from dusk.common.worktrees import discover_local_git_repos
 
         discovered = discover_local_git_repos(root=tmp_path, use_cache=False)
         discovered_paths = [Path(r["path"]).resolve() for r in discovered]

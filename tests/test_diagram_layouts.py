@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw import (
     columns_arch,
     decision_tree,
@@ -228,7 +228,7 @@ STATES = [{"id": "a"}, {"id": "b"}]
     ],
 )
 def test_layouts_explain_bad_input(layout: Any, content: dict[str, Any], error: str) -> None:
-    with pytest.raises(VaultError, match=error):
+    with pytest.raises(DuskError, match=error):
         draw(layout, **content)
 
 

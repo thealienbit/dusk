@@ -15,7 +15,7 @@ from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram
 from dusk.excalidraw.templates.building_blocks import draw_label
 
@@ -344,7 +344,7 @@ class _Grid:
                 if total < best.get(new, float("inf")):
                     best[new], came[new] = total, (state, None)
                     heapq.heappush(heap, (total + left_to_go(nx, ny), next(order), total, new))
-        raise VaultError(f"no free path for the arrow from {src!r} to {dst!r}; give the boxes more space")
+        raise DuskError(f"no free path for the arrow from {src!r} to {dst!r}; give the boxes more space")
 
     def _finish(
         self, src: str, dst: str, end: tuple[Any, ...], came: dict[tuple[Any, ...], tuple[Any, ...]]
@@ -526,7 +526,7 @@ def place_and_route(
         place = arrange(factor)
         try:
             routes, problems = _route_all(place, edges, sizes)
-        except VaultError:
+        except DuskError:
             if best is None and factor == GROW[-1]:
                 raise
             continue

@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from dusk.core.audit import audit, build_refresh_queue
+from dusk.vault.audit import audit, build_refresh_queue
 
 TODAY = dt.date.today().isoformat()
 

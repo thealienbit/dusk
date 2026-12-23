@@ -9,8 +9,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
+from dusk.common.files import write_atomic
 from dusk.constants import get_home
-from dusk.core.vault import VaultError, write_atomic
 
 
 DEFAULT_FONT_FAMILY = (
@@ -120,7 +121,7 @@ def save_settings(updates: dict[str, Any], path: Path | None = None) -> dict[str
     if ed["neovim_config_mode"] == "custom_init" and ed["neovim_config_path"]:
         cfg_path = Path(ed["neovim_config_path"]).expanduser().resolve()
         if not cfg_path.exists():
-            raise VaultError(f"Neovim config path does not exist: {cfg_path}")
+            raise DuskError(f"Neovim config path does not exist: {cfg_path}")
         ed["neovim_config_path"] = str(cfg_path)
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -172,7 +173,7 @@ def build_neovim_launch(
     ed = settings.get("editor") or {}
     binary = resolve_neovim_binary(str(ed.get("neovim_binary") or ""))
     if not binary:
-        raise VaultError("Neovim (`nvim`) is not installed or not found on PATH")
+        raise DuskError("Neovim (`nvim`) is not installed or not found on PATH")
 
     mode = str(ed.get("neovim_config_mode") or "default")
     restore_session = bool(ed.get("neovim_restore_session", True))
@@ -188,10 +189,10 @@ def build_neovim_launch(
     elif mode == "custom_init":
         raw_cfg = str(ed.get("neovim_config_path") or "").strip()
         if not raw_cfg:
-            raise VaultError("Neovim config mode is 'custom_init' but no config path is set")
+            raise DuskError("Neovim config mode is 'custom_init' but no config path is set")
         cfg = Path(raw_cfg).expanduser().resolve()
         if not cfg.exists():
-            raise VaultError(f"Neovim config path does not exist: {cfg}")
+            raise DuskError(f"Neovim config path does not exist: {cfg}")
         if cfg.is_dir():
             init_lua = cfg / "init.lua"
             init_vim = cfg / "init.vim"
@@ -200,7 +201,7 @@ def build_neovim_launch(
             elif init_vim.is_file():
                 cmd.extend(["-u", str(init_vim)])
             else:
-                raise VaultError(f"No init.lua or init.vim found inside {cfg}")
+                raise DuskError(f"No init.lua or init.vim found inside {cfg}")
             # If the directory lives under ~/.config/<name>, also set NVIM_APPNAME so plugins/rtp match
             xdg_config = (Path.home() / ".config").resolve()
             if cfg.parent.resolve() == xdg_config:

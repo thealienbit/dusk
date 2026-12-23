@@ -10,11 +10,11 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from dusk.core.parser import load_config
-from dusk.core.vault import VaultError
-from dusk.excalidraw.chrome import find_chrome
+from dusk.common.errors import DuskError
 from dusk.excalidraw.checker import DEFAULT_FS, build_diagram, check_layout
+from dusk.excalidraw.chrome import find_chrome
 from dusk.excalidraw.exlib import Diagram
+from dusk.vault.parser import load_config
 
 
 EXPORT_PADDING = 10  # that Excalidraw adds on each side
@@ -41,9 +41,9 @@ def discover_diagrams(vault_root: Path) -> dict[str, Any]:
         try:
             raw = json.loads(manifest_path.read_text(encoding="utf-8"))
         except ValueError as error:
-            raise VaultError(f"invalid diagrams manifest {manifest_path}: {error}") from error
+            raise DuskError(f"invalid diagrams manifest {manifest_path}: {error}") from error
         if not isinstance(raw, dict):
-            raise VaultError(f"diagrams manifest {manifest_path} must be a JSON object")
+            raise DuskError(f"diagrams manifest {manifest_path} must be a JSON object")
         for name, mods in raw.items():
             if isinstance(mods, list) and all(isinstance(m, str) for m in mods):
                 drawings[name] = mods
@@ -91,7 +91,7 @@ def check_diagrams(
         elif name in info["modules"]:
             targets = {name: [name]}
         else:
-            raise VaultError(
+            raise DuskError(
                 f"unknown diagram or module {name!r}; available drawings: {sorted(info['drawings'])}"
             )
     else:
@@ -128,14 +128,14 @@ def build_diagrams(
         elif name in info["modules"]:
             targets = {name: [name]}
         else:
-            raise VaultError(
+            raise DuskError(
                 f"unknown diagram or module {name!r}; available drawings: {sorted(info['drawings'])}"
             )
     else:
         targets = info["drawings"]
 
     if not targets:
-        raise VaultError(
+        raise DuskError(
             f"no diagrams found in {diagrams_dir}; the diagram_guide MCP tool explains how to write one"
         )
 
@@ -144,7 +144,7 @@ def build_diagrams(
         d = build_diagram(diagrams_dir, mod_list, fs=font_scale)
         problems = check_layout(d)
         if problems:
-            raise VaultError(
+            raise DuskError(
                 f"{drawing_name}: not written due to layout problems: "
                 + ", ".join(f"{p.kind}({p.element}, {p.other})" for p in problems)
             )
@@ -187,7 +187,7 @@ def render_diagram(
     """
     chrome = find_chrome()
     if chrome is None:
-        raise VaultError(
+        raise DuskError(
             "headless Chrome/Chromium not found; install Google Chrome or set CHROME_PATH"
         )
     diagrams_dir, _, _ = diagram_paths(vault_root)
@@ -197,7 +197,7 @@ def render_diagram(
     elif target in info["modules"]:
         mod_list = [target]
     else:
-        raise VaultError(f"unknown diagram or module {target!r}")
+        raise DuskError(f"unknown diagram or module {target!r}")
 
     d = build_diagram(diagrams_dir, mod_list, fs=font_scale)
     problems = [p.to_dict() for p in check_layout(d)]
@@ -234,7 +234,7 @@ def render_diagram(
             check=False,
         )
         if proc.returncode != 0 or not final_out.exists():
-            raise VaultError(f"headless Chrome render failed: {proc.stderr.strip() or proc.stdout.strip()}")
+            raise DuskError(f"headless Chrome render failed: {proc.stderr.strip() or proc.stdout.strip()}")
 
     hint = {}
     if scale < 1:

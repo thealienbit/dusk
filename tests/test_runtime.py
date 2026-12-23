@@ -18,6 +18,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dusk.cli import main as cli_main
+from dusk.common.errors import DuskError
+from dusk.mcp.server import DuskSession, build_server
+from dusk.registry import Registry
 from dusk.runtime import (
     active_runtime_worktrees,
     init_shared_envs,
@@ -38,9 +41,6 @@ from dusk.runtime.envs import ensure_service_links
 from dusk.runtime.processes import port_open
 from dusk.runtime.services import stop_service
 from dusk.runtime.state import service_pid_path
-from dusk.core.vault import VaultError
-from dusk.mcp.server import DuskSession, build_server
-from dusk.registry import Registry
 from dusk.scaffold import init_project
 from dusk.ui.app import create_app
 
@@ -163,7 +163,7 @@ services:
         (wt_v2 / ".env").write_text("REAL_FILE=1\n", encoding="utf-8")
         manifest = load_manifest(entry.vault_path)
         assert manifest is not None
-        with pytest.raises(VaultError, match="is a real file/dir"):
+        with pytest.raises(DuskError, match="is a real file/dir"):
             ensure_service_links(entry.slug, manifest.services["api"], wt_v2)
         (wt_v2 / ".env").unlink()
 
@@ -513,7 +513,7 @@ def test_failed_stop_is_reported_and_can_be_retried(stack: _Stack, monkeypatch: 
     with monkeypatch.context() as patched:
         patched.setattr(os, "kill", lambda *_: None)
         patched.setattr(os, "killpg", lambda *_: None)
-        with pytest.raises(VaultError, match=f"Still running after SIGKILL: pids {pid}"):
+        with pytest.raises(DuskError, match=f"Still running after SIGKILL: pids {pid}"):
             runtime_stop(stack.entry, "w")
     assert stack.leader() == pid
 
@@ -539,7 +539,7 @@ def test_second_command_is_refused_while_one_runs(stack: _Stack):
                 lambda: runtime_switch(stack.entry, "w"),
                 lambda: runtime_up(stack.entry),
             ):
-                with pytest.raises(VaultError, match=rf"running for 'demo': up \(pid {os.getpid()}, started"):
+                with pytest.raises(DuskError, match=rf"running for 'demo': up \(pid {os.getpid()}, started"):
                     command()
             assert runtime_status(stack.entry)["services"][0]["state"] == "DOWN"
             assert read_service_logs(stack.entry, "infra")["exists"]
@@ -560,7 +560,7 @@ def test_lock_covers_other_processes_and_ends_with_them(stack: _Stack):
     )
     try:
         stack.wait_held()
-        with pytest.raises(VaultError, match=rf"up \(pid {other.pid}, started"):
+        with pytest.raises(DuskError, match=rf"up \(pid {other.pid}, started"):
             runtime_down(stack.entry)
     finally:
         other.kill()
@@ -574,7 +574,7 @@ def test_lock_covers_other_processes_and_ends_with_them(stack: _Stack):
 
 def test_lock_is_released_after_a_failed_command(stack: _Stack):
     stack.up({"w": "exec sleep 300"})
-    with pytest.raises(VaultError, match="Unknown service"):
+    with pytest.raises(DuskError, match="Unknown service"):
         runtime_stop(stack.entry, "nope")
 
     runtime_stop(stack.entry, "w")
@@ -601,11 +601,11 @@ def test_a_process_dusk_did_not_start_is_external_even_if_it_matches(stack: _Sta
     assert active_runtime_worktrees(stack.entry) == {}
 
     assert runtime_up(stack.entry)["services"][0]["action"] == "skipped_external"
-    with pytest.raises(VaultError, match=f"left as it is: port {port} is used by"):
+    with pytest.raises(DuskError, match=f"left as it is: port {port} is used by"):
         runtime_restart(stack.entry, "api")
-    with pytest.raises(VaultError, match=f"left as it is: port {port} is used by"):
+    with pytest.raises(DuskError, match=f"left as it is: port {port} is used by"):
         runtime_switch(stack.entry, "api")
-    with pytest.raises(VaultError, match=f"Left alone: port {port}"):
+    with pytest.raises(DuskError, match=f"Left alone: port {port}"):
         runtime_stop(stack.entry, "api")
     assert runtime_down(stack.entry)["services"][0]["action"] == "left_external"
     assert _running(pid)
@@ -635,7 +635,7 @@ def test_approval_does_not_cover_a_different_process(stack: _Stack):
     reused_pid = [{**agreed[0], "started": agreed[0]["started"] - 60}]
     for replace in (other_pid, reused_pid):
         assert runtime_up(stack.entry, replace={"api": replace})["services"][0]["action"] == "skipped_external"
-        with pytest.raises(VaultError, match="left as it is"):
+        with pytest.raises(DuskError, match="left as it is"):
             runtime_restart(stack.entry, "api", replace={"api": replace})
     assert _running(pid)
 
@@ -674,7 +674,7 @@ def test_worker_started_outside_dusk(stack: _Stack):
     outside = stack.outside(sys.executable, "graceful.py", "0", f"worker-{os.getpid()}")
 
     assert runtime_status(stack.entry)["services"][0]["state"] == "external"
-    with pytest.raises(VaultError, match="Dusk did not start it"):
+    with pytest.raises(DuskError, match="Dusk did not start it"):
         runtime_restart(stack.entry, "w")
     assert _running(outside)
 
@@ -684,7 +684,7 @@ def test_worker_started_outside_dusk(stack: _Stack):
     # A second copy started by hand must not cost the user the one Dusk runs.
     ours = stack.wait_ready()
     outside = stack.outside(sys.executable, "graceful.py", "0", f"worker-{os.getpid()}")
-    with pytest.raises(VaultError, match="left as it is"):
+    with pytest.raises(DuskError, match="left as it is"):
         runtime_restart(stack.entry, "w")
     assert _running(ours) and _running(outside)
     runtime_down(stack.entry)
@@ -719,7 +719,7 @@ def test_container_ports_are_never_offered(stack: _Stack, tmp_path: Path, monkey
     row = runtime_externals(stack.entry)[0]
     assert row["container"] == "auth-adminer" and not row["stoppable"]
     assert "docker stop auth-adminer" in row["reason"]
-    with pytest.raises(VaultError, match="auth-adminer"):
+    with pytest.raises(DuskError, match="auth-adminer"):
         runtime_restart(stack.entry, "api", replace={"api": row["processes"]})
     assert _running(pid)
 
@@ -870,7 +870,7 @@ def test_the_error_quotes_only_this_run(stack: _Stack):
     assert "old failure" in runtime_up(stack.entry)["services"][0]["reason"]
 
     stack.write_manifest(w={"command": "kill -9 $$", "start_grace": 2})
-    with pytest.raises(VaultError) as error:
+    with pytest.raises(DuskError) as error:
         runtime_restart(stack.entry, "w")
 
     assert "w was killed by SIGKILL" in str(error.value)
@@ -898,7 +898,7 @@ def test_a_service_must_be_listed_below_what_it_depends_on(stack: _Stack):
     ]
     assert cli_main(["run", "validate", "-p", "demo"]) == 1
     assert runtime_status(stack.entry)["errors"] == _errors(stack)
-    with pytest.raises(VaultError, match="Move 'api' above 'web'"):
+    with pytest.raises(DuskError, match="Move 'api' above 'web'"):
         runtime_up(stack.entry)
 
     stack.write_manifest(infra=infra, api=_SLEEP, web={**_SLEEP, "depends_on": ["api", "db"]})
@@ -925,9 +925,9 @@ def test_a_bad_manifest_blocks_starting_but_never_stopping(stack: _Stack):
     stack.pids.update(pids)
     stack.write_manifest(web={**_SLEEP, "depends_on": ["api"]}, api=_SLEEP)
 
-    with pytest.raises(VaultError, match="Invalid runtime manifest"):
+    with pytest.raises(DuskError, match="Invalid runtime manifest"):
         runtime_restart(stack.entry, "api")
-    with pytest.raises(VaultError, match="Invalid runtime manifest"):
+    with pytest.raises(DuskError, match="Invalid runtime manifest"):
         runtime_switch(stack.entry, "api")
     assert all(_running(pid) for pid in pids)
 
@@ -955,7 +955,7 @@ def test_up_service_brings_what_it_depends_on(stack: _Stack):
 
     assert len(runtime_up(stack.entry)["infra"]) == 3
     runtime_down(stack.entry)
-    with pytest.raises(VaultError, match="Unknown service 'nope'"):
+    with pytest.raises(DuskError, match="Unknown service 'nope'"):
         runtime_up(stack.entry, services=["nope"])
     assert cli_main(["run", "up", "--no-deps", "-p", "demo"]) == 1
 
@@ -1103,7 +1103,7 @@ def test_a_service_that_takes_too_long_is_stopped(stack: _Stack, optional: bool)
 def test_restart_stops_a_service_that_takes_too_long(stack: _Stack):
     stack.write_manifest(api={**_SLEEP, "port": _find_free_port(), "start_timeout": 1})
 
-    with pytest.raises(VaultError, match="so Dusk stopped it"):
+    with pytest.raises(DuskError, match="so Dusk stopped it"):
         runtime_restart(stack.entry, "api")
 
     assert runtime_status(stack.entry)["services"][0]["state"] == "DOWN"
@@ -1146,7 +1146,7 @@ def test_a_failed_worker_fails_a_group_switch(stack: _Stack):
         web={**_SLEEP, "switch_group": "all"},
     )
 
-    with pytest.raises(VaultError, match="w exited with code 3"):
+    with pytest.raises(DuskError, match="w exited with code 3"):
         runtime_switch(stack.entry, "web", include_group=True)
     runtime_down(stack.entry)
 
@@ -1173,7 +1173,7 @@ def test_env_file_is_refused_with_the_link_to_use(stack: _Stack):
         f'services.web: env_file is no longer supported. {link}{{frontend/ui/.env.local: "env:web.env.local"}}',
         "services.linked: env_file is no longer supported. Remove it; 'links' already provides the file.",
     ]
-    with pytest.raises(VaultError, match="env_file is no longer supported"):
+    with pytest.raises(DuskError, match="env_file is no longer supported"):
         runtime_up(stack.entry)
     runtime_down(stack.entry)
     assert not _running(pid)
@@ -1312,7 +1312,7 @@ def test_a_stale_pid_file_is_not_a_lost_service(stack: _Stack):
     os.utime(pid_file, (long_ago, long_ago))  # recorded before this process started, so the PID was reused
 
     assert runtime_status(stack.entry)["warnings"] == []
-    with pytest.raises(VaultError, match="Unknown service 'old'. Available: web"):
+    with pytest.raises(DuskError, match="Unknown service 'old'. Available: web"):
         runtime_stop(stack.entry, "old")
     runtime_down(stack.entry)
     assert _running(outside)

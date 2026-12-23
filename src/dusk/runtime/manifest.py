@@ -9,7 +9,8 @@ from typing import Any
 
 import yaml
 
-from dusk.core.vault import VaultError, content_hash, write_atomic
+from dusk.common.errors import DuskError
+from dusk.common.files import content_hash, write_atomic
 from dusk.registry import ProjectEntry
 from dusk.runtime.state import check_unchanged, safe_name
 
@@ -142,7 +143,7 @@ def _as_optional_int(val: Any, field_name: str) -> int | None:
     try:
         return int(val)
     except (TypeError, ValueError) as exc:
-        raise VaultError(f"Manifest field '{field_name}' must be an integer, got {val!r}") from exc
+        raise DuskError(f"Manifest field '{field_name}' must be an integer, got {val!r}") from exc
 
 
 def load_manifest(vault_path: Path) -> RuntimeManifest | None:
@@ -153,7 +154,7 @@ def load_manifest(vault_path: Path) -> RuntimeManifest | None:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise VaultError(f"Failed to read {MANIFEST_REL_PATH}: {exc}") from exc
+        raise DuskError(f"Failed to read {MANIFEST_REL_PATH}: {exc}") from exc
     return parse_manifest(text, path)
 
 
@@ -161,7 +162,7 @@ def read_manifest_text(entry: ProjectEntry) -> dict[str, Any]:
     """The manifest as text, for an editor. Works for a broken one too."""
     path = manifest_path(entry.vault_path)
     if not path.is_file():
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+        raise DuskError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
     content = path.read_text(encoding="utf-8")
     return {"name": path.name, "path": str(path), "content": content, "hash": content_hash(content)}
 
@@ -172,7 +173,7 @@ def write_manifest_text(entry: ProjectEntry, content: str, base_hash: str) -> No
     check_unchanged(path, base_hash)
     errors = validate_manifest(entry, parse_manifest(content, path))
     if errors:
-        raise VaultError("\n".join(errors))
+        raise DuskError("\n".join(errors))
     target = path.resolve()
     mode = stat.S_IMODE(target.stat().st_mode) if target.is_file() else 0o644
     write_atomic(target, content)
@@ -188,7 +189,7 @@ def _yaml_problem(exc: yaml.YAMLError) -> str:
 def _mapping(parent: dict[str, Any], key: str, label: str) -> dict[Any, Any]:
     value = parent.get(key) or {}
     if not isinstance(value, dict):
-        raise VaultError(f"'{label}' in runtime.yaml must be a mapping")
+        raise DuskError(f"'{label}' in runtime.yaml must be a mapping")
     return value
 
 
@@ -197,12 +198,12 @@ def parse_manifest(text: str, path: Path) -> RuntimeManifest:
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise VaultError(f"Failed to parse {MANIFEST_REL_PATH}: {_yaml_problem(exc)}") from exc
+        raise DuskError(f"Failed to parse {MANIFEST_REL_PATH}: {_yaml_problem(exc)}") from exc
 
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
-        raise VaultError(f"{MANIFEST_REL_PATH} must contain a YAML mapping at top level")
+        raise DuskError(f"{MANIFEST_REL_PATH} must contain a YAML mapping at top level")
 
     version = _as_optional_int(raw.get("version", 1), "version") or 1
 
@@ -216,7 +217,7 @@ def parse_manifest(text: str, path: Path) -> RuntimeManifest:
         elif isinstance(cfg, str):
             cfg = {"template": cfg}
         elif not isinstance(cfg, dict):
-            raise VaultError(f"shared.envs.{safe} must be a mapping or template string")
+            raise DuskError(f"shared.envs.{safe} must be a mapping or template string")
         shared_envs[safe] = SharedEnvSpec(
             name=safe,
             template=str(cfg["template"]).strip() if cfg.get("template") else None,
@@ -230,7 +231,7 @@ def parse_manifest(text: str, path: Path) -> RuntimeManifest:
         if cfg is None:
             cfg = {}
         elif not isinstance(cfg, dict):
-            raise VaultError(f"shared.venvs.{safe} must be a mapping")
+            raise DuskError(f"shared.venvs.{safe} must be a mapping")
         shared_venvs[safe] = SharedVenvSpec(
             name=safe,
             python=str(cfg["python"]).strip() if cfg.get("python") else None,
@@ -241,7 +242,7 @@ def parse_manifest(text: str, path: Path) -> RuntimeManifest:
     for name, cfg in _mapping(raw, "infra", "infra").items():
         safe = safe_name(str(name), "infra")
         if not isinstance(cfg, dict) or not cfg.get("start"):
-            raise VaultError(f"infra.{safe} must be a mapping with a 'start' command")
+            raise DuskError(f"infra.{safe} must be a mapping with a 'start' command")
         infra[safe] = InfraSpec(
             name=safe,
             start=str(cfg["start"]),
@@ -258,22 +259,22 @@ def parse_manifest(text: str, path: Path) -> RuntimeManifest:
     for name, cfg in _mapping(raw, "services", "services").items():
         safe = safe_name(str(name), "service")
         if not isinstance(cfg, dict):
-            raise VaultError(f"services.{safe} must be a mapping")
+            raise DuskError(f"services.{safe} must be a mapping")
         source = str(cfg.get("source") or "").strip()
         command = str(cfg.get("command") or "").strip()
         if not source or not command:
-            raise VaultError(f"services.{safe} requires both 'source' and 'command'")
+            raise DuskError(f"services.{safe} requires both 'source' and 'command'")
         raw_links = cfg.get("links") or {}
         if not isinstance(raw_links, dict):
-            raise VaultError(f"services.{safe}.links must be a mapping of dest -> env:<name>|venv:<name>")
+            raise DuskError(f"services.{safe}.links must be a mapping of dest -> env:<name>|venv:<name>")
         raw_env = cfg.get("env") or {}
         if not isinstance(raw_env, dict):
-            raise VaultError(f"services.{safe}.env must be a mapping")
+            raise DuskError(f"services.{safe}.env must be a mapping")
         deps = cfg.get("depends_on") or []
         if isinstance(deps, str):
             deps = [deps]
         elif not isinstance(deps, list):
-            raise VaultError(f"services.{safe}.depends_on must be a list of names")
+            raise DuskError(f"services.{safe}.depends_on must be a list of names")
         start_grace = _as_optional_int(cfg.get("start_grace"), f"services.{safe}.start_grace")
         services[safe] = ServiceSpec(
             name=safe,
@@ -378,10 +379,10 @@ def load_valid_manifest(entry: ProjectEntry) -> RuntimeManifest:
     """The manifest, for commands that start services. Stopping must work with a broken one too."""
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+        raise DuskError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
     errors = validate_manifest(entry, manifest)
     if errors:
-        raise VaultError("Invalid runtime manifest:\n- " + "\n- ".join(errors))
+        raise DuskError("Invalid runtime manifest:\n- " + "\n- ".join(errors))
     return manifest
 
 
@@ -401,7 +402,7 @@ def with_dependencies(manifest: RuntimeManifest, names: list[str]) -> set[str]:
 def switch_targets(manifest: RuntimeManifest, service_name: str, include_group: bool) -> list[ServiceSpec]:
     primary = manifest.services.get(service_name)
     if primary is None:
-        raise VaultError(f"Unknown service '{service_name}'")
+        raise DuskError(f"Unknown service '{service_name}'")
     targets = [primary]
     if include_group and primary.switch_group:
         for svc in manifest.services.values():

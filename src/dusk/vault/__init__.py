@@ -1,6 +1,9 @@
-"""Core stdlib-only vault engine: parser, vault operations, and drift auditor."""
+"""The vault: Markdown pages and their contract, the drift auditor, and vault git sync."""
 
-from dusk.core.parser import (
+from dusk.common.files import content_hash
+from dusk.common.git import SourceSpec
+from dusk.common.text import slugify
+from dusk.vault.parser import (
     CONFIG_PATH,
     WIKILINK,
     LinkIndex,
@@ -14,7 +17,7 @@ from dusk.core.parser import (
     root_strays,
     split_frontmatter,
 )
-from dusk.core.vault import SourceSpec, Vault, VaultError, content_hash, slugify
+from dusk.vault.vault import Vault, VaultError
 
 __all__ = [
     "CONFIG_PATH",

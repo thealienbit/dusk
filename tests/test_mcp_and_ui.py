@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dusk.cli import main as cli_main
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.mcp.server import DuskSession, build_server
 from dusk.registry import Registry
 from dusk.scaffold import init_project
@@ -41,7 +41,7 @@ def test_mcp_stateful_multi_project_session(
 
     session = DuskSession(registry=reg)
     # Operations fail cleanly before select_project.
-    with pytest.raises(VaultError, match="no project selected"):
+    with pytest.raises(DuskError, match="no project selected"):
         session.list()
 
     # Select by repository path.

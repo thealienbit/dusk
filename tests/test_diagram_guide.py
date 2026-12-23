@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw import templates
 from dusk.excalidraw.guide import EXAMPLE_MODULE, EXAMPLE_PRIMITIVES
 from dusk.excalidraw.reader import load_excalidraw_scene
@@ -86,7 +86,7 @@ def test_empty_project_points_to_the_guide(session: DuskSession) -> None:
     session.select_project(project="viz")
     assert "diagram_guide" in session.diagram_list()["hint"]
     assert "diagram_guide" in session.diagram_check()["hint"]
-    with pytest.raises(VaultError, match="diagram_guide"):
+    with pytest.raises(DuskError, match="diagram_guide"):
         session.diagram_build()
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import Diagram, line_w, text_size, wrap
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -26,18 +26,18 @@ MARK = 30.0
 
 def _check_input(periods: list[str], lanes: list[dict[str, Any]], milestones: list[dict[str, Any]]) -> None:
     if not periods:
-        raise VaultError("timeline needs at least one period")
+        raise DuskError("timeline needs at least one period")
     n = len(periods)
     for lane in lanes:
         for item in lane.get("items", []):
             if not 0 <= item["start"] < item["end"] <= n:
-                raise VaultError(
+                raise DuskError(
                     f"timeline item {item.get('text', '')!r} runs from {item['start']} to {item['end']}; "
                     f"start must come before end, and both must be from 0 to {n}, the end of {periods[-1]!r}"
                 )
     for m in milestones:
         if not 0 <= m["at"] <= n:
-            raise VaultError(f"timeline milestone {m.get('text', '')!r} is at {m['at']}; use 0 to {n}")
+            raise DuskError(f"timeline milestone {m.get('text', '')!r} is at {m['at']}; use 0 to {n}")
 
 
 def _stack(spans: list[tuple[float, float]]) -> list[int]:

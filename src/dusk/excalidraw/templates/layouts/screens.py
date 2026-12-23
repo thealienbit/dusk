@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.chrome import Box, PageQuery, measure
 from dusk.excalidraw.exlib import Diagram, _id, text_size
 from dusk.excalidraw.templates.building_blocks import (
@@ -31,7 +31,7 @@ class _Screen:
         self.spec = spec
         self.device = spec.get("device", device)
         if self.device not in DEVICES:
-            raise VaultError(f"ui_screens screen {self.id!r} has device {self.device!r}; use one of {list(DEVICES)}")
+            raise DuskError(f"ui_screens screen {self.id!r} has device {self.device!r}; use one of {list(DEVICES)}")
         self.cell = (int(spec.get("row", cell[0])), int(spec.get("col", cell[1])))
         width, height = DEVICES[self.device]
         self.w, self.h = float(spec.get("w", width)), float(spec.get("h", height))
@@ -42,15 +42,15 @@ class _Screen:
 
 def _read_screens(d: Diagram, specs: list[dict[str, Any]], device: str, cols: int) -> dict[str, _Screen]:
     if not specs:
-        raise VaultError("ui_screens needs at least one screen")
+        raise DuskError("ui_screens needs at least one screen")
     screens: dict[str, _Screen] = {}
     for n, spec in enumerate(specs):
         screen = _Screen(d, spec, device, divmod(n, max(1, cols)))
         if screen.id in screens:
-            raise VaultError(f"ui_screens screen id {screen.id!r} is used twice")
+            raise DuskError(f"ui_screens screen id {screen.id!r} is used twice")
         if any(screen.cell == other.cell for other in screens.values()):
             row, col = screen.cell
-            raise VaultError(f"ui_screens has two screens at row {row}, col {col}; move {screen.id!r}")
+            raise DuskError(f"ui_screens has two screens at row {row}, col {col}; move {screen.id!r}")
         screens[screen.id] = screen
     return screens
 
@@ -61,7 +61,7 @@ def _find_starts(screens: dict[str, _Screen], flows: list[dict[str, Any]]) -> di
     for n, flow in enumerate(flows):
         for end in ("src", "dst"):
             if flow[end] not in screens:
-                raise VaultError(f"ui_screens flow {n} has unknown {end} {flow[end]!r}; screens: {list(screens)}")
+                raise DuskError(f"ui_screens flow {n} has unknown {end} {flow[end]!r}; screens: {list(screens)}")
         if flow.get("from") and flow["from"] not in wanted.setdefault(flow["src"], []):
             wanted[flow["src"]].append(flow["from"])
     wanted = {screen: ids for screen, ids in wanted.items() if ids}
@@ -72,11 +72,11 @@ def _find_starts(screens: dict[str, _Screen], flows: list[dict[str, Any]]) -> di
     for name, boxes in zip(wanted, measure(queries)):
         for element, box in boxes.items():
             if box is None:
-                raise VaultError(f'ui_screens found no element with id="{element}" in screen {name!r}')
+                raise DuskError(f'ui_screens found no element with id="{element}" in screen {name!r}')
             x, y, w, h = box
             screen = screens[name]
             if w <= 0 or h <= 0 or not (0 <= x + w / 2 <= screen.w and 0 <= y + h / 2 <= screen.h):
-                raise VaultError(
+                raise DuskError(
                     f"ui_screens cannot start an arrow at {element!r} in screen {name!r}: it is hidden, or outside "
                     f"the visible {screen.w:g} x {screen.h:g}"
                 )

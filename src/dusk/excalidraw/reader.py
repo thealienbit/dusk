@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import write_atomic
+from dusk.common.files import write_atomic
 
 
 _KEY_STR_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="

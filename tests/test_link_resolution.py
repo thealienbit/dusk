@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dusk.core.parser import Page, link_targets, resolve_link
+from dusk.vault.parser import Page, link_targets, resolve_link
 
 
 def make_page(relative_path: str, text: str = "") -> Page:

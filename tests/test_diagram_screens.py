@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw import ui_screens
 from dusk.excalidraw.checker import DEFAULT_FS, DEFAULT_SP, DEFAULT_SS, check_layout
 from dusk.excalidraw.chrome import PageQuery, find_chrome, measure
@@ -99,7 +99,7 @@ def test_arrows_go_around_screens_and_do_not_touch(tmp_path: Path, spots: Any, s
     ],
 )
 def test_mistakes_are_reported(tmp_path: Path, spots: Any, shown: Any, flows: Any, message: str) -> None:
-    with pytest.raises(VaultError, match=message):
+    with pytest.raises(DuskError, match=message):
         draw(tmp_path, shown, flows, **PHONE)
 
 
@@ -107,7 +107,7 @@ def test_without_chrome_only_from_is_unavailable(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr("dusk.excalidraw.chrome.find_chrome", lambda: None)
     measure.cache_clear()
     draw(tmp_path, [{"id": "a"}, {"id": "b"}], [{"src": "a", "dst": "b"}])
-    with pytest.raises(VaultError, match="needs Google Chrome"):
+    with pytest.raises(DuskError, match="needs Google Chrome"):
         draw(tmp_path, [{"id": "a"}, {"id": "b"}], [{"src": "a", "from": "x", "dst": "b"}])
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.excalidraw.exlib import LINE_H, Diagram, text_size, wrap
 from dusk.excalidraw.templates.building_blocks import (
     LABEL_SIZE,
@@ -15,7 +15,14 @@ from dusk.excalidraw.templates.building_blocks import (
     label_px,
     wrap_label,
 )
-from dusk.excalidraw.templates.routing import Placement, Point, Rect, bounds, draw_routes, place_and_route
+from dusk.excalidraw.templates.routing import (
+    Placement,
+    Point,
+    Rect,
+    bounds,
+    draw_routes,
+    place_and_route,
+)
 
 # What stands at the src and at the dst end.
 RELATION_TYPES = {
@@ -81,7 +88,7 @@ class _Table:
         unknown = sorted(set(field) - {"name", "type", "key"})
         if unknown or not field.get("name"):
             problem = f"unknown {unknown}" if unknown else "no name"
-            raise VaultError(f"er_schema table {self.id!r} has a field with {problem}; use name, type and key: {field}")
+            raise DuskError(f"er_schema table {self.id!r} has a field with {problem}; use name, type and key: {field}")
         return str(field["name"]), str(field.get("key", "")), str(field.get("type", ""))
 
     @staticmethod
@@ -93,14 +100,14 @@ class _Table:
 
 def _read_tables(d: Diagram, specs: list[dict[str, Any]], cols: int, width: float) -> dict[str, _Table]:
     if not specs:
-        raise VaultError("er_schema needs at least one table")
+        raise DuskError("er_schema needs at least one table")
     tables: dict[str, _Table] = {}
     for n, spec in enumerate(specs):
         table = _Table(d, spec, divmod(n, max(1, cols)), width)
         if table.id in tables:
-            raise VaultError(f"er_schema table id {table.id!r} is used twice")
+            raise DuskError(f"er_schema table id {table.id!r} is used twice")
         if any((table.row, table.col) == (other.row, other.col) for other in tables.values()):
-            raise VaultError(f"er_schema has two tables at row {table.row}, col {table.col}; move {table.id!r}")
+            raise DuskError(f"er_schema has two tables at row {table.row}, col {table.col}; move {table.id!r}")
         tables[table.id] = table
     return tables
 
@@ -111,9 +118,9 @@ def _find_end(tables: dict[str, _Table], ref: str, where: str) -> tuple[str, str
         return ref, None
     table, _, field = ref.rpartition(".")
     if table not in tables:
-        raise VaultError(f"{where} {ref!r} is not a table; tables: {list(tables)}")
+        raise DuskError(f"{where} {ref!r} is not a table; tables: {list(tables)}")
     if field not in tables[table].middle:
-        raise VaultError(f"{where} {ref!r}: {table} has no field {field!r}; fields: {list(tables[table].middle)}")
+        raise DuskError(f"{where} {ref!r}: {table} has no field {field!r}; fields: {list(tables[table].middle)}")
     return table, field
 
 
@@ -199,7 +206,7 @@ def er_schema(
         where = f"er_schema relation {n}:"
         ends.append((_find_end(shown, relation["src"], f"{where} src"), _find_end(shown, relation["dst"], f"{where} dst")))
         if relation.get("type") and relation["type"] not in RELATION_TYPES:
-            raise VaultError(f"{where} unknown type {relation['type']!r}; use one of {list(RELATION_TYPES)}")
+            raise DuskError(f"{where} unknown type {relation['type']!r}; use one of {list(RELATION_TYPES)}")
     edges = [{**r, "src": src, "dst": dst} for r, ((src, _), (dst, _)) in zip(relations, ends)]
 
     margin_x = 48.0

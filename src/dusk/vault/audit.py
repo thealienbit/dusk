@@ -15,8 +15,8 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from dusk.core.parser import CONFIG_PATH, LinkIndex, Page, load_config, load_pages, root_strays
-from dusk.core.vault import SourceSpec, resolve_tracked_ref
+from dusk.common.git import SourceSpec, resolve_tracked_ref
+from dusk.vault.parser import CONFIG_PATH, LinkIndex, Page, load_config, load_pages, root_strays
 
 
 AUTO_MARKER_START = "<!-- docs-audit:stale:start -->"

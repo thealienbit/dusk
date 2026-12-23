@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from dusk.core.audit import audit
 from dusk.registry import Registry
 from dusk.scaffold import add_area, init_project
+from dusk.vault.audit import audit
 
 
 def _init_git_repo(path: Path) -> None:

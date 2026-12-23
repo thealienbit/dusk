@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.registry import ProjectEntry
 from dusk.runtime.envs import ensure_service_links, interpolate
 from dusk.runtime.manifest import MANIFEST_REL_PATH, InfraSpec, RuntimeManifest, ServiceSpec
@@ -55,11 +55,11 @@ def start_infra_one(entry: ProjectEntry, inf: InfraSpec) -> dict[str, Any]:
         return {"name": inf.name, "action": "skipped", "reason": f"missing source '{inf.source}'"}
     try:
         if cwd is None:
-            raise VaultError(f"{inf.name} needs source '{inf.source}', which was not found")
+            raise DuskError(f"{inf.name} needs source '{inf.source}', which was not found")
         if not cwd.is_dir():
-            raise VaultError(f"{inf.name} needs directory {cwd}, which does not exist")
+            raise DuskError(f"{inf.name} needs directory {cwd}, which does not exist")
         _run_infra_start(entry.slug, inf, cwd)
-    except VaultError as exc:
+    except DuskError as exc:
         return {"name": inf.name, "action": failed_action(inf), "reason": str(exc)}
     return {"name": inf.name, "action": "started", "port": inf.port}
 
@@ -90,7 +90,7 @@ def _run_infra_start(slug: str, inf: InfraSpec, cwd: Path) -> None:
     if inf.port:
         try:
             wait_port(inf.port, inf.timeout, inf.name)
-        except VaultError as exc:
+        except DuskError as exc:
             raise _start_error(inf.name, str(exc).removeprefix(f"{inf.name} "), log_file, log_start) from None
 
 
@@ -126,14 +126,14 @@ class Launch:
     log_start: int
 
 
-def _start_error(name: str, problem: str, log_file: Path, log_start: int) -> VaultError:
+def _start_error(name: str, problem: str, log_file: Path, log_start: int) -> DuskError:
     """What went wrong, the last lines logged since `log_start`, and where the log is."""
     with log_file.open("rb") as fh:
         size = fh.seek(0, os.SEEK_END)
         fh.seek(max(log_start, size - 8192))
         text = _ANSI_RE.sub("", fh.read().decode("utf-8", errors="replace"))
     tail = [line.strip()[:200] for line in text.splitlines() if line.strip()][-_LOG_TAIL_LINES:]
-    return VaultError("\n  ".join([f"{name} {problem}", *tail, f"Log: {log_file}"]))
+    return DuskError("\n  ".join([f"{name} {problem}", *tail, f"Log: {log_file}"]))
 
 
 def _raise_if_exited(slug: str, launch: Launch) -> None:
@@ -171,7 +171,7 @@ def _wait_until_started(slug: str, launch: Launch) -> None:
                 _, left = stop_managed_processes(slug, svc.name, svc.stop_timeout)
                 if left:
                     pids = ", ".join(map(str, left))
-                    raise VaultError(f"{error}\n  Still running after SIGKILL: pids {pids}")
+                    raise DuskError(f"{error}\n  Still running after SIGKILL: pids {pids}")
                 raise error
             time.sleep(0.5)
 
@@ -198,7 +198,7 @@ def confirm_workers(slug: str, pending: list[Launch], rows: list[dict[str, Any]]
     for launch in pending:
         try:
             _wait_until_started(slug, launch)
-        except VaultError as exc:
+        except DuskError as exc:
             row = next(row for row in rows if row["name"] == launch.svc.name)
             row.update(action=failed_action(launch.svc), reason=str(exc))
 
@@ -219,7 +219,7 @@ def start_service(
     """
     svc = manifest.services.get(service_name)
     if svc is None:
-        raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
+        raise DuskError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
 
     observed = observe(entry, svc)
     if observed.state == "up":
@@ -234,7 +234,7 @@ def start_service(
             if worktree_arg is not None
             else saved_worktree(entry, entry.slug, svc)
         )
-    except VaultError as exc:
+    except DuskError as exc:
         if svc.optional:
             return {"name": svc.name, "action": "skipped_optional", "reason": str(exc)}
         raise
@@ -243,11 +243,11 @@ def start_service(
     if not workdir.is_dir():
         if svc.optional:
             return {"name": svc.name, "action": "skipped_optional", "reason": f"missing workdir {workdir}"}
-        raise VaultError(f"Service '{svc.name}' workdir does not exist: {workdir}")
+        raise DuskError(f"Service '{svc.name}' workdir does not exist: {workdir}")
 
     try:
         linked = ensure_service_links(entry.slug, svc, wt_path)
-    except VaultError as exc:
+    except DuskError as exc:
         if svc.optional:
             return {"name": svc.name, "action": "skipped_optional", "reason": str(exc)}
         raise
@@ -269,7 +269,7 @@ def start_service(
         reason = f"processes from the previous run would not stop: pids {', '.join(map(str, left))}"
         if svc.optional:
             return {"name": svc.name, "action": "skipped_optional", "reason": reason}
-        raise VaultError(f"Service '{svc.name}' not started: {reason}")
+        raise DuskError(f"Service '{svc.name}' not started: {reason}")
 
     rotate_log(log_file)
     if external:
@@ -309,7 +309,7 @@ def start_service(
     else:
         try:
             _wait_until_started(entry.slug, launch)
-        except VaultError as exc:
+        except DuskError as exc:
             if not svc.optional:
                 raise
             return {"name": svc.name, "action": "failed_optional", "pid": proc.pid, "reason": str(exc)}
@@ -329,7 +329,7 @@ def stop_service(entry: ProjectEntry, manifest: RuntimeManifest, service_name: s
     notes: list[str] = []
     if svc is None:
         if not service_processes(entry.slug, service_name, process_table()):
-            raise VaultError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
+            raise DuskError(f"Unknown service '{service_name}'. Available: {', '.join(manifest.services)}")
         # It was removed from the manifest while it ran, and its settings went with it.
         stopped, left = stop_managed_processes(entry.slug, service_name, ServiceSpec.stop_timeout)
         if left:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dusk.core.vault import VaultError
+from dusk.common.errors import DuskError
 from dusk.registry import ProjectEntry
 from dusk.runtime.envs import ensure_service_links
 from dusk.runtime.manifest import (
@@ -53,7 +53,7 @@ def runtime_up(
 
     for name in services or []:
         if name not in manifest.services:
-            raise VaultError(f"Unknown service '{name}'. Available: {', '.join(manifest.services)}")
+            raise DuskError(f"Unknown service '{name}'. Available: {', '.join(manifest.services)}")
     wanted = {*manifest.infra, *manifest.services}
     if services:
         wanted = with_dependencies(manifest, services) if with_deps else set(services)
@@ -87,7 +87,7 @@ def runtime_up(
                 replace=None if reason else (replace or {}).get(name),
                 pending=pending,
             )
-        except VaultError as exc:
+        except DuskError as exc:
             row = {"name": name, "action": failed_action(svc), "reason": str(exc)}
         service_results.append(row)
     confirm_workers(entry.slug, pending, service_results)
@@ -118,7 +118,7 @@ def _missing_dependencies(
 def runtime_down(entry: ProjectEntry, *, include_infra: bool = False) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+        raise DuskError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
 
     service_results: list[dict[str, Any]] = []
     lost = lost_services(entry.slug, manifest.services, process_table())
@@ -148,7 +148,7 @@ def runtime_restart(
     stop_res = stop_service(entry, manifest, service_name)
     start_res = start_service(entry, manifest, service_name, replace=(replace or {}).get(service_name))
     if start_res["action"] == "skipped_external":
-        raise VaultError(f"'{service_name}' was not started: {start_res['reason']}")
+        raise DuskError(f"'{service_name}' was not started: {start_res['reason']}")
     return {"stop": stop_res, "start": start_res, "status": runtime_status(entry)}
 
 
@@ -156,10 +156,10 @@ def runtime_restart(
 def runtime_stop(entry: ProjectEntry, service_name: str) -> dict[str, Any]:
     manifest = load_manifest(entry.vault_path)
     if manifest is None:
-        raise VaultError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
+        raise DuskError(f"No {MANIFEST_REL_PATH} found in project '{entry.slug}'")
     stop_res = stop_service(entry, manifest, service_name)
     if stop_res["action"] in ("stop_failed", "left_external"):
-        raise VaultError(f"Could not stop '{service_name}': {'; '.join(stop_res['notes'])}")
+        raise DuskError(f"Could not stop '{service_name}': {'; '.join(stop_res['notes'])}")
     return {"stop": stop_res, "status": runtime_status(entry)}
 
 
@@ -183,7 +183,7 @@ def runtime_switch(
     for svc in targets:
         workdir = (wt_path / svc.workdir).resolve() if svc.workdir else wt_path
         if not workdir.is_dir():
-            raise VaultError(f"Worktree '{wt_path}' has no directory '{svc.workdir}' for '{svc.name}'")
+            raise DuskError(f"Worktree '{wt_path}' has no directory '{svc.workdir}' for '{svc.name}'")
         ensure_service_links(entry.slug, svc, wt_path)
 
     refuse_unapproved(entry, targets, replace)
@@ -203,7 +203,7 @@ def runtime_switch(
             pending=pending,
         )
         if res["action"] == "skipped_external":
-            raise VaultError(f"'{svc.name}' was not started: {res['reason']}")
+            raise DuskError(f"'{svc.name}' was not started: {res['reason']}")
         switched.append(res)
     confirm_workers(entry.slug, pending, switched)
     _raise_failed(switched)
@@ -219,4 +219,4 @@ def runtime_switch(
 def _raise_failed(rows: list[dict[str, Any]]) -> None:
     failures = [row["reason"] for row in rows if row["action"] == "failed"]
     if failures:
-        raise VaultError("\n".join(failures))
+        raise DuskError("\n".join(failures))

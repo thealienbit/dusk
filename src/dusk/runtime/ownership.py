@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from dusk.common.errors import DuskError
 from dusk.constants import get_home
-from dusk.core.vault import VaultError
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import ServiceSpec, load_manifest, switch_targets, with_dependencies
 from dusk.runtime.processes import (
@@ -244,4 +244,4 @@ def refuse_unapproved(entry: ProjectEntry, services: list[ServiceSpec], replace:
     for svc in services:
         external = observe(entry, svc, table, before_restart=True).external
         if external and not is_approved(external, (replace or {}).get(svc.name)):
-            raise VaultError(f"'{svc.name}' was left as it is: {external['reason']}")
+            raise DuskError(f"'{svc.name}' was left as it is: {external['reason']}")
