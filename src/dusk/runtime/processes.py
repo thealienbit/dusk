@@ -14,7 +14,8 @@ from collections.abc import Callable, Container
 from dataclasses import dataclass
 
 from dusk.common.errors import DuskError
-from dusk.runtime.state import append_log, runtime_root, service_log_path, service_pid_path
+from dusk.runtime import records
+from dusk.runtime.state import append_log, service_log_path
 
 START_TIME_SLACK = 2.0  # seconds; ps reports process start times in whole seconds
 _KILL_WAIT = 3.0  # seconds to wait for processes to disappear after SIGKILL
@@ -49,13 +50,9 @@ def http_answers(url: str) -> bool:
 
 
 def read_pid(slug: str, service_name: str) -> int | None:
-    path = service_pid_path(slug, service_name)
-    if not path.is_file():
-        return None
-    try:
-        return int(path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
+    """The process Dusk started for a service (the leader of its process group), if any."""
+    found = records.read_pid(slug, service_name)
+    return found[0] if found else None
 
 
 @dataclass(frozen=True)
@@ -105,12 +102,11 @@ def service_processes(slug: str, service_name: str, table: dict[int, Proc]) -> s
 
     The group outlives its leader, so this still finds children of a service that crashed.
     """
-    leader = read_pid(slug, service_name)
-    if leader is None or leader <= 1:
+    found = records.read_pid(slug, service_name)
+    if found is None:
         return set()
-    try:
-        recorded = service_pid_path(slug, service_name).stat().st_mtime
-    except OSError:
+    leader, recorded = found
+    if leader <= 1:
         return set()
     # PIDs are reused. If the leader, or the machine (PID 1), started after the PID was
     # recorded, that PID no longer refers to this service.
@@ -129,8 +125,14 @@ def lost_services(slug: str, known: Container[str], table: dict[int, Proc]) -> l
 
     This happens when a service is renamed or removed from the manifest while it runs.
     """
-    names = sorted(path.stem for path in (runtime_root(slug) / "pids").glob("*.pid"))
+    names = records.services_with_pids(slug)
     return [name for name in names if name not in known and service_processes(slug, name, table)]
+
+
+def running_services(slug: str) -> list[str]:
+    """Services Dusk started for a project whose processes are still running."""
+    table = process_table()
+    return [name for name in records.services_with_pids(slug) if service_processes(slug, name, table)]
 
 
 def with_descendants(pids: set[int], table: dict[int, Proc]) -> set[int]:
@@ -210,7 +212,7 @@ def is_same_process(pid: int, started: float, table: dict[int, Proc]) -> bool:
 def stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple[list[int], list[int]]:
     """Stop everything Dusk recorded for a service. Returns (found, still running) PIDs.
 
-    The PID file is removed only once everything is gone, so a failed stop can be retried.
+    The recorded PID is cleared only once everything is gone, so a failed stop can be retried.
     """
     stopped, left = terminate(
         lambda table: service_processes(slug, service_name, table),
@@ -223,5 +225,5 @@ def stop_managed_processes(slug: str, service_name: str, timeout: int) -> tuple[
             f"Stopped '{service_name}' (pids {', '.join(map(str, stopped))})",
         )
     if not left:
-        service_pid_path(slug, service_name).unlink(missing_ok=True)
+        records.clear_pid(slug, service_name)
     return stopped, left

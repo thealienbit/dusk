@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from dusk.common.errors import DuskError
-from dusk.constants import get_home
 from dusk.registry import ProjectEntry
+from dusk.runtime import records
 from dusk.runtime.manifest import ServiceSpec, load_manifest, switch_targets, with_dependencies
 from dusk.runtime.processes import (
     START_TIME_SLACK,
@@ -71,9 +71,7 @@ def _started_by_dusk_for(slug: str, service_name: str, pids: set[int]) -> set[in
 
 def _dusk_service_of(pids: set[int], table: dict[int, Proc]) -> tuple[str, str] | None:
     """The (project, service) whose recorded process group holds one of these PIDs."""
-    for pid_file in (get_home() / "runtime").glob("*/pids/*.pid"):
-        slug, name = pid_file.parent.parent.name, pid_file.stem
-        leader = read_pid(slug, name)
+    for slug, name, leader, _ in records.all_pids():
         in_group = {pid for pid in pids if pid in table and table[pid].pgid == leader}
         if in_group & service_processes(slug, name, table):
             return slug, name

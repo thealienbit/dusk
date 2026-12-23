@@ -9,7 +9,7 @@ from dusk.common.errors import DuskError
 from dusk.common.worktrees import list_repo_worktrees
 from dusk.registry import ProjectEntry
 from dusk.runtime.manifest import ServiceSpec
-from dusk.runtime.state import load_state, save_state
+from dusk.runtime import records
 
 
 def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = None) -> Path:
@@ -45,20 +45,14 @@ def resolve_worktree(entry: ProjectEntry, source_name: str, arg: str | None = No
 
 
 def saved_worktree(entry: ProjectEntry, slug: str, service: ServiceSpec) -> Path:
-    state = load_state(slug)
-    saved = (state.get("worktrees") or {}).get(service.name)
+    """The worktree the service last ran from, else its source's main repository."""
+    saved = records.saved_worktree_path(slug, service.name)
     if saved and Path(saved).is_dir():
         try:
             return resolve_worktree(entry, service.source, saved)
         except DuskError:
             pass
     return resolve_worktree(entry, service.source, None)
-
-
-def record_worktree(slug: str, service_name: str, wt_path: Path) -> None:
-    state = load_state(slug)
-    state.setdefault("worktrees", {})[service_name] = str(wt_path.resolve())
-    save_state(slug, state)
 
 
 def worktree_git_info(wt_path: Path) -> tuple[str | None, int]:

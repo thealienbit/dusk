@@ -41,7 +41,7 @@ from dusk.runtime import (
 from dusk.runtime.envs import ensure_service_links
 from dusk.runtime.processes import port_open
 from dusk.runtime.services import stop_service
-from dusk.runtime.state import service_pid_path
+from dusk.runtime import records
 from dusk.scaffold import init_project
 from dusk.ui.app import create_app
 
@@ -332,7 +332,9 @@ class _Stack:
         (self.entry.vault_path / "go").touch()
 
     def leader(self, name: str = "w") -> int:
-        return int(service_pid_path("demo", name).read_text(encoding="utf-8"))
+        found = records.read_pid("demo", name)
+        assert found is not None, f"no PID recorded for {name}"
+        return found[0]
 
     def log(self, name: str = "w") -> str:
         return service_log_path("demo", name).read_text(encoding="utf-8")
@@ -438,7 +440,7 @@ def test_stop_kills_a_service_that_ignores_sigterm(stack: _Stack):
     runtime_stop(stack.entry, "w")
 
     assert not _running(pid)
-    assert not service_pid_path("demo", "w").exists()
+    assert records.read_pid("demo", "w") is None
 
 
 @pytest.mark.parametrize(
@@ -498,15 +500,13 @@ def test_stop_leaves_a_reused_pid_alone(stack: _Stack):
     runtime_stop(stack.entry, "w")
     stranger = subprocess.Popen(["sleep", "300"], start_new_session=True)
     stack.pids.add(stranger.pid)
-    pid_file = service_pid_path("demo", "w")
-    pid_file.write_text(f"{stranger.pid}\n", encoding="utf-8")
-    an_hour_ago = time.time() - 3600
-    os.utime(pid_file, (an_hour_ago, an_hour_ago))
+    # Recorded an hour ago, before the stranger started: the PID was reused.
+    records.record_pid("demo", "w", stranger.pid, recorded_at=time.time() - 3600)
 
     runtime_stop(stack.entry, "w")
 
     assert _running(stranger.pid)
-    assert not pid_file.exists()
+    assert records.read_pid("demo", "w") is None
 
 
 def test_failed_stop_is_reported_and_can_be_retried(stack: _Stack, monkeypatch: pytest.MonkeyPatch):
@@ -643,13 +643,13 @@ def test_approval_does_not_cover_a_different_process(stack: _Stack):
     assert _running(pid)
 
 
-def test_dusk_recognises_its_service_without_the_pid_file(stack: _Stack):
+def test_dusk_recognises_its_service_without_its_recorded_pid(stack: _Stack):
     port = _find_free_port()
     stack.write_manifest(api=stack.server(port))
     runtime_up(stack.entry)
     pid = stack.leader("api")
     stack.pids.add(pid)
-    service_pid_path("demo", "api").unlink()
+    records.clear_pid("demo", "api")
 
     row = runtime_status(stack.entry)["services"][0]
     assert (row["state"], row["pid"]) == ("up", pid)
@@ -973,7 +973,7 @@ def test_a_service_waits_for_the_worker_it_depends_on(stack: _Stack):
 
     assert worker["action"] == "failed" and "worker exited with code 3" in worker["reason"]
     assert (web["action"], web["reason"]) == ("skipped", "needs worker, which failed")
-    assert not service_pid_path("demo", "web").exists()
+    assert records.read_pid("demo", "web") is None
 
 
 def test_a_group_switches_in_the_order_of_the_file(stack: _Stack):
@@ -1100,7 +1100,7 @@ def test_a_service_that_takes_too_long_is_stopped(stack: _Stack, optional: bool)
     assert "loading" in row["reason"]
     assert result["status"]["services"][0]["state"] == "DOWN"
     assert stack.log("api").count("TERM\n") <= 1
-    assert not service_pid_path("demo", "api").exists()
+    assert records.read_pid("demo", "api") is None
 
 
 def test_restart_stops_a_service_that_takes_too_long(stack: _Stack):
@@ -1309,10 +1309,8 @@ def test_a_renamed_service_is_reported_and_stopped(stack: _Stack, capsys: pytest
 def test_a_stale_pid_file_is_not_a_lost_service(stack: _Stack):
     stack.write_manifest(web=_SLEEP)
     outside = stack.outside("sleep", "300")
-    pid_file = service_pid_path("demo", "old")
-    pid_file.write_text(f"{outside}\n", encoding="utf-8")
-    long_ago = time.time() - 3600
-    os.utime(pid_file, (long_ago, long_ago))  # recorded before this process started, so the PID was reused
+    # Recorded before this process started, so the PID was reused.
+    records.record_pid("demo", "old", outside, recorded_at=time.time() - 3600)
 
     assert runtime_status(stack.entry)["warnings"] == []
     with pytest.raises(DuskError, match="Unknown service 'old'. Available: web"):

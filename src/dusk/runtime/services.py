@@ -27,8 +27,9 @@ from dusk.runtime.processes import (
     wait_port,
     with_descendants,
 )
-from dusk.runtime.state import append_log, rotate_log, service_log_path, service_pid_path
-from dusk.runtime.worktrees import record_worktree, resolve_worktree, saved_worktree
+from dusk.runtime import records
+from dusk.runtime.state import append_log, rotate_log, service_log_path
+from dusk.runtime.worktrees import resolve_worktree, saved_worktree
 
 _LOG_TAIL_LINES = 5  # lines of a service's log to quote when it fails to start
 _INFRA_START_LIMIT = 600  # seconds an infra start command may run; a first image download is slow
@@ -300,8 +301,7 @@ def start_service(
             close_fds=True,
         )
 
-    service_pid_path(entry.slug, svc.name).write_text(f"{proc.pid}\n", encoding="utf-8")
-    record_worktree(entry.slug, svc.name, wt_path)
+    records.record_pid(entry.slug, svc.name, proc.pid, worktree=wt_path, source=svc.source)
 
     launch = Launch(svc, proc, time.monotonic(), log_file, log_start)
     if pending is not None and not (svc.port or svc.health_url):

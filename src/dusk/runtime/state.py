@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import functools
-import json
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,34 +21,9 @@ _LOG_LIMIT = 50 * 1024 * 1024  # bytes; a larger log is set aside when its servi
 
 def runtime_root(slug: str) -> Path:
     root = get_home() / "runtime" / slug
-    for sub in ("env", "venvs", "logs", "pids"):
+    for sub in ("env", "venvs", "logs"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     return root
-
-
-def _state_path(slug: str) -> Path:
-    return runtime_root(slug) / "state.json"
-
-
-def load_state(slug: str) -> dict[str, Any]:
-    path = _state_path(slug)
-    if not path.is_file():
-        return {"worktrees": {}}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.setdefault("worktrees", {})
-            return data
-    except (OSError, json.JSONDecodeError):
-        pass
-    return {"worktrees": {}}
-
-
-def save_state(slug: str, state: dict[str, Any]) -> None:
-    path = _state_path(slug)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
 
 
 @contextmanager
@@ -107,10 +81,6 @@ def shared_venv_path(slug: str, venv_name: str) -> Path:
 
 def service_log_path(slug: str, service_name: str) -> Path:
     return runtime_root(slug) / "logs" / f"{safe_name(service_name, 'log')}.log"
-
-
-def service_pid_path(slug: str, service_name: str) -> Path:
-    return runtime_root(slug) / "pids" / f"{safe_name(service_name, 'pid')}.pid"
 
 
 class StaleFileError(DuskError):

@@ -8,12 +8,14 @@ Local state & secrets (never committed to git, survives deleting any worktree):
         env/        shared .env files (chmod 0600)
         venvs/      optional shared virtualenvs
         logs/       <service>.log, infra.log
-        pids/       <service>.pid
-        state.json  active worktree path per service
         runtime.lock  held while a command changes the runtime
+
+Each service's worktree and the process Dusk started are in Dusk's database
+(`runtime_services`, see records.py).
 
 Modules, lowest first. Each one imports only from those above it:
     state.py      where Dusk keeps a project's local runtime files, and the lock that guards them
+    records.py    each service's worktree and the process Dusk started, in Dusk's database
     manifest.py   reads and checks a project's `_meta/runtime.yaml`
     processes.py  finds the processes of a service and stops them. Also checks ports and health URLs
     ownership.py  who is running a service: Dusk, or something else

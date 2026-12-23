@@ -9,6 +9,7 @@ from dusk.db.models.docs_state import DocsHistoryEntry, DocsState
 from dusk.db.models.meta import Meta
 from dusk.db.models.project import Project, ProjectSource
 from dusk.db.models.project_ui import ProjectUi
+from dusk.db.models.runtime_service import RuntimeService
 from dusk.db.models.runtime_view_state import RuntimeViewState
 
 __all__ = [
@@ -26,5 +27,6 @@ __all__ = [
     "Project",
     "ProjectSource",
     "ProjectUi",
+    "RuntimeService",
     "RuntimeViewState",
 ]

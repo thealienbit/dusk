@@ -141,6 +141,16 @@ def _cmd_projects(args: argparse.Namespace) -> int:
         return 0
 
     if sub == "remove":
+        # Removing a project forgets its services' processes, so Dusk could no longer stop them.
+        from dusk.runtime.processes import running_services
+
+        slug = registry.get(args.project).slug
+        running = running_services(slug)
+        if running:
+            raise DuskError(
+                f"Services of '{slug}' are still running: {', '.join(running)}. "
+                f"Stop them first with `dusk run down -p {slug}`."
+            )
         entry = registry.remove(args.project)
         print(f"Unregistered project {entry.slug} (vault at {entry.vault_path})")
         if args.delete_files and entry.vault_path.exists():
