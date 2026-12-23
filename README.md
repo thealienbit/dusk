@@ -146,8 +146,10 @@ A project can have MCP servers of its own, such as an issue tracker or a databas
 ```bash
 dusk mcp add tickets --url https://mcp.example.com/mcp --header 'Authorization: Bearer ${TICKETS_TOKEN}'
 dusk mcp add database --command 'npx some-db-server' --env 'DATABASE_URL=${DATABASE_URL}' --hide drop_table
+dusk mcp add linear --url https://mcp.linear.app/mcp
 dusk mcp secret TICKETS_TOKEN   # asks for the value
 dusk mcp approve tickets        # shows the settings, then connects
+dusk mcp login linear           # log in again, if a login expired
 dusk mcp list                   # what works, and what needs doing
 dusk mcp check                  # test approved servers and update their tool lists
 ```
@@ -157,12 +159,13 @@ Run these inside a linked repository, or add `-p my-project`. Agent sessions tha
 - **Tool names:** agents see `tickets__search`, for the tool `search` of the server `tickets`.
 - **Sharing:** the list is `_meta/mcp.yaml` in the vault, so `dusk push` shares it. Write secrets there as `${NAME}`.
 - **Secrets:** their values stay on your computer, in `~/.dusk/mcp/<project>.env`.
+- **Logins:** if a server asks for a login, `approve` opens your browser. Each project has its own, saved in `~/.dusk/mcp/oauth.sqlite3`. `dusk mcp logout` deletes it.
 - **Approval:** each person approves a server before agents can use it. If its settings change, for example after `dusk pull`, its tools are off until you approve it again.
 - **Starting:** a server starts when an agent first calls one of its tools, in the folder the agent works in.
 
 If you allow every `dusk` tool in an agent's permissions, that includes these tools.
 
-Servers that need an OAuth login are not supported yet. Resources, prompts and servers that ask you questions are not passed on.
+Some services, such as GitHub and Slack, only accept logins from apps registered with them by hand, which Dusk does not support. Use an access token if the service offers one. Resources, prompts and servers that ask you questions are not passed on.
 
 ## How docs are organised
 

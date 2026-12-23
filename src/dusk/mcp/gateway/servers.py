@@ -1,9 +1,10 @@
-"""A project's MCP servers: their state, and adding, approving, checking and removing them."""
+"""A project's MCP servers: their state, and adding, approving, logging in, checking and removing."""
 
 from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -13,9 +14,10 @@ from dusk.mcp.gateway.manifest import McpServerSpec
 from dusk.registry import ProjectEntry
 
 if TYPE_CHECKING:
-    from dusk.mcp.gateway.store import ServerTools
+    from dusk.mcp.gateway.store import Approval, ServerTools
 
-Status = Literal["ready", "not approved", "changed", "missing secret", "invalid"]
+# With "login needed", agents still see the tools: calls work again as soon as the user logs in.
+Status = Literal["ready", "login needed", "not approved", "changed", "missing secret", "invalid"]
 
 # Agents show the tool as mcp__dusk__<server>__<tool>, and some models refuse longer names.
 _LONGEST_NAME = 64 - len("mcp__dusk__")
@@ -59,6 +61,7 @@ def list_servers(entry: ProjectEntry) -> list[ProjectServer]:
 
     approvals = store.load_approvals(entry.slug)
     known = secrets.read_secrets(entry.slug)
+    status: Status
     for name, spec in listed.servers.items():
         approval = approvals.get(name)
         missing = _missing_secrets(spec, known)
@@ -66,12 +69,15 @@ def list_servers(entry: ProjectEntry) -> list[ProjectServer]:
             todo = " and ".join(f"`dusk mcp secret {secret} -p {entry.slug}`" for secret in missing)
             servers.append(ProjectServer(name, "missing secret", f"run {todo}", spec))
         elif approval is None or approval.fingerprint != spec.fingerprint:
-            status: Status = "changed" if approval else "not approved"
+            status = "changed" if approval else "not approved"
             todo = f"run `dusk mcp approve {name} -p {entry.slug}`"
             servers.append(ProjectServer(name, status, todo, spec))
         else:
             tools, _ = visible_tools(spec, approval.offers.tools)
-            servers.append(ProjectServer(name, "ready", "", spec, tools, approval.offers.instructions))
+            status, todo = "ready", ""
+            if _login_state(entry, spec, known) == "expired":
+                status, todo = "login needed", f"run `dusk mcp login {name} -p {entry.slug}`"
+            servers.append(ProjectServer(name, status, todo, spec, tools, approval.offers.instructions))
     return servers
 
 
@@ -111,8 +117,14 @@ def add_server(entry: ProjectEntry, spec: McpServerSpec) -> list[str]:
 def remove_server(entry: ProjectEntry, name: str) -> None:
     from dusk.mcp.gateway import store
 
+    spec = manifest.load_manifest(entry.vault_path).servers.get(name)
     manifest.remove_server(entry.vault_path, name)
     store.remove_approval(entry.slug, name)
+    known = secrets.read_secrets(entry.slug)
+    if spec is not None and _login_state(entry, spec, known) != "not_authorized":
+        from dusk.mcp.gateway.login import log_out
+
+        asyncio.run(log_out(entry.slug, spec.with_secrets(known)))
 
 
 def find_server(entry: ProjectEntry, name: str) -> McpServerSpec:
@@ -128,11 +140,17 @@ def find_server(entry: ProjectEntry, name: str) -> McpServerSpec:
 def approve(entry: ProjectEntry, spec: McpServerSpec) -> Checked:
     """Connect to a server and, if that works, let agents in this project use it.
 
+    If the server asks for a login, this opens the browser and waits for the user.
     Takes the settings the user saw, so an edit made meanwhile is not approved with them.
     """
     from dusk.mcp.gateway import store
+    from dusk.mcp.gateway.login import LoginNeeded, log_in, run_login
 
-    offers = _connect(entry, spec)
+    try:
+        offers = _connect(entry, spec)
+    except LoginNeeded as needed:
+        run_login(log_in(entry.slug, spec.with_secrets(secrets.read_secrets(entry.slug)), needed.challenge))
+        offers = _connect(entry, spec)
     store.save_approval(entry.slug, spec.name, spec.fingerprint, offers)
     tools, notes = visible_tools(spec, offers.tools)
     return Checked(list(tools), notes)
@@ -142,10 +160,7 @@ def check(entry: ProjectEntry, name: str) -> Checked:
     """Connect to an approved server and save its current tools."""
     from dusk.mcp.gateway import store
 
-    spec = find_server(entry, name)
-    approval = store.load_approvals(entry.slug).get(name)
-    if approval is None or approval.fingerprint != spec.fingerprint:
-        raise DuskError(f"{name} is not approved; run `dusk mcp approve {name} -p {entry.slug}`")
+    spec, approval = _approved(entry, name)
     offers = _connect(entry, spec)
     store.update_tools(entry.slug, name, spec.fingerprint, offers)
     tools, notes = visible_tools(spec, offers.tools)
@@ -157,6 +172,55 @@ def check(entry: ProjectEntry, name: str) -> Checked:
     return Checked(list(tools), notes)
 
 
+def log_in(entry: ProjectEntry, name: str, scopes: Sequence[str] = ()) -> Checked:
+    """Log in to an approved server again: the login expired, needs more scopes, or is to change account."""
+    from dusk.mcp.gateway import login
+
+    spec, _ = _approved(entry, name)
+    challenge = None
+    try:
+        _connect(entry, spec)
+    except login.LoginNeeded as needed:
+        challenge = needed.challenge
+    else:
+        if _login_state(entry, spec, secrets.read_secrets(entry.slug)) == "not_authorized":
+            raise DuskError(f"{name} works without a login")
+    filled = spec.with_secrets(secrets.read_secrets(entry.slug))
+    login.run_login(login.log_in(entry.slug, filled, challenge, scopes))
+    return check(entry, name)
+
+
+def log_out(entry: ProjectEntry, name: str) -> bool:
+    """Delete a server's login and withdraw its approval. Returns whether the service cancelled it too."""
+    from dusk.mcp.gateway import login, store
+
+    spec = find_server(entry, name)
+    known = secrets.read_secrets(entry.slug)
+    if _login_state(entry, spec, known) == "not_authorized":
+        raise DuskError(f"{name} has no saved login")
+    store.remove_approval(entry.slug, name)
+    return asyncio.run(login.log_out(entry.slug, spec.with_secrets(known)))
+
+
+def _approved(entry: ProjectEntry, name: str) -> tuple[McpServerSpec, Approval]:
+    from dusk.mcp.gateway import store
+
+    spec = find_server(entry, name)
+    approval = store.load_approvals(entry.slug).get(name)
+    if approval is None or approval.fingerprint != spec.fingerprint:
+        raise DuskError(f"{name} is not approved; run `dusk mcp approve {name} -p {entry.slug}`")
+    return spec, approval
+
+
+def _login_state(entry: ProjectEntry, spec: McpServerSpec, known: dict[str, str]) -> str:
+    if not spec.url or _missing_secrets(spec, known):
+        return "not_authorized"
+    from dusk.mcp.gateway import login
+
+    filled = spec.with_secrets(known)
+    return login.login_state(entry.slug, filled) if login.can_log_in(filled) else "not_authorized"
+
+
 def _connect(entry: ProjectEntry, spec: McpServerSpec) -> ServerTools:
     from dusk.mcp.gateway.connection import read_offers
 
@@ -164,7 +228,7 @@ def _connect(entry: ProjectEntry, spec: McpServerSpec) -> ServerTools:
     if missing := _missing_secrets(spec, known):
         commands = "\n".join(f"  dusk mcp secret {name} -p {entry.slug}" for name in missing)
         raise DuskError(f"{spec.name} needs a secret that is not saved yet. Run:\n{commands}")
-    return asyncio.run(read_offers(spec, known))
+    return asyncio.run(read_offers(entry.slug, spec, known))
 
 
 def _missing_secrets(spec: McpServerSpec, known: dict[str, str]) -> list[str]:

@@ -45,7 +45,7 @@ class GatewayServer(MCPServer):
         for server in servers:
             assert server.spec is not None
             self._servers[server.name] = server
-            self._connections[server.name] = Connection(server.spec, known)
+            self._connections[server.name] = Connection(project, server.spec, known)
             self._forwarded[server.name] = _as_shown(server.tools)
 
     async def list_tools(self) -> list[Tool]:

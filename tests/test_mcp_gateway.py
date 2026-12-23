@@ -13,6 +13,8 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.request
+import webbrowser
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from mcp_types import CallToolResult
 from dusk.cli import main as cli_main
 from dusk.common.errors import DuskError
 from dusk.mcp.gateway import connection, manifest, secrets, servers
+from dusk.mcp.gateway.login import can_log_in
 from dusk.mcp.gateway.manifest import McpServerSpec, parse_manifest
 from dusk.mcp.server import build_server
 from dusk.registry import ProjectEntry, Registry
@@ -363,8 +366,9 @@ def test_servers_stop_when_the_agent_disconnects(
 
 def test_errors_do_not_show_secrets(project: ProjectEntry) -> None:
     secrets.set_secret("demo", "TOKEN", "s3cret")
+    spec = McpServerSpec(name="tickets", url="http://127.0.0.1:${TOKEN}/mcp", headers={"Authorization": "x"})
     with pytest.raises(DuskError, match=r"\*\*\*") as failed:
-        servers.approve(project, McpServerSpec(name="tickets", url="http://127.0.0.1:${TOKEN}/mcp"))
+        servers.approve(project, spec)
     assert "s3cret" not in str(failed.value)
 
 
@@ -381,8 +385,9 @@ def http_server() -> Any:
             process.kill()
             process.wait()
 
-    def start() -> str:
-        running.append(subprocess.Popen([sys.executable, UPSTREAM, str(port)], env={**os.environ, "TOKEN": "s3cret"}))
+    def start(**env: str) -> str:
+        env = env or {"TOKEN": "s3cret"}
+        running.append(subprocess.Popen([sys.executable, UPSTREAM, str(port)], env={**os.environ, **env}))
 
         def listening() -> bool:
             with socket.socket() as client:
@@ -392,6 +397,7 @@ def http_server() -> Any:
         return f"http://127.0.0.1:{port}/mcp"
 
     start.stop = stop  # type: ignore[attr-defined]
+    start.url = f"http://127.0.0.1:{port}/mcp"  # type: ignore[attr-defined]
     yield start
     stop()
 
@@ -438,6 +444,194 @@ def test_an_http_server_gets_its_token_and_survives_a_restart(project: ProjectEn
         assert _text(await agent.call_tool("tickets__token", {})) == "s3cret"
 
     _talk(project, talk)
+
+
+# --- logins
+
+
+@pytest.fixture
+def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stands in for the user's browser, and allows every login. Lists the pages opened."""
+    opened: list[str] = []
+
+    def open_page(url: str) -> bool:
+        opened.append(url)
+        urllib.request.urlopen(url, timeout=10).read()
+        return True
+
+    monkeypatch.setattr(webbrowser, "open", open_page)
+    return opened
+
+
+@pytest.fixture
+def events(tmp_path: Path) -> Callable[[], list[str]]:
+    path = tmp_path / "events"
+    path.touch()
+    return lambda: path.read_text().splitlines()
+
+
+def _tickets(url: str) -> McpServerSpec:
+    return McpServerSpec(name="tickets", url=url, hide=["drop_table"])
+
+
+def test_approve_logs_in_and_agents_use_that_login(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    url = http_server(EVENTS=str(tmp_path / "events"))
+    _approved(project, _tickets(url))
+    assert events()[0] == "register Dusk" and len(browser) == 1
+    saved = Path(os.environ["DUSK_HOME"], "mcp", "oauth.sqlite3")
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+    async def talk(agent: Client) -> None:
+        assert not (await agent.call_tool("tickets__search", {"text": "a"})).is_error
+        # The service forgets every login while the agent is running.
+        http_server.stop()
+        http_server(EVENTS=str(tmp_path / "events"))
+        lost = await agent.call_tool("tickets__search", {"text": "a"})
+        assert lost.is_error and "dusk mcp login tickets -p demo" in _text(lost)
+        assert len(browser) == 1  # an agent never opens the browser
+        assert servers.list_servers(project)[0].status == "login needed"
+        await asyncio.to_thread(servers.log_in, project, "tickets")
+        assert not (await agent.call_tool("tickets__search", {"text": "a"})).is_error
+
+    _talk(project, talk)
+    assert len(browser) == 2
+    assert servers.list_servers(project)[0].status == "ready"
+
+
+def test_a_session_started_with_an_expired_login_still_has_the_tools(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    _approved(project, _tickets(http_server(EVENTS=str(tmp_path / "events"))))
+    http_server.stop()
+    http_server(EVENTS=str(tmp_path / "events"))
+    with pytest.raises(DuskError, match="log in"):
+        servers.check(project, "tickets")
+
+    async def talk(agent: Client) -> None:
+        assert "tickets__search" in {tool.name for tool in (await agent.list_tools()).tools}
+        assert "but first run `dusk mcp login tickets -p demo`" in (agent.instructions or "")
+
+    _talk(project, talk)
+
+
+def test_an_expired_token_is_renewed_once_for_all_agents(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    _approved(project, _tickets(http_server(EVENTS=str(tmp_path / "events"), TTL="3")))
+    time.sleep(3.2)
+    before = events().count("refresh")
+
+    async def one() -> bool:
+        async with Client(build_server(project=project)) as agent:
+            return bool((await agent.call_tool("tickets__search", {"text": "a"})).is_error)
+
+    async def all_at_once() -> list[bool]:
+        return await asyncio.gather(*(one() for _ in range(4)))
+
+    assert asyncio.run(all_at_once()) == [False] * 4
+    assert events().count("refresh") == before + 1 and len(browser) == 1
+
+
+def test_each_project_has_its_own_login(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    init_project(Registry(), name="other", init_git=False, auto_detect_source=False)
+    other = Registry().get("other")
+    spec = _tickets(http_server(EVENTS=str(tmp_path / "events")))
+    _approved(project, spec)
+    _approved(other, spec)
+    assert len(browser) == 2
+    # log_out and remove_server both delete only this project's login
+    servers.remove_server(other, "tickets")
+    assert servers.list_servers(project)[0].status == "ready"
+    with pytest.raises(DuskError, match="no saved login"):
+        servers.add_server(other, spec)
+        servers.log_out(other, "tickets")
+
+
+def test_logout_cancels_the_login_and_turns_the_tools_off(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _approved(project, _tickets(http_server(EVENTS=str(tmp_path / "events"))))
+    assert cli_main(["mcp", "login", "tickets", "-p", "demo"]) == 0
+    assert len(browser) == 2
+    assert cli_main(["mcp", "logout", "tickets", "-p", "demo"]) == 0
+    assert "revoke" in events() and "did not confirm" not in capsys.readouterr().out
+    assert servers.list_servers(project)[0].status == "not approved"
+    assert b"access-" not in Path(os.environ["DUSK_HOME"], "mcp", "oauth.sqlite3").read_bytes()
+
+
+def test_more_permissions_are_asked_for_by_name(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    _approved(project, _tickets(http_server(EVENTS=str(tmp_path / "events"))))
+    before = len(events())
+    servers.log_in(project, "tickets", ["write"])
+    assert "write" in next(event for event in events()[before:] if event.startswith("login")).split()
+
+
+def test_the_agent_is_told_which_permissions_are_missing(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str], events: Callable[[], list[str]]
+) -> None:
+    http_server(EVENTS=str(tmp_path / "events"))
+    spec = _tickets(http_server.url)
+    _approved(project, spec)
+    (tmp_path / "events").write_text("")
+    http_server.stop()
+    http_server(EVENTS=str(tmp_path / "events"), STEP_UP="1")
+
+    async def talk(agent: Client) -> None:
+        refused = await agent.call_tool("tickets__search", {"text": "a"})
+        assert "more permissions" in _text(refused) and "--scope write" in _text(refused)
+
+    _talk(project, talk)
+
+
+@pytest.mark.parametrize(
+    ("env", "problem"), [({"DENY": "1"}, "not completed"), ({"NO_SIGN_UP": "1"}, "put that in `headers`")]
+)
+def test_a_login_that_fails_says_why(
+    project: ProjectEntry, tmp_path: Path, http_server: Any, browser: list[str],
+    events: Callable[[], list[str]], env: dict[str, str], problem: str,
+) -> None:
+    spec = _tickets(http_server(EVENTS=str(tmp_path / "events"), **env))
+    servers.add_server(project, spec)
+    with pytest.raises(DuskError, match=problem):
+        servers.approve(project, spec)
+    assert servers.list_servers(project)[0].status == "not approved"
+
+
+def test_a_server_that_wants_a_key_does_not_open_the_browser(
+    project: ProjectEntry, http_server: Any, browser: list[str]
+) -> None:
+    with pytest.raises(DuskError, match="API key or access token"):
+        servers.approve(project, _tickets(http_server()))
+    assert browser == []
+
+
+def test_a_public_server_needs_no_login(project: ProjectEntry, http_server: Any, browser: list[str]) -> None:
+    _approved(project, _tickets(http_server(PUBLIC="1")))
+    with pytest.raises(DuskError, match="works without a login"):
+        servers.log_in(project, "tickets")
+    assert browser == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        (McpServerSpec(name="a", url="https://x.dev/mcp"), True),
+        (McpServerSpec(name="a", url="http://localhost:1/mcp"), True),
+        (McpServerSpec(name="a", url="http://[::1]:1/mcp"), True),
+        (McpServerSpec(name="a", url="http://192.168.1.5/mcp"), False),
+        (McpServerSpec(name="a", url="https://x.dev/mcp", headers={"authorization": "Bearer x"}), False),
+        (McpServerSpec(name="a", command="npx"), False),
+    ],
+)
+def test_which_servers_can_get_a_login(spec: McpServerSpec, expected: bool) -> None:
+    assert can_log_in(spec) is expected
 
 
 # --- Dusk's own tools never depend on these servers

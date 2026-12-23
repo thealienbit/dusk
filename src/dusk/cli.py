@@ -214,7 +214,7 @@ def _cmd_mcp_servers(args: argparse.Namespace) -> int:
         if not listed:
             print(f"Project {entry.slug} has no MCP servers. Add one with `dusk mcp add`.")
         for server in listed:
-            detail = f"{len(server.tools)} tools" if server.status == "ready" else server.todo
+            detail = server.todo or f"{len(server.tools)} tools"
             print(f"- {server.name}: {server.status} ({detail})")
         return 0
 
@@ -256,6 +256,17 @@ def _cmd_mcp_servers(args: argparse.Namespace) -> int:
                 return 1
         _print_checked(spec.name, servers.approve(entry, spec))
         print("Agent sessions that are already open get these tools after a restart.")
+        return 0
+
+    if args.mcp_cmd == "login":
+        _print_checked(args.name, servers.log_in(entry, args.name, args.scope.split()))
+        return 0
+
+    if args.mcp_cmd == "logout":
+        cancelled = servers.log_out(entry, args.name)
+        print(f"Logged out of {args.name}. To use it again, run `dusk mcp approve {args.name} -p {entry.slug}`.")
+        if not cancelled:
+            print("The service did not confirm the logout. You can also remove Dusk in your account settings there.")
         return 0
 
     if args.mcp_cmd == "check":
@@ -907,6 +918,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_mp = mcp_command("approve", "Connect to a server and let agents in the project use its tools")
     p_mp.add_argument("name")
     p_mp.add_argument("-y", "--yes", action="store_true", help="Do not ask for confirmation")
+
+    p_mli = mcp_command("login", "Log in to a server again, in the browser. The first login is part of approve")
+    p_mli.add_argument("name")
+    p_mli.add_argument("--scope", default="", help="Extra permissions to ask for, separated by spaces")
+
+    p_mlo = mcp_command("logout", "Delete the login of a server. Its tools are off until you approve it again")
+    p_mlo.add_argument("name")
 
     p_mk = mcp_command("check", "Connect to approved servers and update their saved tool lists")
     p_mk.add_argument("name", nargs="?", help="Only this server")

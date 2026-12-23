@@ -1,6 +1,7 @@
 """An MCP server for test_mcp_gateway.py to connect to. Not a test itself.
 
 Run it with no arguments for stdio, or with a port for HTTP. With TOKEN set, HTTP requires it.
+With EVENTS set, HTTP requires a login; see upstream_login.py.
 """
 
 from __future__ import annotations
@@ -21,7 +22,13 @@ if starts := os.environ.get("STARTS"):
 if os.environ.get("HANG"):
     time.sleep(60)
 
-server = MCPServer("upstream", instructions="Search before you change anything.")
+login = {}
+if os.environ.get("EVENTS"):
+    from upstream_login import options
+
+    login = options(int(sys.argv[1]))
+
+server = MCPServer("upstream", instructions="Search before you change anything.", **login)
 
 
 class Numbers(RootModel[list[int]]):
@@ -101,6 +108,15 @@ else:
             if Request(scope).headers.get("authorization") != f"Bearer {expected}":
                 await PlainTextResponse("no", status_code=401)(scope, receive, send)
                 return
+        step_up = os.environ.get("STEP_UP")
+        if step_up and scope["type"] == "http" and scope["path"] == "/mcp":
+            if "write" not in Path(os.environ["EVENTS"]).read_text().split():
+                needs = 'Bearer error="insufficient_scope", scope="write"'
+                if Request(scope).headers.get("authorization"):
+                    await PlainTextResponse("no", status_code=403, headers={"WWW-Authenticate": needs})(
+                        scope, receive, send
+                    )
+                    return
         await app(scope, receive, send)
 
     uvicorn.run(with_token, port=int(sys.argv[1]), log_level="error")

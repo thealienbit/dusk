@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import shlex
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any
@@ -18,10 +19,12 @@ from mcp import (
     SessionNotFoundError,
     StdioServerParameters,
 )
+from mcp.client.oauth import AuthorizationRequiredError, OAuthError
 from mcp.client.streamable_http import streamable_http_client
 from mcp_types import CallToolResult
 
 from dusk.common.errors import DuskError
+from dusk.mcp.gateway.login import LoginNeeded, can_log_in, explain, saved_login
 from dusk.mcp.gateway.manifest import McpServerSpec
 from dusk.mcp.gateway.store import ServerTools
 
@@ -53,8 +56,9 @@ class Connection:
     Calls share one connection and can overlap. All methods must run in the same event loop.
     """
 
-    def __init__(self, spec: McpServerSpec, secrets: dict[str, str]) -> None:
+    def __init__(self, project: str, spec: McpServerSpec, secrets: dict[str, str]) -> None:
         self.name = spec.name
+        self._project = project
         self._spec = spec.with_secrets(secrets)
         self._secrets = [secrets[name] for name in spec.secret_names]
         self._link: _Link | None = None
@@ -98,8 +102,8 @@ class Connection:
                 f"MCP server {self.name!r} stopped during this call, so it may or may not have "
                 "finished. The next call connects to it again."
             ) from error
-        except MCPError as error:
-            raise DuskError(f"MCP server {self.name!r}: {self._explain(error)}") from error
+        except (MCPError, OAuthError) as error:
+            raise self._failure(f"MCP server {self.name!r}", error) from error
         finally:
             link.calls -= 1
             if link.retired and not link.calls:
@@ -144,7 +148,7 @@ class Connection:
                     link.ready.set()
                     await link.stop.wait()
         except Exception as error:
-            link.error = DuskError(f"cannot connect to MCP server {self.name!r}: {self._explain(error)}")
+            link.error = self._failure(f"cannot connect to MCP server {self.name!r}", error)
         finally:
             self._retire(link)
             if link.client is None and link.error is None:
@@ -163,6 +167,7 @@ class Connection:
             return
         async with httpx2.AsyncClient(
             headers=self._spec.headers,
+            auth=saved_login(self._project, self._spec) if can_log_in(self._spec) else None,
             timeout=_HTTP_TIMEOUT,
             event_hooks={"response": [self._note_http_error]},
         ) as http:
@@ -176,15 +181,25 @@ class Connection:
         if response.request.method == "POST":
             self._http_error = response.status_code if response.status_code >= 400 else None
 
-    def _explain(self, error: BaseException) -> str:
-        """The reason for a failure, without any secrets."""
+    def _failure(self, what: str, error: BaseException) -> DuskError:
         while isinstance(error, BaseExceptionGroup):
             error = error.exceptions[0]
+        if not isinstance(error, AuthorizationRequiredError):
+            return DuskError(self._without_secrets(f"{what}: {self._explain(error)}"))
+        command = f"dusk mcp login {self.name} -p {self._project}"
+        reason = explain(error)
+        if error.reason == "insufficient_scope":
+            reason = "it needs more permissions than the login has"
+            if error.challenge and error.challenge.scopes:
+                command += f" --scope {shlex.quote(' '.join(error.challenge.scopes))}"
+        message = f"{what}: {reason}. Ask the user to run `{command}`, then try again."
+        return LoginNeeded(self._without_secrets(message), error.challenge)
+
+    def _explain(self, error: BaseException) -> str:
+        if isinstance(error, OAuthError):
+            return explain(error)
         if self._http_error in (401, 403):
-            return (
-                f"it refused the request (HTTP {self._http_error}). Check its `headers` and secrets. "
-                "Dusk does not support servers that need an OAuth login yet."
-            )
+            return f"it refused the request (HTTP {self._http_error}). Check its `headers` and secrets."
         if isinstance(error, TimeoutError):
             return f"it did not answer within {START_TIMEOUT} seconds"
         if isinstance(error, FileNotFoundError):
@@ -196,6 +211,9 @@ class Connection:
             text = str(error) or type(error).__name__
         if self._http_error:
             text += f" (HTTP {self._http_error})"
+        return text
+
+    def _without_secrets(self, text: str) -> str:
         for secret in self._secrets:
             text = text.replace(secret, "***")
         return text
@@ -212,9 +230,9 @@ async def _read_offers(client: Client) -> ServerTools:
             return ServerTools(tools, client.instructions or "")
 
 
-async def read_offers(spec: McpServerSpec, secrets: dict[str, str]) -> ServerTools:
+async def read_offers(project: str, spec: McpServerSpec, secrets: dict[str, str]) -> ServerTools:
     """Connect once, ask what the server offers, and disconnect."""
-    connection = Connection(spec, secrets)
+    connection = Connection(project, spec, secrets)
     try:
         return await connection.connect()
     finally:

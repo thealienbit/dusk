@@ -95,11 +95,11 @@ def _create_server(project: ProjectEntry | None) -> Any:
         try:
             servers = list_servers(project)
             instructions += _describe_servers(project, servers)
-            if ready := [server for server in servers if server.status == "ready"]:
+            if usable := [server for server in servers if server.status in ("ready", "login needed")]:
                 from dusk.mcp.gateway.server import GatewayServer
 
                 return GatewayServer(
-                    APP_NAME, project=project.slug, servers=ready, version=__version__, instructions=instructions
+                    APP_NAME, project=project.slug, servers=usable, version=__version__, instructions=instructions
                 )
         except Exception as error:
             # Whatever is wrong with the project's servers, Dusk's own tools must keep working.
@@ -113,13 +113,15 @@ def _describe_servers(project: ProjectEntry, servers: list[ProjectServer]) -> st
     lines = [
         "",
         f"MCP servers of project `{project.slug}`, from its `_meta/mcp.yaml`. They do not depend on `select_project`.",
-        "Only the user may approve a server or enter a secret: give them the command, do not run it yourself.",
+        "Only the user may approve a server, log in or enter a secret: give them the command, do not run it yourself.",
     ]
     for server in servers:
         if server.status == "ready":
             lines.append(f"- `{server.name}`: its tools start with `{server.name}__`.")
             if server.instructions:
                 lines.append(textwrap.indent(server.instructions.strip(), "  "))
+        elif server.status == "login needed":
+            lines.append(f"- `{server.name}`: its tools start with `{server.name}__`, but first {server.todo}.")
         else:
             lines.append(f"- `{server.name}`: unavailable ({server.status}). To fix it: {server.todo}.")
     return "\n".join(lines) + "\n"
