@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, Code2, Search, Server, X } from "lucide-react";
+import { BookOpen, Code2, PenTool, Search, Server, X } from "lucide-react";
 import { ProjectMenu } from "./ProjectMenu";
 
-export type ProjectMode = "docs" | "code" | "runtime";
+export type ProjectMode = "docs" | "code" | "runtime" | "diagrams";
 
 const MODES = [
   { id: "docs", label: "Docs", icon: BookOpen, keys: "Space d" },
   { id: "code", label: "Code", icon: Code2, keys: "Space c" },
   { id: "runtime", label: "Runtime", icon: Server, keys: "Space r" },
+  { id: "diagrams", label: "Diagrams", icon: PenTool, keys: "Space x" },
 ] as const;
 
 export const SIDEBAR_DEFAULT_WIDTH = 280;
@@ -36,7 +37,7 @@ interface ProjectSidebarProps {
 }
 
 /**
- * The one side panel shared by Docs, Code and Runtime: mode switch and search on top,
+ * The one side panel shared by Docs, Code, Runtime and Diagrams: mode switch and search on top,
  * the mode's own scrolling content in the middle, shared project pages at the bottom.
  */
 export function ProjectSidebar({
@@ -140,7 +141,7 @@ export function ProjectSidebar({
       <div className="shrink-0 space-y-2 border-b border-neutral-200/80 p-2.5 dark:border-neutral-800/80">
         <nav
           aria-label="Mode"
-          className="grid grid-cols-3 gap-0.5 rounded-lg bg-neutral-200/70 p-0.5 dark:bg-neutral-900"
+          className="@container flex gap-0.5 rounded-lg bg-neutral-200/70 p-0.5 dark:bg-neutral-900"
         >
           {MODES.map(({ id, label, icon: Icon, keys }) => (
             <Link
@@ -148,14 +149,15 @@ export function ProjectSidebar({
               to={modeHrefs[id]}
               title={`${label} (${keys})`}
               aria-current={mode === id ? "true" : undefined}
-              className={`flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium transition ${
+              className={`flex min-w-0 flex-auto items-center justify-center gap-1.5 rounded-md px-1 py-1 text-xs font-medium transition ${
                 mode === id
                   ? "bg-white text-neutral-950 shadow-2xs dark:bg-neutral-800 dark:text-neutral-50"
                   : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{label}</span>
+              {/* Four labels fit any panel width; their icons only fit a wider panel */}
+              <Icon className="hidden h-3.5 w-3.5 shrink-0 @[19rem]:block" />
+              <span className="truncate">{label}</span>
             </Link>
           ))}
         </nav>

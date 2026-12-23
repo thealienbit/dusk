@@ -59,11 +59,11 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space f f", desc: "Fuzzy file finder (Docs pages or Repo files)" },
       { keys: "Space f g", desc: "Search vault content (live grep)" },
       { keys: "Space f p", desc: "Copy current file / page path" },
-      { keys: "Space d / c / r", desc: "Switch to Docs, Code, or Runtime" },
+      { keys: "Space d / c / r / x", desc: "Switch to Docs, Code, Runtime, or Diagrams" },
       { keys: "Space g s", desc: "Open Source Code → Changes (git status)" },
       { keys: "Space g w", desc: "Switch Git Worktree / Branch" },
       { keys: "Space g r", desc: "Switch Source Repository" },
-      { keys: "Space g d", desc: "Toggle Split/Inline diff (Code) or Diagrams (Docs)" },
+      { keys: "Space g d", desc: "Toggle Split/Inline diff (Code), or Diagrams (Docs)" },
       { keys: "Space a a", desc: "Send current file path to Agent Terminal" },
       { keys: "Space a b", desc: "Insert Bootstrap docs prompt in Agent Terminal" },
       { keys: "Space a d", desc: "Insert Audit & close drift prompt in Agent Terminal" },
@@ -98,6 +98,7 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
       { key: "d", label: "Docs view" },
       { key: "c", label: "Code view" },
       { key: "r", label: "Runtime view" },
+      { key: "x", label: "Diagrams view" },
       { key: "e", label: "Focus Explorer" },
       { key: "b", label: "Toggle Sidebar" },
       { key: "t", label: "Toggle Terminal" },
@@ -175,6 +176,7 @@ export type DuskCommand =
   | { type: "mode:docs" }
   | { type: "mode:code"; tab?: "changes" | "files" }
   | { type: "mode:runtime" }
+  | { type: "mode:diagrams" }
   | { type: "nav:back" }
   | { type: "nav:forward" }
   | { type: "nav:settings" }

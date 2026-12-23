@@ -1,20 +1,49 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowUpRight, Plus } from "lucide-react";
 import { api } from "../api";
+import { DrawingView } from "../components/DrawingView";
+import { TopBarLocation } from "../components/shell/TopBar";
+import { diagramsHref, drawingName } from "../state/drawings";
 import { useProjectHistory } from "./ProjectLayout";
 
-function pageHref(slug: string, path: string) {
-  return `/projects/${encodeURIComponent(slug)}/page/${path
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/")}`;
-}
-
+/**
+ * Diagrams mode's main area: the open drawing, or with none, every drawing in the project.
+ * Opening the mode goes back to the drawing open last, which is kept on the server.
+ */
 export function DiagramsView() {
-  const { slug = "" } = useParams();
+  const { slug = "", "*": rawPath = "" } = useParams();
+  const drawing = rawPath ? decodeURIComponent(rawPath) : null;
+  const listRequested = new URLSearchParams(useLocation().search).has("list");
   const navigate = useNavigate();
   const { refreshTree } = useProjectHistory();
+
+  // Remember the drawing shown; with none, go back to the one open last
+  const [checkedSaved, setCheckedSaved] = useState<string | null>(null);
+  useEffect(() => {
+    if (drawing) {
+      api.saveDiagramsState(slug, { open_drawing: drawing }).catch(() => {});
+      return;
+    }
+    if (listRequested) {
+      setCheckedSaved(slug);
+      return;
+    }
+    let active = true;
+    api
+      .diagramsState(slug)
+      .then((state) => {
+        if (!active) return;
+        if (state.open_drawing) navigate(diagramsHref(slug, state.open_drawing), { replace: true });
+        else setCheckedSaved(slug);
+      })
+      .catch(() => {
+        if (active) setCheckedSaved(slug);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, drawing, listRequested, navigate]);
 
   const [drawings, setDrawings] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +53,7 @@ export function DiagramsView() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    if (drawing) return;
     let active = true;
     api
       .dashboard(slug)
@@ -36,7 +66,7 @@ export function DiagramsView() {
     return () => {
       active = false;
     };
-  }, [slug]);
+  }, [slug, drawing]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,13 +77,26 @@ export function DiagramsView() {
     try {
       const res = await api.createExcalidraw(slug, trimmed);
       refreshTree();
-      navigate(pageHref(slug, res.path));
+      navigate(diagramsHref(slug, res.path));
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Could not create drawing");
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (drawing) {
+    return (
+      <>
+        <TopBarLocation>
+          <span title={drawing} className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300">
+            {drawing}
+          </span>
+        </TopBarLocation>
+        <DrawingView slug={slug} path={drawing} />
+      </>
+    );
+  }
 
   if (error) {
     return (
@@ -63,12 +106,15 @@ export function DiagramsView() {
     );
   }
 
-  if (drawings === null) {
+  if (drawings === null || checkedSaved !== slug) {
     return <p className="text-sm text-neutral-400">Loading…</p>;
   }
 
   return (
     <div className="space-y-6">
+      <TopBarLocation>
+        <span className="truncate text-xs text-neutral-700 dark:text-neutral-300">All drawings</span>
+      </TopBarLocation>
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-neutral-200 pb-5 dark:border-neutral-800">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">
@@ -147,12 +193,12 @@ export function DiagramsView() {
           {drawings.map((path) => (
             <Link
               key={path}
-              to={pageHref(slug, path)}
+              to={diagramsHref(slug, path)}
               className="group flex items-start justify-between rounded-xl border border-neutral-200 bg-white p-4 transition hover:border-neutral-400 dark:border-neutral-800 dark:bg-neutral-900/60 dark:hover:border-neutral-600"
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-neutral-950 dark:text-neutral-50">
-                  {path.split("/").slice(-1)[0].replace(/\.excalidraw\.md$/, "")}
+                  {drawingName(path)}
                 </div>
                 <div className="mt-0.5 truncate font-mono text-xs text-neutral-400">{path}</div>
               </div>

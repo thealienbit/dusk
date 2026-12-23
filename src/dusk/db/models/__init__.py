@@ -5,6 +5,7 @@ from dusk.db.models.app_settings import AppSettings
 from dusk.db.models.app_ui import AppUi
 from dusk.db.models.base import Base
 from dusk.db.models.code_state import CodeExpandedDir, CodeSourceState, CodeState, CodeWorktreeState
+from dusk.db.models.diagrams_state import DiagramsState
 from dusk.db.models.docs_state import DocsHistoryEntry, DocsState
 from dusk.db.models.meta import Meta
 from dusk.db.models.project import Project, ProjectSource
@@ -21,6 +22,7 @@ __all__ = [
     "CodeSourceState",
     "CodeState",
     "CodeWorktreeState",
+    "DiagramsState",
     "DocsHistoryEntry",
     "DocsState",
     "Meta",

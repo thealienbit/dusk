@@ -504,6 +504,11 @@ export interface DocsState {
   forward: string[];
 }
 
+/** Diagrams mode: the drawing open in the project. */
+export interface DiagramsState {
+  open_drawing: string | null;
+}
+
 /** Runtime mode: the selected log (a service name or "infra") and the log filter. */
 export interface RuntimeViewState {
   selected_log: string | null;
@@ -539,6 +544,10 @@ export const api = {
     fetchJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(slug)}/code-state`),
   saveCodeState: (slug: string, value: unknown, keepalive = false) =>
     putJson(`/api/projects/${encodeURIComponent(slug)}/code-state`, value, keepalive),
+  diagramsState: (slug: string) =>
+    fetchJson<DiagramsState>(`/api/projects/${encodeURIComponent(slug)}/diagrams-state`),
+  saveDiagramsState: (slug: string, value: DiagramsState) =>
+    putJson<DiagramsState>(`/api/projects/${encodeURIComponent(slug)}/diagrams-state`, value),
   runtimeView: (slug: string) =>
     fetchJson<RuntimeViewState>(`/api/projects/${encodeURIComponent(slug)}/runtime-view`),
   saveRuntimeView: (slug: string, value: RuntimeViewState, keepalive = false) =>

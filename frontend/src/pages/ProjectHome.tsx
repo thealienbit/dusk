@@ -3,7 +3,10 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { pageHref } from "../state/docsHistory";
 
-/** Opening a project goes to where it was left: its last mode, and in Docs its last page. */
+/**
+ * Opening a project goes to where it was left: its last mode, and in Docs its last page.
+ * Diagrams mode reopens its own last drawing.
+ */
 export function ProjectHome() {
   const { slug = "" } = useParams();
   const navigate = useNavigate();
@@ -18,7 +21,9 @@ export function ProjectHome() {
             ? `${base}/code`
             : state?.mode === "runtime"
               ? `${base}/runtime`
-              : pageHref(slug, docs?.current_page || "systems/overview.md");
+              : state?.mode === "diagrams"
+                ? `${base}/diagrams`
+                : pageHref(slug, docs?.current_page || "systems/overview.md");
         navigate(target, { replace: true });
       }
     );

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
-import { api, ApiError, type ExcalidrawScene, type PageData } from "../api";
-import { ExcalidrawViewer } from "../components/ExcalidrawViewer";
+import { useEffect, useState } from "react";
+import { Navigate, useParams } from "react-router-dom";
+import { ApiError, type PageData } from "../api";
 import { MarkdownView } from "../components/MarkdownView";
 import { PageInfo } from "../components/PageInfo";
 import { TopBarLocation } from "../components/shell/TopBar";
+import { diagramsHref, isDrawingPath } from "../state/drawings";
 import { pageCache } from "../state/pageCache";
 import { useProjectHistory } from "./ProjectLayout";
 
@@ -18,17 +18,20 @@ function pageHref(slug: string, path: string) {
 export function PageView() {
   const { slug = "", "*": rawPath = "" } = useParams();
   const path = decodeURIComponent(rawPath);
+  // Drawings belong to Diagrams mode, however they were opened (the Docs tree, a link)
+  if (isDrawingPath(path)) return <Navigate to={diagramsHref(slug, path)} replace />;
+  return <DocPage slug={slug} path={path} />;
+}
+
+function DocPage({ slug, path }: { slug: string; path: string }) {
   const { refreshTick } = useProjectHistory();
 
   const [page, setPage] = useState<PageData | null>(null);
-  const [scene, setScene] = useState<ExcalidrawScene | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const loadedExcalidrawPathRef = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setError(null);
-    const isNewTarget = loadedExcalidrawPathRef.current !== `${slug}:${path}`;
 
     // Show the last copy at once, then replace it with the current page
     const cached = pageCache.peek(slug, path);
@@ -36,23 +39,9 @@ export function PageView() {
 
     pageCache
       .load(slug, path)
-      .then(async (res) => {
+      .then((res) => {
         if (!active) return;
         setPage(res);
-        if (res.is_excalidraw) {
-          // Only reload the Excalidraw canvas when switching files, not during live-reload ticks
-          // so user edits in progress on the canvas are never overwritten.
-          if (isNewTarget) {
-            setScene(null);
-            const ex = await api.excalidraw(slug, res.path);
-            if (active) {
-              loadedExcalidrawPathRef.current = `${slug}:${path}`;
-              setScene(ex.scene);
-            }
-          }
-        } else {
-          loadedExcalidrawPathRef.current = null;
-        }
       })
       .catch((err: Error) => {
         // A failed refresh keeps the cached page on screen, unless the server refused the page
@@ -74,17 +63,6 @@ export function PageView() {
 
   if (!page) {
     return <p className="text-sm text-neutral-400">Loading…</p>;
-  }
-
-  if (page.is_excalidraw) {
-    if (!scene) {
-      return (
-        <div className="flex flex-1 items-center justify-center text-sm text-neutral-400">
-          Loading drawing…
-        </div>
-      );
-    }
-    return <ExcalidrawViewer slug={slug} path={page.path} scene={scene} />;
   }
 
   return (

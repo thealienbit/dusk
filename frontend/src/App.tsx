@@ -27,7 +27,7 @@ export default function App() {
         <Route path="git" element={<GitSyncView />} />
         <Route path="page/*" element={<PageView />} />
         <Route path="audit" element={<AuditView />} />
-        <Route path="diagrams" element={<DiagramsView />} />
+        <Route path="diagrams/*" element={<DiagramsView />} />
         <Route path="search" element={<SearchView />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

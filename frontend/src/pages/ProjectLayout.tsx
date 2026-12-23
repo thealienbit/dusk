@@ -12,6 +12,7 @@ import { CommandPalette, type PaletteItem } from "../components/CommandPalette";
 import { KeybindingsModal } from "../components/KeybindingsModal";
 import { WhichKeyPopup } from "../components/WhichKeyPopup";
 import { CodePanel } from "../components/panels/CodePanel";
+import { DiagramsPanel } from "../components/panels/DiagramsPanel";
 import { DocsPanel } from "../components/panels/DocsPanel";
 import { RuntimePanel } from "../components/panels/RuntimePanel";
 import { PROJECT_PAGES } from "../components/shell/ProjectMenu";
@@ -39,6 +40,7 @@ import { FileEditorDialog } from "../components/FileEditorDialog";
 import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { pageHref, useDocsHistory } from "../state/docsHistory";
+import { diagramsHref, drawingsIn, isDrawingPath } from "../state/drawings";
 
 const SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
 const SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
@@ -280,8 +282,9 @@ export function ProjectLayout() {
       .join("/");
   }, [location.pathname]);
 
-  // Back and forward through Docs pages, kept on the server for each project
-  const docsHistory = useDocsHistory(slug, activePagePath);
+  // Back and forward through Docs pages, kept on the server for each project. A drawing's
+  // address only redirects to Diagrams mode, so it is no Docs page.
+  const docsHistory = useDocsHistory(slug, isDrawingPath(activePagePath) ? null : activePagePath);
   const previousPage = docsHistory.previousPage;
   const nextPage = docsHistory.nextPage;
   const goToPreviousPage = docsHistory.goBack;
@@ -297,12 +300,17 @@ export function ProjectLayout() {
     [location.pathname]
   );
 
-  const isExcalidrawPage = Boolean(
-    activePagePath &&
-      (activePagePath.endsWith(".excalidraw.md") || activePagePath.endsWith(".excalidraw"))
+  const isDiagramsView = useMemo(
+    () => /^\/projects\/[^/]+\/diagrams(?:\/|$)/.test(location.pathname),
+    [location.pathname]
   );
+  // The drawing Diagrams mode shows, if one is open
+  const activeDrawing = useMemo(() => {
+    const match = location.pathname.match(/^\/projects\/[^/]+\/diagrams\/(.+?)\/?$/);
+    return match ? match[1].split("/").map(decodeURIComponent).join("/") : null;
+  }, [location.pathname]);
 
-  const isFullBleedMain = isExcalidrawPage || isCodeView || isRuntimeView;
+  const isFullBleedMain = Boolean(activeDrawing) || isCodeView || isRuntimeView;
 
   const projectBase = `/projects/${encodeURIComponent(slug)}`;
   const projectPage = PROJECT_PAGES.find((page) => location.pathname === `${projectBase}/${page.path}`);
@@ -319,7 +327,9 @@ export function ProjectLayout() {
     ? "code"
     : isRuntimeView
       ? "runtime"
-      : projectPage || isProjectIndex
+      : isDiagramsView
+        ? "diagrams"
+        : projectPage || isProjectIndex || isDrawingPath(activePagePath)
         ? null
         : "docs";
   const mode = routeMode ?? (lastMode.slug === slug ? lastMode.mode : "docs");
@@ -333,7 +343,7 @@ export function ProjectLayout() {
       .then((state) => {
         if (!active) return;
         savedModeRef.current = { slug, mode: state.mode };
-        if (state.mode === "code" || state.mode === "runtime" || state.mode === "docs") {
+        if (state.mode) {
           setLastMode({ slug, mode: state.mode });
         }
       })
@@ -356,6 +366,7 @@ export function ProjectLayout() {
   const docsTargetHref = pageHref(slug, docsHistory.currentPage || "systems/overview.md");
   const codeTargetHref = `${projectBase}/code`;
   const runtimeTargetHref = `${projectBase}/runtime`;
+  const diagramsTargetHref = diagramsHref(slug);
 
   const showCodePage = useCallback(() => {
     if (!isCodeView) navigate(codeTargetHref);
@@ -363,6 +374,9 @@ export function ProjectLayout() {
   const showRuntimePage = useCallback(() => {
     if (!isRuntimeView) navigate(runtimeTargetHref);
   }, [isRuntimeView, navigate, runtimeTargetHref]);
+  const showDiagramsPage = useCallback(() => {
+    if (!isDiagramsView) navigate(diagramsTargetHref);
+  }, [isDiagramsView, navigate, diagramsTargetHref]);
 
   const code = useCodeWorkspaceState({
     slug,
@@ -640,6 +654,9 @@ export function ProjectLayout() {
         case "mode:runtime":
           showRuntimePage();
           break;
+        case "mode:diagrams":
+          showDiagramsPage();
+          break;
         case "nav:back":
           goToPreviousPage();
           break;
@@ -831,6 +848,7 @@ export function ProjectLayout() {
           if (k === "d") dispatchDuskCommand({ type: "mode:docs" });
           else if (k === "c") dispatchDuskCommand({ type: "mode:code" });
           else if (k === "r") dispatchDuskCommand({ type: "mode:runtime" });
+          else if (k === "x") dispatchDuskCommand({ type: "mode:diagrams" });
           else if (k === "e") dispatchDuskCommand({ type: "pane:focus", pane: "sidebar" });
           else if (k === "b") dispatchDuskCommand({ type: "sidebar:toggle" });
           else if (k === "t") dispatchDuskCommand({ type: "terminal:toggle" });
@@ -861,7 +879,7 @@ export function ProjectLayout() {
             dispatchDuskCommand({ type: "palette:open", kind: "repos" });
           } else if (k === "d") {
             if (isCodeView) dispatchDuskCommand({ type: "code:toggle-diff-layout" });
-            else dispatchDuskCommand({ type: "nav:vault", view: "diagrams" });
+            else dispatchDuskCommand({ type: "mode:diagrams" });
           }
           return;
         }
@@ -1073,6 +1091,8 @@ export function ProjectLayout() {
     showToast,
   ]);
 
+  const [drawingFilter, setDrawingFilter] = useState("");
+
   const outletContext = useMemo<ProjectOutletContext>(
     () => ({
       previousPage,
@@ -1094,6 +1114,17 @@ export function ProjectLayout() {
   );
 
   const search = {
+    diagrams: {
+      value: drawingFilter,
+      placeholder: "Filter drawings… (/)",
+      onChange: setDrawingFilter,
+      onSubmit: () => {
+        const query = drawingFilter.trim().toLowerCase();
+        const first = drawingsIn(tree).find((path) => path.toLowerCase().includes(query));
+        if (first) navigate(diagramsHref(slug, first));
+        searchInputRef.current?.blur();
+      },
+    },
     docs: {
       value: searchText,
       placeholder: "Search docs… (/)",
@@ -1161,7 +1192,7 @@ export function ProjectLayout() {
         {activePagePath}
       </span>
     </>
-  ) : isCodeView || isRuntimeView ? null : (
+  ) : isCodeView || isRuntimeView || isDiagramsView ? null : (
     <span className="truncate text-xs text-neutral-700 dark:text-neutral-300">
       {projectPage?.label || "Search"}
     </span>
@@ -1205,7 +1236,12 @@ export function ProjectLayout() {
               <ProjectSidebar
                 slug={slug}
                 mode={mode}
-                modeHrefs={{ docs: docsTargetHref, code: codeTargetHref, runtime: runtimeTargetHref }}
+                modeHrefs={{
+                  docs: docsTargetHref,
+                  code: codeTargetHref,
+                  runtime: runtimeTargetHref,
+                  diagrams: diagramsTargetHref,
+                }}
                 sourceCount={sourceCount}
                 collapsed={sidebarCollapsed}
                 width={sidebarWidth}
@@ -1230,6 +1266,15 @@ export function ProjectLayout() {
                     slug={slug}
                     focused={activePane === "sidebar"}
                     onDeletedFile={onDeletedFile}
+                  />
+                )}
+                {mode === "diagrams" && (
+                  <DiagramsPanel
+                    slug={slug}
+                    tree={tree}
+                    activePath={activeDrawing}
+                    filter={drawingFilter}
+                    onCreated={refreshTree}
                   />
                 )}
                 {mode === "runtime" && (

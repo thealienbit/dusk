@@ -6,17 +6,15 @@ import {
   GitBranch,
   LayoutDashboard,
   LayoutGrid,
-  PenTool,
   ShieldCheck,
 } from "lucide-react";
 
-/** Pages shared by Docs, Code and Runtime. */
+/** Pages shared by every mode. */
 export const PROJECT_PAGES = [
   { path: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { path: "sources", label: "Sources", icon: FolderGit2 },
   { path: "git", label: "Git / Sync", icon: GitBranch },
   { path: "audit", label: "Audit & Drift", icon: ShieldCheck },
-  { path: "diagrams", label: "Diagrams", icon: PenTool },
 ] as const;
 
 interface ProjectMenuProps {
@@ -118,7 +116,7 @@ export function ProjectMenu({ slug, sourceCount, collapsed }: ProjectMenuProps) 
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Project pages"
-        title="Dashboard, Sources, Git / Sync, Audit & Drift, Diagrams"
+        title="Dashboard, Sources, Git / Sync, Audit & Drift"
         className={`flex h-8 items-center rounded-md text-[13px] transition ${
           collapsed ? "w-full justify-center" : "w-full gap-2 px-2"
         } ${

@@ -70,6 +70,7 @@ from dusk.ui.terminal import (
     vault_revision,
 )
 from dusk.ui.state.code import load_code_state, save_code_state
+from dusk.ui.state.diagrams import load_diagrams_state, save_diagrams_state
 from dusk.ui.state.docs import load_docs_state, save_docs_state
 from dusk.ui.state.layout import load_layout, save_layout
 from dusk.ui.state.project import load_project_state, save_project_state
@@ -468,6 +469,7 @@ def create_app(
         "docs-state": (load_docs_state, save_docs_state),
         "code-state": (load_code_state, save_code_state),
         "runtime-view": (load_runtime_view, save_runtime_view),
+        "diagrams-state": (load_diagrams_state, save_diagrams_state),
     }
 
     def _add_state_routes(name: str, load: Any, save: Any) -> None:

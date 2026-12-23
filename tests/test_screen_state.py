@@ -157,6 +157,16 @@ def test_code_state_keeps_the_newest_50_worktrees_per_source(client: TestClient)
     assert kept["lib::default"] == "keep.py"
 
 
+def test_diagrams_state(client: TestClient):
+    assert client.get("/api/projects/alpha/diagrams-state").json() == {"open_drawing": None}
+    res = client.put("/api/projects/alpha/diagrams-state", json={"open_drawing": "Excalidraw/flow.excalidraw.md"})
+    assert res.json() == {"open_drawing": "Excalidraw/flow.excalidraw.md"}
+    assert client.get("/api/projects/alpha/diagrams-state").json()["open_drawing"] == "Excalidraw/flow.excalidraw.md"
+    assert client.get("/api/projects/beta/diagrams-state").json() == {"open_drawing": None}
+    client.put("/api/projects/alpha/diagrams-state", json={"open_drawing": None})
+    assert client.get("/api/projects/alpha/diagrams-state").json() == {"open_drawing": None}
+
+
 def test_runtime_view(client: TestClient):
     assert client.get("/api/projects/alpha/runtime-view").json() == {"selected_log": None, "filter": None}
     client.put("/api/projects/alpha/runtime-view", json={"selected_log": "api", "filter": "error"})
@@ -183,6 +193,8 @@ def test_runtime_view(client: TestClient):
         ("/api/projects/alpha/code-state", {"expandedByWorktree": {"k": "src"}}),
         ("/api/projects/alpha/code-state", {"fileByWorktree": {"k": 3}}),
         ("/api/projects/alpha/runtime-view", {"filter": 3}),
+        ("/api/projects/alpha/diagrams-state", {"open_drawing": 3}),
+        ("/api/projects/alpha/diagrams-state", {"drawing": "x"}),
     ],
 )
 def test_rejects_invalid_state(client: TestClient, url: str, body: object):
@@ -192,7 +204,7 @@ def test_rejects_invalid_state(client: TestClient, url: str, body: object):
 def test_rejects_oversized_state_and_unknown_projects(client: TestClient):
     huge = {"expandedByWorktree": {"app::default": ["x" * 1000] * 300}}
     assert client.put("/api/projects/alpha/code-state", json=huge).status_code == 400
-    for name in ("state", "docs-state", "code-state", "runtime-view"):
+    for name in ("state", "docs-state", "code-state", "runtime-view", "diagrams-state"):
         assert client.get(f"/api/projects/nope/{name}").status_code == 404
         assert client.put(f"/api/projects/nope/{name}", json={}).status_code == 404
 
@@ -204,8 +216,9 @@ def test_removing_a_project_or_source_removes_its_state(client: TestClient, home
         client.put(f"/api/projects/{slug}/docs-state", json={"current_page": "a.md", "back": ["b.md"]})
         client.put(f"/api/projects/{slug}/code-state", json=CODE)
         client.put(f"/api/projects/{slug}/runtime-view", json={"selected_log": "api"})
+        client.put(f"/api/projects/{slug}/diagrams-state", json={"open_drawing": "a.excalidraw.md"})
     tables = ["project_ui", "docs_state", "docs_history", "code_state", "code_source_state",
-              "code_worktree_state", "code_expanded_dirs", "runtime_view_state"]
+              "code_worktree_state", "code_expanded_dirs", "runtime_view_state", "diagrams_state"]
     counts = lambda: {t: _rows(home, f"SELECT count(*) FROM {t}")[0][0] for t in tables}  # noqa: E731
     before = counts()
 
@@ -216,6 +229,7 @@ def test_removing_a_project_or_source_removes_its_state(client: TestClient, home
     Registry().remove("beta")
     after = counts()
     assert after["project_ui"] == 1 and after["docs_history"] == 1 and after["runtime_view_state"] == 1
+    assert after["diagrams_state"] == 1
     # alpha lost lib's rows; beta lost everything.
     assert after["code_worktree_state"] == before["code_worktree_state"] // 2 - 1
     assert after["code_expanded_dirs"] == before["code_expanded_dirs"] // 2 - 1
