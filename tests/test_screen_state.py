@@ -52,7 +52,6 @@ def _session(project: str, record_id: str, tmp_path: Path) -> None:
         preset_label="Claude Code",
         name="",
         cwd=str(tmp_path),
-        cwd_label="",
         cli_session_id=None,
         resumable=False,
     )

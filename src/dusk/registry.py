@@ -18,8 +18,9 @@ from dusk.common.errors import DuskError
 from dusk.common.git import SourceSpec
 from dusk.common.text import slugify
 from dusk.common.worktrees import detect_linked_worktree, ensure_main_repo_source
+from dusk.constants import agent_log_path
 from dusk.db import db_path, session, transaction
-from dusk.db.models import Project, ProjectSource
+from dusk.db.models import AgentSession, Project, ProjectSource
 from dusk.vault.vault import Vault
 
 
@@ -117,11 +118,15 @@ class Registry:
         return entry
 
     def remove(self, slug: str) -> ProjectEntry:
+        """Unregister a project. The database deletes its sources, screen state and agent
+        sessions with it (ON DELETE CASCADE); the sessions' Antigravity logs are deleted here."""
         with transaction(self.db_path) as s:
             row = _project_row(s, slug)
             entry = _entry(row)
-            # The database deletes its sources (ON DELETE CASCADE).
+            sessions = s.scalars(select(AgentSession.id).where(AgentSession.project_id == row.id)).all()
             s.execute(delete(Project).where(Project.id == row.id))
+        for record_id in sessions:
+            agent_log_path(record_id).unlink(missing_ok=True)
         return entry
 
     def add_source(

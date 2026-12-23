@@ -29,10 +29,10 @@ from sqlalchemy import delete, func, select, update
 
 from dusk.common.errors import DuskError
 from dusk.common.worktrees import list_repo_worktrees
-from dusk.constants import get_home
-from dusk.db import now_iso, session, transaction
-from dusk.db.models import AgentSession
-from dusk.registry import ProjectEntry
+from dusk.constants import agent_log_path, get_home
+from dusk.db import db_path, now_iso, session, transaction
+from dusk.db.models import AgentSession, Project, ProjectSource
+from dusk.registry import ProjectEntry, Registry
 from dusk.settings import build_neovim_launch, resolve_neovim_binary
 from dusk.vault.parser import IGNORED_PARTS
 
@@ -144,16 +144,13 @@ def detect_terminal_presets() -> list[dict[str, Any]]:
     return results
 
 
-def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -> tuple[Path, str]:
-    """Resolve and validate a working directory for a project terminal session.
+def _cwd_candidates(entry: ProjectEntry) -> list[tuple[str, Path, str | None]]:
+    """The folders a project's sessions can run in: (label, path, source name or None).
 
-    Allowed targets:
-    - Any linked source repository path (by source name or exact path)
-    - Any git worktree associated with a linked source repository
-    - The project vault path itself ("vault" or exact path)
-    - Default when omitted: first existing linked source repo, else vault path.
+    Each source's worktrees (its main repository first), then the vault. A worktree's label
+    is `source:branch`, with the branch it has now.
     """
-    candidates: list[tuple[str, Path]] = []
+    candidates: list[tuple[str, Path, str | None]] = []
     seen_paths: set[Path] = set()
 
     for repo_name, src in entry.source_configs.items():
@@ -172,31 +169,50 @@ def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -
             else:
                 wt_tag = wt.get("branch") or wt.get("name") or wt_path.name
                 label = f"{repo_name}:{wt_tag}"
-            candidates.append((label, wt_path))
+            candidates.append((label, wt_path, repo_name))
         if root_resolved not in seen_paths:
             seen_paths.add(root_resolved)
-            candidates.append((repo_name, root_resolved))
+            candidates.append((repo_name, root_resolved, repo_name))
 
-    vault_resolved = entry.vault_path.resolve()
-    candidates.append(("vault", vault_resolved))
+    candidates.append(("vault", entry.vault_path.resolve(), None))
+    return candidates
 
+
+def resolve_project_cwd_source(
+    entry: ProjectEntry, requested_cwd: str | None = None
+) -> tuple[Path, str, str | None]:
+    """Like `resolve_project_cwd`, and also the source the folder belongs to (None: the vault)."""
+    candidates = _cwd_candidates(entry)
     if not requested_cwd:
-        label, path = candidates[0]
-        return path, label
+        label, path, source = candidates[0]
+        return path, label, source
 
     key = requested_cwd.strip()
-    for label, path in candidates:
+    for label, path, source in candidates:
         if key == label or key == str(path):
-            return path, label
+            return path, label, source
 
     resolved = Path(key).expanduser().resolve()
-    for label, path in candidates:
+    for label, path, source in candidates:
         if resolved == path or resolved.is_relative_to(path):
-            return resolved, label
+            return resolved, label, source
 
     raise DuskError(
         f"Working directory '{requested_cwd}' is not part of project '{entry.slug}' sources, worktrees, or vault"
     )
+
+
+def resolve_project_cwd(entry: ProjectEntry, requested_cwd: str | None = None) -> tuple[Path, str]:
+    """Resolve and validate a working directory for a project terminal session.
+
+    Allowed targets:
+    - Any linked source repository path (by source name or exact path)
+    - Any git worktree associated with a linked source repository
+    - The project vault path itself ("vault" or exact path)
+    - Default when omitted: first existing linked source repo, else vault path.
+    """
+    path, label, _ = resolve_project_cwd_source(entry, requested_cwd)
+    return path, label
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
@@ -225,20 +241,50 @@ _AGY_CONVERSATION_RE = re.compile(rf"for conversation ({_UUID})")
 _ANSI_RE = re.compile(rb"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]")
 _LOG_TAIL_BYTES = 512 * 1024
 
-def agent_log_path(record_id: str) -> Path:
-    """Antigravity writes its log here, so Dusk can read the conversation id back."""
-    return get_home() / "agent-logs" / f"{record_id}.log"
+# Folder labels per project, briefly cached: listing worktrees runs git for each source, and
+# the agent panel asks for its tabs often.
+_LABELS_TTL_SECONDS = 5.0
+_labels_cache: dict[tuple[str, str], tuple[float, list[tuple[str, Path, str | None]]]] = {}
 
 
-def _record_dict(row: AgentSession) -> dict[str, Any]:
+def _folder_candidates(project: str) -> list[tuple[str, Path, str | None]]:
+    key = (str(db_path()), project)
+    cached = _labels_cache.get(key)
+    if cached and time.monotonic() - cached[0] < _LABELS_TTL_SECONDS:
+        return cached[1]
+    try:
+        candidates = _cwd_candidates(Registry().get(project))
+    except DuskError:
+        candidates = []
+    _labels_cache[key] = (time.monotonic(), candidates)
+    return candidates
+
+
+def _cwd_label(cwd: str, candidates: list[tuple[str, Path, str | None]]) -> str:
+    """The folder's label now: source, source:branch or vault; else the folder's name."""
+    folder = Path(cwd)
+    best: tuple[str, Path] | None = None
+    for label, path, _ in candidates:
+        if folder == path:
+            return label
+        if folder.is_relative_to(path) and (best is None or len(path.parts) > len(best[1].parts)):
+            best = (label, path)
+    return best[0] if best else folder.name
+
+
+def _project_id(s: Any, project: str) -> int | None:
+    return s.scalar(select(Project.id).where(Project.slug == project))
+
+
+def _record_dict(row: AgentSession, project: str, cwd_label: str) -> dict[str, Any]:
     return {
         "id": row.id,
-        "project": row.project,
+        "project": project,
         "preset": row.preset,
         "preset_label": row.preset_label,
         "name": row.name,
         "cwd": row.cwd,
-        "cwd_label": row.cwd_label,
+        "cwd_label": cwd_label,
         "cli_session_id": row.cli_session_id,
         "resumable": bool(row.resumable),
         "created_at": row.created_at,
@@ -248,31 +294,49 @@ def _record_dict(row: AgentSession) -> dict[str, Any]:
     }
 
 
+def _records(project: str, rows: Any) -> list[dict[str, Any]]:
+    candidates = _folder_candidates(project)
+    return [_record_dict(row, project, _cwd_label(row.cwd, candidates)) for row in rows]
+
+
 def load_session_history(project: str, *, include_shells: bool = False) -> list[dict[str, Any]]:
     """Saved agent sessions for a project, most recently used first."""
-    query = select(AgentSession).where(AgentSession.project == project)
-    if not include_shells:
-        query = query.where(AgentSession.preset != "shell")
     with session() as s:
+        project_id = _project_id(s, project)
+        if project_id is None:
+            return []
+        query = select(AgentSession).where(AgentSession.project_id == project_id)
+        if not include_shells:
+            query = query.where(AgentSession.preset != "shell")
         rows = s.scalars(query.order_by(AgentSession.last_used_at.desc())).all()
-    return [_record_dict(row) for row in rows]
+    return _records(project, rows)
 
 
 def get_session_record(record_id: str) -> dict[str, Any] | None:
     with session() as s:
-        row = s.get(AgentSession, record_id)
-        return _record_dict(row) if row else None
+        found = s.execute(
+            select(AgentSession, Project.slug)
+            .join(Project, Project.id == AgentSession.project_id)
+            .where(AgentSession.id == record_id)
+        ).first()
+    if found is None:
+        return None
+    row, project = found
+    return _records(project, [row])[0]
 
 
 def open_session_records(project: str) -> list[dict[str, Any]]:
     """Records whose tabs are in the agent panel, in tab order."""
     with session() as s:
+        project_id = _project_id(s, project)
+        if project_id is None:
+            return []
         rows = s.scalars(
             select(AgentSession)
-            .where(AgentSession.project == project, AgentSession.is_open)
+            .where(AgentSession.project_id == project_id, AgentSession.is_open)
             .order_by(AgentSession.tab_order, AgentSession.created_at)
         ).all()
-    return [_record_dict(row) for row in rows]
+    return _records(project, rows)
 
 
 def record_agent_session(
@@ -283,13 +347,27 @@ def record_agent_session(
     preset_label: str,
     name: str,
     cwd: str,
-    cwd_label: str,
+    source: str | None = None,
     cli_session_id: str | None,
     resumable: bool,
 ) -> dict[str, Any]:
-    """Save a session that has a tab open now. A tab reopened from history goes last."""
+    """Save a session that has a tab open now. A tab reopened from history goes last.
+
+    `source` is the source whose repository or worktree `cwd` is; None for the vault."""
     now = now_iso()
     with transaction() as s:
+        project_id = _project_id(s, project)
+        if project_id is None:
+            raise DuskError(f"project {project!r} is not registered")
+        source_id = (
+            s.scalar(
+                select(ProjectSource.id).where(
+                    ProjectSource.project_id == project_id, ProjectSource.name == source
+                )
+            )
+            if source
+            else None
+        )
         existing = s.get(AgentSession, record_id)
         if existing is not None and existing.is_open and existing.tab_order is not None:
             tab_order = existing.tab_order
@@ -297,7 +375,7 @@ def record_agent_session(
             tab_order = (
                 s.scalar(
                     select(func.max(AgentSession.tab_order)).where(
-                        AgentSession.project == project, AgentSession.is_open
+                        AgentSession.project_id == project_id, AgentSession.is_open
                     )
                 )
                 or 0
@@ -306,7 +384,7 @@ def record_agent_session(
             if name.strip():
                 existing.name = name.strip()
             existing.cwd = cwd
-            existing.cwd_label = cwd_label
+            existing.source_id = source_id
             existing.last_used_at = now
             existing.is_open = True
             existing.tab_order = tab_order
@@ -317,12 +395,12 @@ def record_agent_session(
             s.add(
                 AgentSession(
                     id=record_id,
-                    project=project,
+                    project_id=project_id,
+                    source_id=source_id,
                     preset=preset,
                     preset_label=preset_label,
                     name=name.strip(),
                     cwd=cwd,
-                    cwd_label=cwd_label,
                     cli_session_id=cli_session_id,
                     resumable=bool(resumable and cli_session_id),
                     created_at=now,
@@ -335,13 +413,13 @@ def record_agent_session(
         # Keep the newest records; never drop one whose tab is open.
         newest = (
             select(AgentSession.id)
-            .where(AgentSession.project == project)
+            .where(AgentSession.project_id == project_id)
             .order_by(AgentSession.last_used_at.desc())
             .limit(MAX_SAVED_SESSIONS)
         )
         s.execute(
             delete(AgentSession).where(
-                AgentSession.project == project,
+                AgentSession.project_id == project_id,
                 AgentSession.is_open.is_(False),
                 AgentSession.id.not_in(newest),
             )
@@ -351,11 +429,15 @@ def record_agent_session(
     return record
 
 
+def _in_project(project: str) -> Any:
+    return AgentSession.project_id == select(Project.id).where(Project.slug == project).scalar_subquery()
+
+
 def set_session_open(project: str, record_id: str, is_open: bool) -> bool:
     with transaction() as s:
         result = s.execute(
             update(AgentSession)
-            .where(AgentSession.id == record_id, AgentSession.project == project)
+            .where(AgentSession.id == record_id, _in_project(project))
             .values(is_open=is_open)
         )
     return result.rowcount > 0
@@ -374,7 +456,7 @@ def rename_agent_session_record(project: str, record_id: str, new_name: str) -> 
     with transaction() as s:
         result = s.execute(
             update(AgentSession)
-            .where(AgentSession.id == record_id, AgentSession.project == project)
+            .where(AgentSession.id == record_id, _in_project(project))
             .values(name=new_name.strip())
         )
     return get_session_record(record_id) if result.rowcount else None
@@ -383,7 +465,7 @@ def rename_agent_session_record(project: str, record_id: str, new_name: str) -> 
 def delete_agent_session_record(project: str, record_id: str) -> bool:
     with transaction() as s:
         result = s.execute(
-            delete(AgentSession).where(AgentSession.id == record_id, AgentSession.project == project)
+            delete(AgentSession).where(AgentSession.id == record_id, _in_project(project))
         )
     if result.rowcount:
         agent_log_path(record_id).unlink(missing_ok=True)
@@ -493,6 +575,8 @@ class TerminalSession:
     record_id: str | None = None
     cli_session_id: str | None = None
     socket_path: str | None = None
+    # The source the session runs in, for its saved record; None for the vault.
+    source: str | None = None
     alive: bool = True
     exit_code: int | None = None
     _buffer: deque[bytes] = field(default_factory=deque)
@@ -868,7 +952,7 @@ class TerminalManager:
                         preset_label=existing.label,
                         name=existing.name,
                         cwd=existing.cwd,
-                        cwd_label=existing.cwd_label,
+                        source=existing.source,
                         cli_session_id=existing.cli_session_id,
                         resumable=bool(existing.cli_session_id),
                     )
@@ -882,7 +966,7 @@ class TerminalManager:
             cli_session_id = saved.get("cli_session_id")
             is_resume = True
 
-        cwd_path, cwd_label = resolve_project_cwd(entry, cwd)
+        cwd_path, cwd_label, cwd_source = resolve_project_cwd_source(entry, cwd)
 
         if command_override:
             cmd = list(command_override)
@@ -998,6 +1082,7 @@ class TerminalManager:
             loop=loop,
             socket_path=socket_path,
             slave_path=slave_path,
+            source=cwd_source,
         )
         session.on_exit = self._on_session_exit
         session.start_reader()
@@ -1011,7 +1096,7 @@ class TerminalManager:
                 preset_label=label,
                 name=clean_name,
                 cwd=str(cwd_path),
-                cwd_label=cwd_label,
+                source=cwd_source,
                 cli_session_id=cli_session_id,
                 resumable=resumable,
             )

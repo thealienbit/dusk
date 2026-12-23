@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import sqlite3
 from pathlib import Path
@@ -61,6 +62,8 @@ def test_phase_1_database_is_adopted_without_rebuilding(home: Path):
             "'2026-12-22', '2026-12-22', 1, 1)"
         )
         conn.execute("INSERT INTO ui_state VALUES ('demo', 'code', '{\"repo\": \"app\"}', 'x')")
+    # The project the session belongs to, imported by migration 0003.
+    (home / "registry.json").write_text(json.dumps({"projects": {"demo": {"vault_path": str(home / "v")}}}))
     # Old JSON files must not be imported again: phase 1 already did.
     (home / "ui-state.json").write_text('{"agent_panel": {"open": true}}')
 
@@ -147,7 +150,7 @@ def test_status_reports_pending_migrations(home: Path):
         conn.commit()
     st = upgrade.status(path)
     assert st["current"] == "0001"
-    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003", "0004"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003", "0004", "0005"]
 
 
 def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
@@ -159,7 +162,7 @@ def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
     assert st["current"] is None
     assert st["adopt_at"] == upgrade.PHASE_1_REVISION
     # Adopting it at 0002 leaves only the later migrations to run.
-    assert [p.split(":")[0] for p in st["pending"]] == ["0003", "0004"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0003", "0004", "0005"]
     assert upgrade.current_revision(path) is None  # status changed nothing
 
 

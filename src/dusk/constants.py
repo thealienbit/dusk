@@ -22,3 +22,8 @@ def get_home() -> Path:
 
 def get_vaults_dir() -> Path:
     return get_home() / "vaults"
+
+
+def agent_log_path(record_id: str) -> Path:
+    """An Antigravity tab's log, from which Dusk reads the conversation id back."""
+    return get_home() / "agent-logs" / f"{record_id}.log"

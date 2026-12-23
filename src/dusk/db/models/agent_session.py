@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Index, text
+from sqlalchemy import ForeignKey, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from dusk.db.models.base import Base
@@ -12,12 +12,15 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
 
     id: Mapped[str] = mapped_column(primary_key=True)  # record id, stable across restarts
-    project: Mapped[str]
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    # The source the session runs in (its main repository or one of its worktrees); empty for
+    # the vault, or once the source is removed.
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("project_sources.id", ondelete="SET NULL"))
     preset: Mapped[str]
     preset_label: Mapped[str]
     name: Mapped[str] = mapped_column(default="", server_default="")
+    # The folder it runs in. Its label (source, source:branch, vault) is worked out when read.
     cwd: Mapped[str]
-    cwd_label: Mapped[str] = mapped_column(default="", server_default="")
     # The agent CLI's own conversation id, if known.
     cli_session_id: Mapped[str | None]
     resumable: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
@@ -28,4 +31,4 @@ class AgentSession(Base):
     tab_order: Mapped[int | None]
 
 
-Index("agent_sessions_by_project", AgentSession.project, AgentSession.last_used_at.desc())
+Index("agent_sessions_by_project", AgentSession.project_id, AgentSession.last_used_at.desc())

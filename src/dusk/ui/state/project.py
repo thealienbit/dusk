@@ -36,5 +36,5 @@ def save_project_state(slug: str, value: Any) -> dict[str, Any]:
         if "active_agent_session" in value:
             # A record of another project, or one deleted meanwhile, is not remembered.
             known = record is not None and s.get(AgentSession, record)
-            row.active_agent_session_id = record if known and known.project == slug else None
+            row.active_agent_session_id = record if known and known.project_id == row.project_id else None
         return {"mode": row.active_mode, "active_agent_session": row.active_agent_session_id}
