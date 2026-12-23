@@ -38,9 +38,10 @@ It runs on your machine as a web UI, a CLI and an MCP server.
 Requires macOS or Linux, Python 3.11+, git and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/thealienbit/dusk.git
-uv tool install --editable ./dusk
+uv tool install git+https://github.com/thealienbit/dusk.git@main
 ```
+
+To move to the latest version, run `dusk upgrade`, then restart `dusk ui`. `dusk --version` shows the commit you have.
 
 Optional: Neovim for editing, Chrome or Chromium for rendering diagrams to PNG, and any agent CLIs you want to use.
 
@@ -150,6 +151,7 @@ Each vault's `_meta/SCHEMA.md` has the full rules.
 | `dusk git`, `dusk pull`, `dusk push` | Configure and sync the docs vault |
 | `dusk diagram` | List, check, build and render Excalidraw drawings |
 | `dusk mcp` | Run the MCP server |
+| `dusk upgrade` | Upgrade to the latest version (also `dusk --upgrade`) |
 
 Add `--help` to any command for its options.
 
@@ -162,8 +164,11 @@ The web UI has no login and can open terminals on your machine. It listens on `1
 ## Development
 
 ```bash
+git clone https://github.com/thealienbit/dusk.git
+cd dusk
 uv sync --extra dev
 uv run pytest
+uv run dusk ui     # run this checkout instead of the installed version
 
 cd frontend
 npm install

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from dusk.common.errors import DuskError
 from dusk.common.git import SourceSpec
-from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT, __version__
+from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT
 from dusk.excalidraw.runner import (
     build_diagrams,
     check_diagrams,
@@ -38,6 +38,7 @@ from dusk.runtime import (
     validate_manifest,
 )
 from dusk.scaffold import add_area, init_project
+from dusk.upgrade import run_upgrade, version_text
 from dusk.vault.audit import audit as run_audit
 from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 
@@ -645,12 +646,32 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_upgrade(args: argparse.Namespace) -> int:
+    return run_upgrade()
+
+
+class _VersionAction(argparse.Action):
+    """Print the version. Finding the commit can run git, so it only happens when asked for."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        print(version_text())
+        parser.exit()
+
+
+class _UpgradeAction(argparse.Action):
+    """`dusk --upgrade`, the same as `dusk upgrade`."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        parser.exit(run_upgrade())
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
         description="Multi-project documentation vault CLI, MCP server, auditor, and localhost browser.",
     )
-    parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
+    parser.add_argument("--version", action=_VersionAction, nargs=0, help="Show the version and commit")
+    parser.add_argument("--upgrade", action=_UpgradeAction, nargs=0, help="Same as `dusk upgrade`")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # init
@@ -803,6 +824,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
     p_ui.set_defaults(func=_cmd_ui)
 
+    # upgrade
+    p_up = sub.add_parser("upgrade", help="Upgrade Dusk to the latest version")
+    p_up.set_defaults(func=_cmd_upgrade)
+
     # run (local runtime orchestrator)
     p_run = sub.add_parser(
         "run",
@@ -881,8 +906,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
     try:
+        args = parser.parse_args(argv)
         return int(args.func(args))
     except DuskError as error:
         print(f"error: {error}", file=sys.stderr)
