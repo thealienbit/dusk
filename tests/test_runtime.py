@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -187,10 +188,12 @@ services:
         assert {"runtime_manifest", "runtime_status", "runtime_logs"}.issubset(tool_names)
         assert not (tool_names & {"runtime_up", "runtime_down", "runtime_switch", "runtime_restart", "runtime_stop"})
 
-        mcp_manifest = session.runtime_manifest()
+        mcp_manifest = asyncio.run(mcp_server.call_tool("runtime_manifest", {})).structured_content
         assert mcp_manifest["configured"] is True
         assert mcp_manifest["errors"] == []
-        mcp_logs = session.runtime_logs("api", lines=20, search="BOOT_V2")
+        mcp_logs = asyncio.run(
+            mcp_server.call_tool("runtime_logs", {"service": "api", "lines": 20, "search": "BOOT_V2"})
+        ).structured_content
         assert "BOOT_V2 api greeting=shared_secret_42" in mcp_logs["text"]
 
         # 6. Verify CLI `dusk run status --format json` and UI endpoints

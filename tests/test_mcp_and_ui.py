@@ -4,13 +4,14 @@ import asyncio
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from dusk.cli import main as cli_main
-from dusk.common.errors import DuskError
 from dusk.mcp.server import DuskSession, build_server
 from dusk.registry import Registry
 from dusk.scaffold import init_project
@@ -28,6 +29,10 @@ def _make_repo(path: Path) -> str:
     return subprocess.check_output(["git", "-C", str(path), "rev-parse", "--short", "HEAD"], text=True).strip()
 
 
+def _call(server: Any, tool: str, **arguments: Any) -> dict[str, Any]:
+    return asyncio.run(server.call_tool(tool, arguments)).structured_content
+
+
 def test_mcp_stateful_multi_project_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -41,33 +46,37 @@ def test_mcp_stateful_multi_project_session(
     init_project(reg, name="alpha", sources={"alpha": repo_a}, init_git=False, auto_detect_source=False)
     init_project(reg, name="beta", sources={"beta": repo_b}, init_git=False, auto_detect_source=False)
 
-    session = DuskSession(registry=reg)
+    server = build_server(DuskSession(registry=reg))
     # Operations fail cleanly before select_project.
-    with pytest.raises(DuskError, match="no project selected"):
-        session.list()
+    with pytest.raises(ToolError, match="no project selected"):
+        _call(server, "list")
 
     # Select by repository path.
-    selected = session.select_project(path=str(repo_a))
+    selected = _call(server, "select_project", path=str(repo_a))
     assert selected["selected"]["slug"] == "alpha"
 
     # Create an epic and a task in alpha.
-    epic = session.create("epic", "Launch MVP")
-    task = session.create("task", "Build CLI", epic="launch-mvp", frontmatter={"status": "active"})
+    epic = _call(server, "create", type="epic", title="Launch MVP")
+    task = _call(
+        server, "create", type="task", title="Build CLI", epic="launch-mvp", frontmatter={"status": "active"}
+    )
     assert task["path"] == "work/launch-mvp/tasks/01-build-cli.md"
 
     # Switch to beta and verify isolation.
-    session.select_project(project="beta")
-    beta_epics = session.query(zone="work", type="epic")["rows"]
+    _call(server, "select_project", project="beta")
+    beta_epics = _call(server, "query", zone="work", type="epic")["rows"]
     assert beta_epics == []
 
     # Switch back to alpha, add a system page, verify audit + refresh_queue.
-    session.select_project(project="alpha")
-    status = session.project_status()
+    _call(server, "select_project", project="alpha")
+    status = _call(server, "project_status")
     assert status["active_tasks_count"] == 1
 
-    sys_page = session.create(
-        "system",
-        "Alpha Core",
+    sys_page = _call(
+        server,
+        "create",
+        type="system",
+        title="Alpha Core",
         area="alpha",
         frontmatter={
             "source_repo": "alpha",
@@ -76,9 +85,11 @@ def test_mcp_stateful_multi_project_session(
         },
     )["path"]
     # Replace template example assertions with real assertion + link from systems/overview.md
-    session.update(
-        sys_page,
-        [
+    _call(
+        server,
+        "update",
+        path=sys_page,
+        ops=[
             {
                 "op": "replace_text",
                 "old": "  - kind: path_exists\n    path: path/to/file-or-dir\n  - kind: file_contains\n    path: path/to/file.py\n    pattern: 'regex that must match'",
@@ -86,23 +97,27 @@ def test_mcp_stateful_multi_project_session(
             }
         ],
     )
-    session.update("systems/overview.md", [{"op": "append", "content": f"- [[{sys_page.removesuffix('.md')}]]"}])
-    assert session.audit()["clean"] is True
+    _call(
+        server,
+        "update",
+        path="systems/overview.md",
+        ops=[{"op": "append", "content": f"- [[{sys_page.removesuffix('.md')}]]"}],
+    )
+    assert _call(server, "audit")["clean"] is True
 
     # Uncommitted WIP does not cause false drift against the tracked branch (`main`).
     (repo_a / "main.py").write_text("def run():\n    return False\n", encoding="utf-8")
-    assert session.refresh_queue()["clean"] is True
+    assert _call(server, "refresh_queue")["clean"] is True
 
     # Committing to the tracked branch (`main`) triggers refresh_queue.
     subprocess.run(["git", "-C", str(repo_a), "add", "main.py"], check=True)
     subprocess.run(["git", "-C", str(repo_a), "commit", "-qm", "update run"], check=True)
-    q = session.refresh_queue()
+    q = _call(server, "refresh_queue")
     assert not q["clean"]
     assert q["queued_count"] == 1
 
-    # Verify the MCP server builds cleanly with all 21 tools registered.
-    mcp_server = build_server(session)
-    assert len(asyncio.run(mcp_server.list_tools())) == 21
+    # All 21 tools are registered.
+    assert len(asyncio.run(server.list_tools())) == 21
 
 
 def _demo_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DuskSession:
@@ -147,11 +162,12 @@ def test_mcp_keeps_every_simultaneous_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = _demo_session(tmp_path, monkeypatch)
-    session.select_project(project="demo")
-    page = session.create("epic", "Launch MVP")["path"]
+    server = build_server(session)
+    _call(server, "select_project", project="demo")
+    page = _call(server, "create", type="epic", title="Launch MVP")["path"]
 
     async def run() -> None:
-        async with Client(build_server(session)) as client:
+        async with Client(server) as client:
             results = await asyncio.gather(
                 *[
                     client.call_tool(
@@ -163,7 +179,7 @@ def test_mcp_keeps_every_simultaneous_update(
             assert not any(result.is_error for result in results)
 
     asyncio.run(run())
-    body = session.read(page)["content"]
+    body = _call(server, "read", path=page)["content"]
     assert [i for i in range(20) if f"line-{i}." not in body] == []
 
 
