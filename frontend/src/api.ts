@@ -160,8 +160,15 @@ export interface NeovimStatusInfo {
   version: string | null;
 }
 
+/** The theme, kept on the server; null until this browser first sends it. */
+export interface Appearance {
+  theme: "light" | "dark" | null;
+  dark_theme: "dark" | "dim" | null;
+}
+
 export interface SettingsResponse {
   settings: DuskSettings;
+  appearance: Appearance;
   neovim: NeovimStatusInfo;
   dusk_home: string;
   version: string;
@@ -478,6 +485,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 /** Screen state shared by all projects, kept on the server. */
 export interface GlobalUiState {
   agent_panel?: { open?: boolean; width?: number };
+  side_panel?: { width?: number; collapsed?: boolean };
 }
 
 /** Screen state for one project, kept on the server. */
@@ -651,6 +659,8 @@ export const api = {
       `/api/system/git-repos?refresh=${refresh ? "true" : "false"}`
     ),
   getSettings: () => fetchJson<SettingsResponse>("/api/settings"),
+  saveAppearance: (value: Partial<Appearance>) =>
+    putJson<{ appearance: Appearance }>("/api/settings/appearance", value),
   updateSettings: (payload: Partial<DuskSettings>) =>
     fetchJson<SettingsResponse>("/api/settings", {
       method: "PUT",

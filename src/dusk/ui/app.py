@@ -43,7 +43,13 @@ from dusk.runtime import (
     write_shared_env_text,
 )
 from dusk.scaffold import add_area, init_project
-from dusk.settings import detect_neovim, load_settings, save_settings
+from dusk.settings import (
+    detect_neovim,
+    load_appearance,
+    load_settings,
+    save_appearance,
+    save_settings,
+)
 from dusk.ui.source_code import (
     list_folder_files,
     list_repo_dir,
@@ -328,10 +334,18 @@ def create_app(
         nvim = detect_neovim(str(settings["editor"].get("neovim_binary") or ""))
         return {
             "settings": settings,
+            "appearance": load_appearance(),
             "neovim": nvim,
             "dusk_home": str(get_home()),
             "version": __version__,
         }
+
+    @app.put("/api/settings/appearance")
+    def api_put_appearance(payload: Any = Body(...)) -> dict[str, Any]:
+        try:
+            return {"appearance": save_appearance(payload)}
+        except DuskError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.put("/api/settings")
     def api_put_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -342,6 +356,7 @@ def create_app(
         nvim = detect_neovim(str(updated["editor"].get("neovim_binary") or ""))
         return {
             "settings": updated,
+            "appearance": load_appearance(),
             "neovim": nvim,
             "dusk_home": str(get_home()),
             "version": __version__,

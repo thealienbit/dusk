@@ -13,6 +13,7 @@ Layout:
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,6 +23,10 @@ from sqlalchemy.orm import Session
 from dusk.constants import get_home
 
 DB_FILENAME = "dusk.db"
+
+# Alembic logs each step at INFO, some while it is imported. Processes that turn logging on,
+# as the MCP library does, would print them on every start, so only its warnings are kept.
+logging.getLogger("alembic").setLevel(logging.WARNING)
 
 
 def db_path() -> Path:
@@ -33,12 +38,14 @@ def now_iso() -> str:
 
 
 @contextmanager
-def session() -> Iterator[Session]:
-    """A session for reading. Changes are not saved unless the caller commits."""
+def session(path: Path | None = None) -> Iterator[Session]:
+    """A session for reading. Changes are not saved unless the caller commits.
+
+    `path` defaults to the database of the current <DUSK_HOME>."""
     from dusk.db.engine import get_engine
     from dusk.db.upgrade import check_not_stale, ensure_ready
 
-    path = db_path()
+    path = path or db_path()
     ensure_ready(path)
     with Session(get_engine(path), expire_on_commit=False) as s:
         check_not_stale(s, path)
@@ -46,12 +53,12 @@ def session() -> Iterator[Session]:
 
 
 @contextmanager
-def transaction() -> Iterator[Session]:
+def transaction(path: Path | None = None) -> Iterator[Session]:
     """A session that writes: it takes the write lock up front and commits on success."""
     from dusk.db.engine import get_engine
     from dusk.db.upgrade import check_not_stale, ensure_ready
 
-    path = db_path()
+    path = path or db_path()
     ensure_ready(path)
     engine = get_engine(path).execution_options(dusk_write=True)
     with Session(engine, expire_on_commit=False) as s, s.begin():

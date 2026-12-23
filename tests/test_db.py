@@ -146,7 +146,7 @@ def test_status_reports_pending_migrations(home: Path):
         conn.commit()
     st = upgrade.status(path)
     assert st["current"] == "0001"
-    assert [p.split(":")[0] for p in st["pending"]] == ["0002"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003"]
 
 
 def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
@@ -157,7 +157,8 @@ def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
     st = upgrade.status(path)
     assert st["current"] is None
     assert st["adopt_at"] == upgrade.PHASE_1_REVISION
-    assert st["pending"] == []  # 0002 is the latest, so adopting it leaves nothing to run
+    # Adopting it at 0002 leaves only the later migrations to run.
+    assert [p.split(":")[0] for p in st["pending"]] == ["0003"]
     assert upgrade.current_revision(path) is None  # status changed nothing
 
 
@@ -167,3 +168,29 @@ def test_status_flags_an_unrecognised_database(home: Path):
         conn.execute("CREATE TABLE something_else (x)")
     st = upgrade.status(home / "dusk.db")
     assert st["unrecognised"] is True and st["pending"] == []
+
+
+def test_models_match_the_migrations(home: Path):
+    """A new database built by the migrations has exactly the tables the models describe."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from dusk.db.engine import get_engine
+    from dusk.db.models import Base
+
+    with session():
+        pass
+    with get_engine(db_path()).connect() as conn:
+        diffs = compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
+    assert diffs == []
+
+
+def test_upgrades_are_quiet_when_logging_is_on(home: Path, caplog: pytest.LogCaptureFixture):
+    """MCP servers turn logging on; Alembic's step-by-step messages must not appear there."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    with session():
+        pass
+    assert upgrade.current_revision(db_path()) == upgrade.head_revision()
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("alembic")] == []

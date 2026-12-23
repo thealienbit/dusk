@@ -1,17 +1,20 @@
-"""Persistent user-level Dusk settings stored at <DUSK_HOME>/settings.json."""
+"""Dusk's settings, kept in the `app_settings` table of Dusk's database.
+
+Versions before the database kept them in `settings.json`, imported once (migration 0003).
+The settings are returned as the same dict the web UI has always used.
+"""
 
 from __future__ import annotations
 
 import copy
-import json
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from dusk.common.errors import DuskError
-from dusk.common.files import write_atomic
-from dusk.constants import get_home
+from dusk.db import session, transaction
+from dusk.db.models import AppSettings
 
 
 DEFAULT_FONT_FAMILY = (
@@ -21,6 +24,8 @@ DEFAULT_FONT_FAMILY = (
 
 VALID_NVIM_CONFIG_MODES = ("default", "appname", "custom_init", "clean")
 VALID_CODE_EDITORS = ("codemirror", "neovim")
+VALID_THEMES = ("light", "dark")
+VALID_DARK_THEMES = ("dark", "dim")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "version": 1,
@@ -39,10 +44,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "agent_preset": "agy",
     },
 }
-
-
-def get_settings_path() -> Path:
-    return get_home() / "settings.json"
 
 
 def _merge_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -90,43 +91,116 @@ def _merge_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
     return merged
 
 
-def load_settings(path: Path | None = None) -> dict[str, Any]:
-    target = (path or get_settings_path()).expanduser().resolve()
-    if not target.is_file():
+def _settings_dict(row: AppSettings | None) -> dict[str, Any]:
+    if row is None:
         return copy.deepcopy(DEFAULT_SETTINGS)
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return copy.deepcopy(DEFAULT_SETTINGS)
-    return _merge_defaults(raw)
+    return {
+        "version": 1,
+        "editor": {
+            "code_editor": row.code_editor,
+            "neovim_enabled": row.code_editor == "neovim",
+            "neovim_binary": row.neovim_binary,
+            "neovim_config_mode": row.neovim_config_mode,
+            "neovim_appname": row.neovim_appname,
+            "neovim_config_path": row.neovim_config_path,
+            "neovim_restore_session": bool(row.neovim_restore_session),
+            "terminal_font_family": row.terminal_font_family,
+            "terminal_font_size": row.terminal_font_size,
+        },
+        "defaults": {"agent_preset": row.default_agent_preset},
+    }
 
 
-def save_settings(updates: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
-    target = (path or get_settings_path()).expanduser().resolve()
-    current = load_settings(target)
-    if isinstance(updates.get("editor"), dict):
-        ed_updates = dict(updates["editor"])
-        # Keep code_editor and neovim_enabled synchronized if only one was sent
-        if "code_editor" in ed_updates and "neovim_enabled" not in ed_updates:
-            ed_updates["neovim_enabled"] = str(ed_updates["code_editor"]).strip().lower() == "neovim"
-        elif "neovim_enabled" in ed_updates and "code_editor" not in ed_updates:
-            ed_updates["code_editor"] = "neovim" if bool(ed_updates["neovim_enabled"]) else "codemirror"
-        current["editor"].update(ed_updates)
-    if isinstance(updates.get("defaults"), dict):
-        current["defaults"].update(updates["defaults"])
-    normalized = _merge_defaults(current)
+def load_settings() -> dict[str, Any]:
+    with session() as s:
+        return _settings_dict(s.get(AppSettings, 1))
 
-    # Validate config path if custom_init is chosen and non-empty
-    ed = normalized["editor"]
-    if ed["neovim_config_mode"] == "custom_init" and ed["neovim_config_path"]:
-        cfg_path = Path(ed["neovim_config_path"]).expanduser().resolve()
-        if not cfg_path.exists():
-            raise DuskError(f"Neovim config path does not exist: {cfg_path}")
-        ed["neovim_config_path"] = str(cfg_path)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(target, json.dumps(normalized, indent=2) + "\n")
+def save_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    """Change some settings; fields not in `updates` keep their values."""
+    with transaction() as s:
+        row = s.get(AppSettings, 1)
+        current = _settings_dict(row)
+        if isinstance(updates.get("editor"), dict):
+            ed_updates = dict(updates["editor"])
+            # Keep code_editor and neovim_enabled synchronized if only one was sent
+            if "code_editor" in ed_updates and "neovim_enabled" not in ed_updates:
+                ed_updates["neovim_enabled"] = str(ed_updates["code_editor"]).strip().lower() == "neovim"
+            elif "neovim_enabled" in ed_updates and "code_editor" not in ed_updates:
+                ed_updates["code_editor"] = "neovim" if bool(ed_updates["neovim_enabled"]) else "codemirror"
+            current["editor"].update(ed_updates)
+        if isinstance(updates.get("defaults"), dict):
+            current["defaults"].update(updates["defaults"])
+        normalized = _merge_defaults(current)
+
+        # Validate config path if custom_init is chosen and non-empty
+        ed = normalized["editor"]
+        if ed["neovim_config_mode"] == "custom_init" and ed["neovim_config_path"]:
+            cfg_path = Path(ed["neovim_config_path"]).expanduser().resolve()
+            if not cfg_path.exists():
+                raise DuskError(f"Neovim config path does not exist: {cfg_path}")
+            ed["neovim_config_path"] = str(cfg_path)
+
+        if row is None:
+            row = AppSettings(id=1)
+            s.add(row)
+        row.code_editor = ed["code_editor"]
+        row.neovim_binary = ed["neovim_binary"]
+        row.neovim_config_mode = ed["neovim_config_mode"]
+        row.neovim_appname = ed["neovim_appname"]
+        row.neovim_config_path = ed["neovim_config_path"]
+        row.neovim_restore_session = ed["neovim_restore_session"]
+        row.terminal_font_family = ed["terminal_font_family"]
+        row.terminal_font_size = ed["terminal_font_size"]
+        row.default_agent_preset = normalized["defaults"]["agent_preset"]
     return normalized
+
+
+def load_appearance() -> dict[str, str | None]:
+    """The theme (light or dark) and the dark variant (dark or dim); None until first saved."""
+    with session() as s:
+        row = s.get(AppSettings, 1)
+        return {
+            "theme": row.theme if row else None,
+            "dark_theme": row.dark_theme if row else None,
+        }
+
+
+def save_appearance(updates: dict[str, Any]) -> dict[str, str | None]:
+    """Change the theme or the dark variant; a field not sent keeps its value."""
+    if not isinstance(updates, dict):
+        raise DuskError("appearance must be an object")
+    unknown = set(updates) - {"theme", "dark_theme"}
+    if unknown:
+        raise DuskError(f"Unknown appearance field(s): {', '.join(sorted(unknown))}")
+    if "theme" in updates and updates["theme"] not in VALID_THEMES:
+        raise DuskError(f"theme must be one of {', '.join(VALID_THEMES)}")
+    if "dark_theme" in updates and updates["dark_theme"] not in VALID_DARK_THEMES:
+        raise DuskError(f"dark_theme must be one of {', '.join(VALID_DARK_THEMES)}")
+    with transaction() as s:
+        row = s.get(AppSettings, 1)
+        if row is None:
+            # Settings were never saved: start the row from the defaults.
+            defaults = _merge_defaults(None)
+            ed = defaults["editor"]
+            row = AppSettings(
+                id=1,
+                code_editor=ed["code_editor"],
+                neovim_binary=ed["neovim_binary"],
+                neovim_config_mode=ed["neovim_config_mode"],
+                neovim_appname=ed["neovim_appname"],
+                neovim_config_path=ed["neovim_config_path"],
+                neovim_restore_session=ed["neovim_restore_session"],
+                terminal_font_family=ed["terminal_font_family"],
+                terminal_font_size=ed["terminal_font_size"],
+                default_agent_preset=defaults["defaults"]["agent_preset"],
+            )
+            s.add(row)
+        if "theme" in updates:
+            row.theme = updates["theme"]
+        if "dark_theme" in updates:
+            row.dark_theme = updates["dark_theme"]
+        return {"theme": row.theme, "dark_theme": row.dark_theme}
 
 
 def resolve_neovim_binary(binary_override: str = "") -> str | None:

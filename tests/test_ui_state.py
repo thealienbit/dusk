@@ -49,8 +49,23 @@ def test_global_state_round_trip(client: TestClient, home: Path):
     assert res.status_code == 200, res.text
     assert client.get("/api/ui-state").json() == {"agent_panel": {"open": True, "width": 640}}
     with sqlite3.connect(home / "dusk.db") as conn:
-        rows = conn.execute("SELECT scope, section, value FROM ui_state").fetchall()
-    assert rows == [("", "agent_panel", json.dumps({"open": True, "width": 640}))]
+        row = conn.execute("SELECT agent_panel_open, agent_panel_width FROM app_ui").fetchone()
+        assert conn.execute("SELECT count(*) FROM ui_state WHERE scope = ''").fetchone() == (0,)
+    assert row == (1, 640)
+
+
+def test_side_panel_is_kept_with_the_agent_panel(client: TestClient):
+    res = client.put("/api/ui-state/side_panel", json={"width": 300, "collapsed": True})
+    assert res.status_code == 200, res.text
+    client.put("/api/ui-state/agent_panel", json={"open": False})
+    assert client.get("/api/ui-state").json() == {
+        "agent_panel": {"open": False},
+        "side_panel": {"width": 300, "collapsed": True},
+    }
+    # A PUT replaces the section: a field left out is cleared.
+    client.put("/api/ui-state/side_panel", json={"collapsed": False})
+    assert client.get("/api/ui-state").json()["side_panel"] == {"collapsed": False}
+    assert client.put("/api/ui-state/side_panel", json={"width": "wide"}).status_code == 400
 
 
 def test_project_sections_are_separate_per_project(client: TestClient, home: Path):

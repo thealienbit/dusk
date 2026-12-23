@@ -1,19 +1,25 @@
-"""Central project vault registry stored at <DUSK_HOME>/registry.json."""
+"""The projects Dusk knows and their source repositories, kept in Dusk's database.
+
+The `projects` and `project_sources` tables of `<DUSK_HOME>/dusk.db`. Versions before the
+database kept them in `registry.json`, which the database imported once (migration 0003).
+"""
 
 from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import json
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
+
 from dusk.common.errors import DuskError
-from dusk.common.files import write_atomic
 from dusk.common.git import SourceSpec
 from dusk.common.text import slugify
 from dusk.common.worktrees import detect_linked_worktree, ensure_main_repo_source
-from dusk.constants import get_registry_path
+from dusk.db import db_path, session, transaction
+from dusk.db.models import Project, ProjectSource
 from dusk.vault.vault import Vault
 
 
@@ -33,21 +39,6 @@ class ProjectEntry:
     def sources(self) -> dict[str, Path]:
         """Backward-compatible map of repo_name -> Path."""
         return {k: spec.path for k, spec in self.source_configs.items()}
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "vault_path": str(self.vault_path),
-            "sources": {
-                k: {
-                    "path": str(spec.path),
-                    "branch": spec.branch,
-                    "remote": spec.remote,
-                }
-                for k, spec in sorted(self.source_configs.items())
-            },
-            "created_at": self.created_at,
-        }
 
     def public_dict(self, active: bool = False) -> dict[str, Any]:
         return {
@@ -73,86 +64,64 @@ class ProjectEntry:
             raise RegistryError(f"vault directory for {self.slug!r} does not exist: {self.vault_path}")
         return Vault(self.vault_path, self.source_configs)
 
-    @classmethod
-    def from_dict(cls, slug: str, data: dict[str, Any]) -> ProjectEntry:
-        raw_sources = data.get("sources") or {}
-        configs: dict[str, SourceSpec] = {}
-        for k, v in raw_sources.items():
-            if isinstance(v, dict):
-                configs[k] = SourceSpec(
-                    path=Path(v["path"]).expanduser().resolve(),
-                    branch=str(v.get("branch") or "main"),
-                    remote=str(v.get("remote") or "origin"),
-                )
-            else:
-                configs[k] = SourceSpec(
-                    path=Path(str(v)).expanduser().resolve(),
-                    branch="main",
-                    remote="origin",
-                )
-        return cls(
-            slug=slug,
-            name=str(data.get("name") or slug),
-            vault_path=Path(data["vault_path"]).expanduser().resolve(),
-            source_configs=configs,
-            created_at=str(data.get("created_at") or dt.date.today().isoformat()),
-        )
-
 
 class Registry:
-    """Manages ~/.dusk/registry.json."""
+    """Projects and their sources, in the database of the <DUSK_HOME> current when created."""
 
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = (path or get_registry_path()).expanduser().resolve()
+    def __init__(self) -> None:
+        self.db_path = db_path()
 
-    def _read_raw(self) -> dict[str, Any]:
-        if not self.path.exists():
-            return {"version": 1, "projects": {}}
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise RegistryError(f"registry at {self.path} is unreadable: {error}") from error
-        if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
-            raise RegistryError(f"registry at {self.path} has invalid structure")
-        return data
-
-    def _write_raw(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(self.path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    # --- reading -----------------------------------------------------------------
 
     def list_projects(self) -> list[ProjectEntry]:
-        raw = self._read_raw()
-        return [
-            ProjectEntry.from_dict(slug, entry)
-            for slug, entry in sorted(raw.get("projects", {}).items())
-        ]
+        with session(self.db_path) as s:
+            rows = s.scalars(
+                select(Project).options(selectinload(Project.sources)).order_by(Project.slug)
+            ).all()
+            return [_entry(row) for row in rows]
 
     def get(self, slug: str) -> ProjectEntry:
-        key = slugify(slug)
-        raw = self._read_raw()
-        data = raw.get("projects", {}).get(key)
-        if data is None:
-            available = sorted(raw.get("projects", {}).keys())
-            hint = f"available: {', '.join(available)}" if available else "no projects registered yet"
-            raise RegistryError(f"project {slug!r} is not registered ({hint})")
-        return ProjectEntry.from_dict(key, data)
+        with session(self.db_path) as s:
+            return _entry(_project_row(s, slug))
 
     def exists(self, slug: str) -> bool:
         key = slugify(slug)
-        return key in self._read_raw().get("projects", {})
+        with session(self.db_path) as s:
+            return s.scalar(select(Project.id).where(Project.slug == key)) is not None
+
+    # --- changing (each change is one transaction) ------------------------------------
 
     def upsert(self, entry: ProjectEntry) -> ProjectEntry:
-        raw = self._read_raw()
-        raw.setdefault("version", 1)
-        raw.setdefault("projects", {})[entry.slug] = entry.to_dict()
-        self._write_raw(raw)
+        with transaction(self.db_path) as s:
+            row = s.scalar(
+                select(Project).options(selectinload(Project.sources)).where(Project.slug == entry.slug)
+            )
+            if row is None:
+                row = Project(slug=entry.slug)
+                s.add(row)
+            row.name = entry.name
+            row.vault_path = str(entry.vault_path)
+            row.created_at = entry.created_at
+            # Sources are matched by name, so each keeps its id (other tables point at it).
+            existing = {source.name: source for source in row.sources}
+            for name, spec in entry.source_configs.items():
+                source = existing.pop(name, None)
+                if source is None:
+                    source = ProjectSource(name=name)
+                    row.sources.append(source)
+                source.path = str(spec.path)
+                source.branch = spec.branch
+                source.remote = spec.remote
+            for source in existing.values():
+                row.sources.remove(source)
         return entry
 
     def remove(self, slug: str) -> ProjectEntry:
-        entry = self.get(slug)
-        raw = self._read_raw()
-        raw.get("projects", {}).pop(entry.slug, None)
-        self._write_raw(raw)
+        with transaction(self.db_path) as s:
+            row = _project_row(s, slug)
+            entry = _entry(row)
+            # The database deletes its sources (ON DELETE CASCADE).
+            s.execute(delete(Project).where(Project.id == row.id))
         return entry
 
     def add_source(
@@ -163,17 +132,22 @@ class Registry:
         branch: str = "main",
         remote: str = "origin",
     ) -> ProjectEntry:
-        entry = self.get(slug)
         resolved = repo_path.expanduser().resolve()
         if not resolved.is_dir():
             raise RegistryError(f"source path does not exist: {resolved}")
+        # Checked before the transaction: it runs git, and should not hold the write lock.
         ensure_main_repo_source(resolved)
-        clean_branch = branch.strip() or "main"
-        clean_remote = remote.strip() or "origin"
-        entry.source_configs[repo_name] = SourceSpec(
-            path=resolved, branch=clean_branch, remote=clean_remote
-        )
-        return self.upsert(entry)
+        with transaction(self.db_path) as s:
+            row = _project_row(s, slug)
+            source = next((src for src in row.sources if src.name == repo_name), None)
+            if source is None:
+                source = ProjectSource(name=repo_name)
+                row.sources.append(source)
+            source.path = str(resolved)
+            source.branch = branch.strip() or "main"
+            source.remote = remote.strip() or "origin"
+            s.flush()
+            return _entry(row)
 
     def set_source_branch(
         self,
@@ -182,26 +156,23 @@ class Registry:
         branch: str,
         remote: str | None = None,
     ) -> ProjectEntry:
-        entry = self.get(slug)
-        spec = entry.source_configs.get(repo_name)
-        if spec is None:
-            raise RegistryError(f"source {repo_name!r} is not registered on project {entry.slug!r}")
         clean_branch = branch.strip()
-        if not clean_branch:
-            raise RegistryError("tracked branch name cannot be empty")
-        entry.source_configs[repo_name] = SourceSpec(
-            path=spec.path,
-            branch=clean_branch,
-            remote=(remote.strip() if remote is not None else spec.remote) or "origin",
-        )
-        return self.upsert(entry)
+        with transaction(self.db_path) as s:
+            row = _project_row(s, slug)
+            source = _source_row(row, repo_name)
+            if not clean_branch:
+                raise RegistryError("tracked branch name cannot be empty")
+            source.branch = clean_branch
+            source.remote = (remote.strip() if remote is not None else source.remote) or "origin"
+            s.flush()
+            return _entry(row)
 
     def remove_source(self, slug: str, repo_name: str) -> ProjectEntry:
-        entry = self.get(slug)
-        if repo_name not in entry.source_configs:
-            raise RegistryError(f"source {repo_name!r} is not registered on project {entry.slug!r}")
-        del entry.source_configs[repo_name]
-        return self.upsert(entry)
+        with transaction(self.db_path) as s:
+            row = _project_row(s, slug)
+            row.sources.remove(_source_row(row, repo_name))
+            s.flush()
+            return _entry(row)
 
     def match_path(self, target: Path) -> ProjectEntry | None:
         """Find the project whose vault_path or source checkout (or linked worktree) contains target."""
@@ -224,3 +195,35 @@ class Registry:
                     if best is None or depth > best[0]:
                         best = (depth, entry)
         return best[1] if best else None
+
+
+def _entry(row: Project) -> ProjectEntry:
+    return ProjectEntry(
+        slug=row.slug,
+        name=row.name,
+        vault_path=Path(row.vault_path),
+        source_configs={
+            source.name: SourceSpec(path=Path(source.path), branch=source.branch, remote=source.remote)
+            for source in row.sources
+        },
+        created_at=row.created_at,
+    )
+
+
+def _project_row(s: Session, slug: str) -> Project:
+    key = slugify(slug)
+    row = s.scalar(
+        select(Project).options(selectinload(Project.sources)).where(Project.slug == key)
+    )
+    if row is None:
+        available = s.scalars(select(Project.slug).order_by(Project.slug)).all()
+        hint = f"available: {', '.join(available)}" if available else "no projects registered yet"
+        raise RegistryError(f"project {slug!r} is not registered ({hint})")
+    return row
+
+
+def _source_row(row: Project, repo_name: str) -> ProjectSource:
+    for source in row.sources:
+        if source.name == repo_name:
+            return source
+    raise RegistryError(f"source {repo_name!r} is not registered on project {row.slug!r}")

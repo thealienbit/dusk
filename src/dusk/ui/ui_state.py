@@ -1,9 +1,11 @@
 """Screen state the web UI restores between visits, kept in Dusk's database.
 
 Browser storage is separate for every address (`localhost` and `127.0.0.1` differ), so the
-UI keeps this state on the server instead: the `ui_state` table of `<DUSK_HOME>/dusk.db`,
-with scope '' for state shared by all projects ("agent_panel") and a project slug for one
-project's state ("code", "agent"). A PUT replaces one section.
+UI keeps this state on the server instead, in `<DUSK_HOME>/dusk.db`:
+- Dusk-wide sections ("agent_panel", "side_panel") are columns of the `app_ui` table.
+- A project's sections ("code", "agent") are JSON values in the `ui_state` table, until they
+  get tables of their own.
+A PUT replaces one section.
 """
 
 from __future__ import annotations
@@ -15,10 +17,9 @@ from sqlalchemy import select
 
 from dusk.common.errors import DuskError
 from dusk.db import now_iso, session, transaction
-from dusk.db.models import UiState
+from dusk.db.models import AppUi, UiState
 
 MAX_SECTION_BYTES = 256 * 1024
-GLOBAL_SCOPE = ""
 
 
 def _is_str_map(value: Any, item_check: Callable[[Any], bool]) -> bool:
@@ -45,6 +46,16 @@ GLOBAL_SECTIONS: dict[str, dict[str, Callable[[Any], bool]]] = {
         "open": lambda v: isinstance(v, bool),
         "width": _is_width,
     },
+    "side_panel": {
+        "width": _is_width,
+        "collapsed": lambda v: isinstance(v, bool),
+    },
+}
+
+# Dusk-wide section field -> app_ui column.
+APP_UI_COLUMNS: dict[str, dict[str, str]] = {
+    "agent_panel": {"open": "agent_panel_open", "width": "agent_panel_width"},
+    "side_panel": {"width": "side_panel_width", "collapsed": "side_panel_collapsed"},
 }
 
 PROJECT_SECTIONS: dict[str, dict[str, Callable[[Any], bool]]] = {
@@ -111,11 +122,31 @@ def _save(
 
 
 def load_global_state() -> dict[str, Any]:
-    return _load(GLOBAL_SCOPE, GLOBAL_SECTIONS)
+    """Each Dusk-wide section that has been saved; a field never saved is left out."""
+    with session() as s:
+        row = s.get(AppUi, 1)
+        result: dict[str, Any] = {}
+        for section, columns in APP_UI_COLUMNS.items():
+            values = {
+                field: getattr(row, column)
+                for field, column in columns.items()
+                if row is not None and getattr(row, column) is not None
+            }
+            if values:
+                result[section] = values
+        return result
 
 
 def save_global_state(section: str, value: Any) -> dict[str, Any]:
-    return _save(GLOBAL_SCOPE, GLOBAL_SECTIONS, section, value)
+    clean = _validate(GLOBAL_SECTIONS, section, value)
+    with transaction() as s:
+        row = s.get(AppUi, 1)
+        if row is None:
+            row = AppUi(id=1)
+            s.add(row)
+        for field, column in APP_UI_COLUMNS[section].items():
+            setattr(row, column, clean.get(field))
+    return clean
 
 
 def load_project_state(slug: str) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { api, type TreeNode } from "../api";
@@ -59,10 +59,14 @@ function writeStored(key: string, value: string): void {
   }
 }
 
-function loadSidebarWidth(): number {
-  const raw = Number(readStored(SIDEBAR_WIDTH_KEY));
+function clampSidebarWidth(raw: number): number {
   if (!Number.isFinite(raw) || raw <= 0) return SIDEBAR_DEFAULT_WIDTH;
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, raw));
+}
+
+/** This browser's copy of the side panel width, used only until the server answers. */
+function loadSidebarWidth(): number {
+  return clampSidebarWidth(Number(readStored(SIDEBAR_WIDTH_KEY)));
 }
 
 function loadMode(slug: string): ProjectMode {
@@ -114,10 +118,20 @@ export function ProjectLayout() {
   }>({ slug, sources: NO_SOURCES });
   const sources = loadedSources.slug === slug ? loadedSources.sources : NO_SOURCES;
   const [searchText, setSearchText] = useState("");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(
     () => readStored(SIDEBAR_COLLAPSED_KEY) === "true"
   );
-  const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const [sidebarWidth, setSidebarWidthState] = useState<number>(loadSidebarWidth);
+  // Set once the user changes the side panel, so the server's saved layout no longer applies.
+  const sidebarChangedRef = useRef(false);
+  const setSidebarCollapsed = useCallback((next: SetStateAction<boolean>) => {
+    sidebarChangedRef.current = true;
+    setSidebarCollapsedState(next);
+  }, []);
+  const setSidebarWidth = useCallback((next: SetStateAction<number>) => {
+    sidebarChangedRef.current = true;
+    setSidebarWidthState(next);
+  }, []);
   // Open or closed is kept on the server for all projects, so the panel stays as it was
   // after opening Settings, switching project, or reloading.
   const [terminalOpen, setTerminalOpen] = useState(() => cachedAgentPanelState()?.open ?? false);
@@ -361,13 +375,52 @@ export function ProjectLayout() {
   });
   const runtime = useRuntimeWorkspaceState({ slug, enabled: mode === "runtime" });
 
-  // Persist side panel state
+  // The side panel's width and collapsed state are kept on the server for every address
+  // Dusk is opened on; this browser keeps a copy only to draw the first frame. A change made
+  // before the server answers wins over the server's.
+  const [sidebarLoaded, setSidebarLoaded] = useState(false);
+  const sidebarServerRef = useRef<{ width?: number; collapsed?: boolean }>({});
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .uiState()
+      .then((res) => {
+        if (cancelled) return;
+        const saved = res.side_panel ?? {};
+        sidebarServerRef.current = saved;
+        if (!sidebarChangedRef.current) {
+          if (typeof saved.width === "number") setSidebarWidthState(clampSidebarWidth(saved.width));
+          if (typeof saved.collapsed === "boolean") setSidebarCollapsedState(saved.collapsed);
+        }
+        setSidebarLoaded(true);
+      })
+      .catch(() => {
+        // offline: keep this browser's copy and do not save
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     writeStored(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
   useEffect(() => {
     writeStored(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarWidth)));
   }, [sidebarWidth]);
+  // Saved shortly after the last change, so dragging the edge sends one request.
+  useEffect(() => {
+    if (!sidebarLoaded) return;
+    const next = { width: Math.round(sidebarWidth), collapsed: sidebarCollapsed };
+    const server = sidebarServerRef.current;
+    if (server.width === next.width && server.collapsed === next.collapsed) return;
+    const timer = window.setTimeout(() => {
+      sidebarServerRef.current = next;
+      api.saveUiState("side_panel", next).catch(() => {
+        // the next change saves again
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [sidebarLoaded, sidebarWidth, sidebarCollapsed]);
 
   // Focus pane helper (blurs xterm cleanly when leaving terminal, focuses xterm when entering)
   const focusPane = useCallback(

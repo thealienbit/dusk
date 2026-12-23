@@ -20,9 +20,5 @@ def get_home() -> Path:
     return (Path.home() / f".{APP_NAME}").resolve()
 
 
-def get_registry_path() -> Path:
-    return get_home() / "registry.json"
-
-
 def get_vaults_dir() -> Path:
     return get_home() / "vaults"
