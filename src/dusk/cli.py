@@ -13,6 +13,7 @@ from pathlib import Path
 from dusk.common.errors import DuskError
 from dusk.common.git import SourceSpec
 from dusk.constants import APP_NAME, DEFAULT_UI_HOST, DEFAULT_UI_PORT
+from dusk.desktop import install, is_installed, open_app
 from dusk.excalidraw.runner import (
     build_diagrams,
     check_diagrams,
@@ -379,6 +380,8 @@ def _cmd_ui(args: argparse.Namespace) -> int:
 
     url = f"http://{args.host}:{args.port}"
     print(f"Starting Dusk web UI at {url}")
+    if sys.platform == "darwin" and not is_installed():
+        print("Tip: run `dusk app` to install the desktop app.")
     if args.open:
         webbrowser.open(url)
     uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
@@ -646,6 +649,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_app(args: argparse.Namespace) -> int:
+    app = install()
+    if not args.no_open:
+        open_app(app, args.url)
+    return 0
+
+
 def _cmd_upgrade(args: argparse.Namespace) -> int:
     return run_upgrade()
 
@@ -823,6 +833,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=DEFAULT_UI_PORT)
     p_ui.add_argument("--open", action="store_true", help="Open browser automatically")
     p_ui.set_defaults(func=_cmd_ui)
+
+    # app
+    p_app = sub.add_parser("app", help="Open the desktop app, installing or updating it first (macOS)")
+    p_app.add_argument("--url", help="Show the Dusk running at this local address, in a window of its own")
+    p_app.add_argument("--no-open", action="store_true", help="Install or update the app without opening it")
+    p_app.set_defaults(func=_cmd_app)
 
     # upgrade
     p_up = sub.add_parser("upgrade", help="Upgrade Dusk to the latest version")

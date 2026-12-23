@@ -85,7 +85,11 @@ export function XtermPane({
       theme: TERMINAL_THEMES[themeRef.current],
     });
     const fitAddon = new FitAddon();
-    const linksAddon = new WebLinksAddon();
+    // The addon's own handler opens a blank tab and then points it at the link. The desktop app
+    // sends links to the browser, so it needs the address up front.
+    const linksAddon = new WebLinksAddon((_event, uri) => {
+      window.open(uri, "_blank", "noopener");
+    });
     term.loadAddon(fitAddon);
     term.loadAddon(linksAddon);
     term.open(container);

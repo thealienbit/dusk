@@ -92,6 +92,9 @@ def _ui_is_running() -> bool:
 
 def run_upgrade() -> int:
     """Upgrade a uv tool install to the latest version, and say what needs a restart."""
+    # Imported here because dusk.desktop uses this module, and before uv replaces the files.
+    from dusk.desktop import is_installed
+
     before = current_install()
     if before.local_path:
         raise DuskError(
@@ -126,11 +129,21 @@ def run_upgrade() -> int:
         print(f"Dusk is already up to date at {after.label}.")
         return 0
 
-    print(f"Upgraded Dusk from {before.label} to {after.label}.")
+    print(f"Upgraded Dusk from {before.label} to {after.label}.", flush=True)
+    has_app = is_installed()
+    if has_app:
+        # In a new process, because this one is still running the old code.
+        python = str(tool_env / "bin" / "python")
+        prepared = subprocess.run([python, "-P", "-m", "dusk.cli", "app", "--no-open"], check=False)
+        if prepared.returncode != 0:
+            print(f"The desktop app was not updated. Run `{APP_NAME} app` to try again.")
     if _ui_is_running():
+        restart = f"stop it and run `{APP_NAME} ui --open` again"
+        if has_app:
+            restart = f"quit and reopen the desktop app, or if you started it with `{APP_NAME} ui`, {restart}"
         print(
-            f"Dusk is running at http://{DEFAULT_UI_HOST}:{DEFAULT_UI_PORT}. Stop it and run "
-            f"`{APP_NAME} ui --open` again to use the new version. This closes its agent terminals."
+            f"Dusk is running at http://{DEFAULT_UI_HOST}:{DEFAULT_UI_PORT}. To use the new version, "
+            f"{restart}. This closes its agent terminals."
         )
     else:
         print(f"Restart `{APP_NAME} ui` if it is running on another port.")

@@ -2,7 +2,7 @@
 
 A local workspace for building software with coding agents. Dusk brings your project's docs, source code, running services and agent sessions into one place, across all your repositories and git worktrees.
 
-It runs on your machine as a web UI, a CLI and an MCP server.
+It runs on your machine as a web UI, a CLI, an MCP server and a macOS desktop app.
 
 ## Features
 
@@ -41,7 +41,15 @@ Requires macOS or Linux, Python 3.11+, git and [uv](https://docs.astral.sh/uv/).
 uv tool install git+https://github.com/thealienbit/dusk.git@main
 ```
 
-To move to the latest version, run `dusk upgrade`, then restart `dusk ui`. `dusk --version` shows the commit you have.
+On a Mac, install and open the desktop app next. The first run downloads Electron, about 120 MB:
+
+```bash
+dusk app
+```
+
+On Linux, or to use your browser instead, run `dusk ui --open`.
+
+To move to the latest version, run `dusk upgrade`, then quit and reopen the app, or restart `dusk ui`. `dusk --version` shows the commit you have.
 
 Optional: Neovim for editing, Chrome or Chromium for rendering diagrams to PNG, and any agent CLIs you want to use.
 
@@ -61,6 +69,15 @@ dusk init my-project --vault-path /path/to/vault --source api=/path/to/api
 ```
 
 To edit code in the UI, choose Neovim in **Settings**. The default viewer is read-only.
+
+## Desktop app
+
+`dusk app` installs the app in `~/Applications`. After that you can also open it from the Dock or Spotlight.
+
+- It shows the same UI as the browser, and both can be open at once.
+- If Dusk is not running, the app starts it, so you don't need to keep a terminal open. If `dusk ui` is running, the app connects to it.
+- Closing the window hides it and leaves agents running. Quitting stops the server if the app started it, and asks first if terminals are open.
+- You can run `dusk upgrade` while the app is open. The new version is used after you quit and reopen it.
 
 ## Running services
 
@@ -145,6 +162,7 @@ Each vault's `_meta/SCHEMA.md` has the full rules.
 |---|---|
 | `dusk init` | Create a project or attach a vault |
 | `dusk projects` | Manage projects, linked repositories and tracked branches |
+| `dusk app` | Install and open the desktop app (macOS) |
 | `dusk ui` | Open the web UI |
 | `dusk run` | Manage services, worktrees, logs and shared envs |
 | `dusk audit` | Check docs against source code |
@@ -169,6 +187,8 @@ cd dusk
 uv sync --extra dev
 uv run pytest
 uv run dusk ui     # run this checkout instead of the installed version
+uv run dusk app    # install a separate "Dusk Dev" app: port 4174, data in ~/.dusk-dev
+dusk app --url http://127.0.0.1:5173    # show a running dev server in its own window
 
 cd frontend
 npm install

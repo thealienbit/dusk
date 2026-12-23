@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from dusk import upgrade
+from dusk import desktop, upgrade
 from dusk.cli import main
 from dusk.common.errors import DuskError
 from dusk.upgrade import Install
@@ -39,6 +39,9 @@ def uv_tool(tmp_path, monkeypatch):
     real_run = subprocess.run
 
     def fake_run(cmd, **kwargs):
+        if cmd[1:] == ["-P", "-m", "dusk.cli", "app", "--no-open"]:
+            calls.append((cmd, ""))
+            return subprocess.CompletedProcess(cmd, 0)
         if cmd[0] != "/bin/uv":  # git, which finds the checkout's commit
             return real_run(cmd, **kwargs)
         calls.append((cmd, kwargs["env"]["UV_TOOL_DIR"]))
@@ -48,6 +51,7 @@ def uv_tool(tmp_path, monkeypatch):
     monkeypatch.setattr(upgrade.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(upgrade.subprocess, "run", fake_run)
     monkeypatch.setattr(upgrade, "_ui_is_running", lambda: False)
+    monkeypatch.setattr(desktop, "is_installed", lambda: False)
     return calls
 
 
@@ -98,6 +102,15 @@ def test_upgrade_says_when_the_running_ui_needs_a_restart(uv_tool, monkeypatch, 
     monkeypatch.setattr(upgrade, "_ui_is_running", lambda: True)
     upgrade.run_upgrade()
     assert "closes its agent terminals" in capsys.readouterr().out
+
+
+def test_upgrade_updates_an_installed_desktop_app(uv_tool, monkeypatch, capsys):
+    installs(monkeypatch, OLD, NEW)
+    monkeypatch.setattr(desktop, "is_installed", lambda: True)
+    monkeypatch.setattr(upgrade, "_ui_is_running", lambda: True)
+    assert upgrade.run_upgrade() == 0
+    assert [cmd[-2:] for cmd, _ in uv_tool] == [["upgrade", "dusk"], ["app", "--no-open"]]
+    assert "quit and reopen the desktop app" in capsys.readouterr().out
 
 
 def test_upgrade_with_nothing_new_does_not_ask_for_a_restart(uv_tool, monkeypatch, capsys):
