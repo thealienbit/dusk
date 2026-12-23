@@ -11,6 +11,7 @@ import { GitSyncView } from "./pages/GitSyncView";
 import { SourceCodeView } from "./pages/SourceCodeView";
 import { RuntimeView } from "./pages/RuntimeView";
 import { SettingsPage } from "./pages/SettingsPage";
+import { ProjectHome } from "./pages/ProjectHome";
 
 export default function App() {
   return (
@@ -18,7 +19,7 @@ export default function App() {
       <Route path="/" element={<ProjectsPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="/projects/:slug" element={<ProjectLayout />}>
-        <Route index element={<Navigate to="page/systems/overview.md" replace />} />
+        <Route index element={<ProjectHome />} />
         <Route path="dashboard" element={<DashboardView />} />
         <Route path="sources" element={<SourcesView />} />
         <Route path="code" element={<SourceCodeView />} />

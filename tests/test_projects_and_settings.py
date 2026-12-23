@@ -101,7 +101,10 @@ def test_registry_settings_and_agent_panel_are_imported_once(home: Path, tmp_pat
     assert load_appearance() == {"theme": None, "dark_theme": None}
 
     assert _rows(home, "SELECT agent_panel_open, agent_panel_width FROM app_ui") == [(1, 700)]
-    assert _rows(home, "SELECT scope, section FROM ui_state") == [("alpha", "code")]
+    # The project's own phase 1 state went on to the Code tables (migration 0004).
+    from dusk.ui.state.code import load_code_state
+
+    assert load_code_state("alpha") == {"repo": "api"}
     imported = json.loads(_rows(home, "SELECT value FROM meta WHERE key = 'imported_files'")[0][0])
     assert str(home / "registry.json") in imported and str(home / "settings.json") in imported
 

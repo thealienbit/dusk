@@ -69,12 +69,11 @@ from dusk.ui.terminal import (
     rename_agent_session_record,
     vault_revision,
 )
-from dusk.ui.ui_state import (
-    load_global_state,
-    load_project_state,
-    save_global_state,
-    save_project_state,
-)
+from dusk.ui.state.code import load_code_state, save_code_state
+from dusk.ui.state.docs import load_docs_state, save_docs_state
+from dusk.ui.state.layout import load_layout, save_layout
+from dusk.ui.state.project import load_project_state, save_project_state
+from dusk.ui.state.runtime_view import load_runtime_view, save_runtime_view
 from dusk.vault.audit import audit as run_audit
 from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.vault.parser import IGNORED_PARTS, LinkIndex, load_pages
@@ -364,12 +363,12 @@ def create_app(
 
     @app.get("/api/ui-state")
     def api_get_ui_state() -> dict[str, Any]:
-        return load_global_state()
+        return load_layout()
 
     @app.put("/api/ui-state/{section}")
     def api_put_ui_state(section: str, payload: Any = Body(...)) -> dict[str, Any]:
         try:
-            return save_global_state(section, payload)
+            return save_layout(section, payload)
         except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -463,20 +462,29 @@ def create_app(
         """Name and linked repositories only; the dashboard adds stats, which read every page."""
         return {"project": _project_or_404(reg, slug).public_dict()}
 
-    @app.get("/api/projects/{slug}/ui-state")
-    def api_get_project_ui_state(slug: str) -> dict[str, Any]:
-        entry = _project_or_404(reg, slug)
-        return load_project_state(entry.slug)
+    # A project's screen state: one GET and PUT per entity (see dusk.ui.state).
+    state_entities = {
+        "state": (load_project_state, save_project_state),
+        "docs-state": (load_docs_state, save_docs_state),
+        "code-state": (load_code_state, save_code_state),
+        "runtime-view": (load_runtime_view, save_runtime_view),
+    }
 
-    @app.put("/api/projects/{slug}/ui-state/{section}")
-    def api_put_project_ui_state(
-        slug: str, section: str, payload: Any = Body(...)
-    ) -> dict[str, Any]:
-        entry = _project_or_404(reg, slug)
-        try:
-            return save_project_state(entry.slug, section, payload)
-        except DuskError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+    def _add_state_routes(name: str, load: Any, save: Any) -> None:
+        @app.get(f"/api/projects/{{slug}}/{name}", name=f"get_project_{name}")
+        def get_state(slug: str) -> dict[str, Any]:
+            return load(_project_or_404(reg, slug).slug)
+
+        @app.put(f"/api/projects/{{slug}}/{name}", name=f"put_project_{name}")
+        def put_state(slug: str, payload: Any = Body(...)) -> dict[str, Any]:
+            entry = _project_or_404(reg, slug)
+            try:
+                return save(entry.slug, payload)
+            except DuskError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+
+    for name, (load, save) in state_entities.items():
+        _add_state_routes(name, load, save)
 
     @app.get("/api/projects/{slug}/dashboard")
     def api_dashboard(slug: str) -> dict[str, Any]:

@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import {
   api,
-  type ProjectUiState,
+  type ProjectState,
   type SavedAgentSession,
   type SourceBranches,
   type TerminalPreset,
@@ -450,9 +450,11 @@ export function AgentTerminalDrawer({
     Promise.all([
       api.terminalPresets(),
       api.listTerminals(slug),
-      api.projectUiState(slug).catch(() => ({}) as ProjectUiState),
+      api
+        .projectState(slug)
+        .catch((): ProjectState => ({ mode: null, active_agent_session: null })),
     ])
-      .then(([presetRes, listRes, uiState]) => {
+      .then(([presetRes, listRes, projectState]) => {
         if (!active) return;
         setPresets(presetRes.presets);
         const preferred = loadStoredPreset(defaultAgentPreset);
@@ -463,7 +465,7 @@ export function AgentTerminalDrawer({
 
         setSessions(listRes.sessions);
         // Reopen the tab that was active, else the newest one
-        const remembered = uiState.agent?.active_record;
+        const remembered = projectState.active_agent_session;
         const last = listRes.sessions[listRes.sessions.length - 1];
         const match = remembered ? listRes.sessions.find((s) => s.record_id === remembered) : undefined;
         setActiveId((match ?? last)?.id ?? null);
@@ -509,7 +511,7 @@ export function AgentTerminalDrawer({
   const activeRecord = sessions.find((s) => s.id === activeId)?.record_id ?? null;
   useEffect(() => {
     if (tabStateSlugRef.current !== slug) return;
-    api.saveProjectUiState(slug, "agent", { active_record: activeRecord }).catch(() => {});
+    api.saveProjectState(slug, { active_agent_session: activeRecord }).catch(() => {});
   }, [slug, activeRecord]);
 
   useEffect(() => {

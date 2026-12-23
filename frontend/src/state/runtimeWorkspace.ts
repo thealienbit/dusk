@@ -13,6 +13,7 @@ import {
   type RuntimeReplace,
   type RuntimeStatusData,
   type WorktreeInfo,
+  type RuntimeViewState,
 } from "../api";
 import { agreedProcesses, rowsToAsk, type ReplaceCommand, type ReplaceQuestion } from "./replaceExternal";
 
@@ -48,7 +49,10 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
   const [status, setStatus] = useState<RuntimeStatusData | null>(null);
   const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
   const [selectedLog, setSelectedLog] = useState("");
+  // Filters the services list in the side panel; kept only while the page is open
   const [filter, setFilter] = useState("");
+  // Filters the lines of the selected log; saved with the selected log
+  const [logFilter, setLogFilter] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [question, setQuestion] = useState<ReplaceQuestion | null>(null);
@@ -62,6 +66,7 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
     setWorktreesByRepo({});
     setSelectedLog("");
     setFilter("");
+    setLogFilter("");
     setBusyKey(null);
     setError(null);
     setQuestion(null);
@@ -101,12 +106,54 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
     };
   }, [enabled, slug, tick]);
 
-  // Start on the first service's log
+  // The selected log and the filter are kept on the server for each project. Until they
+  // have loaded nothing is chosen or saved, so the defaults never replace what was stored.
+  const [viewSlug, setViewSlug] = useState<string | null>(null);
+  const viewLoaded = viewSlug === slug;
+  const savedViewRef = useRef<RuntimeViewState | null>(null);
   useEffect(() => {
-    if (selectedLog || !status) return;
+    if (!slug) return;
+    let active = true;
+    api
+      .runtimeView(slug)
+      .catch((): RuntimeViewState => ({ selected_log: null, filter: null }))
+      .then((saved) => {
+        if (!active) return;
+        savedViewRef.current = saved;
+        if (saved.selected_log) setSelectedLog(saved.selected_log);
+        if (saved.filter) setLogFilter(saved.filter);
+        setViewSlug(slug);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug]);
+
+  // Saved shortly after the last change, so typing in the log filter sends one request
+  useEffect(() => {
+    if (!viewLoaded) return;
+    const next = { selected_log: selectedLog || null, filter: logFilter || null };
+    const saved = savedViewRef.current;
+    if (saved && saved.selected_log === next.selected_log && saved.filter === next.filter) return;
+    const timer = window.setTimeout(() => {
+      savedViewRef.current = next;
+      api.saveRuntimeView(slug, next).catch(() => {
+        // the next change saves again
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [viewLoaded, slug, selectedLog, logFilter]);
+
+  // Start on the first service's log, or when the saved one is no longer in the manifest
+  useEffect(() => {
+    if (!viewLoaded || !status) return;
+    const known =
+      status.services.some((svc) => svc.name === selectedLog) ||
+      (selectedLog === "infra" && status.infra.length > 0);
+    if (known) return;
     if (status.services.length > 0) setSelectedLog(status.services[0].name);
     else if (status.infra.length > 0) setSelectedLog("infra");
-  }, [status, selectedLog]);
+  }, [viewLoaded, status, selectedLog]);
 
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -213,6 +260,8 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
       setSelectedLog,
       filter,
       setFilter,
+      logFilter,
+      setLogFilter,
       busyKey,
       error,
       setError,
@@ -233,6 +282,7 @@ export function useRuntimeWorkspaceState({ slug, enabled }: RuntimeWorkspaceOpti
       worktreesByRepo,
       selectedLog,
       filter,
+      logFilter,
       busyKey,
       error,
       refresh,

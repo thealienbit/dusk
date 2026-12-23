@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from dusk.common.errors import DuskError
 from dusk.db import db_path, session, transaction, upgrade
-from dusk.db.models import AgentSession, UiState
+from dusk.db.models import AgentSession, AppUi
 
 # The schema phase 1 created with plain SQL, before Alembic (PRAGMA user_version = 1).
 PHASE_1_SQL = """
@@ -44,7 +44,7 @@ def test_new_database_is_created_at_the_latest_migration(home: Path):
     with session() as s:
         assert s.scalars(text("SELECT 1")).one() == 1
     path = db_path()
-    assert {"meta", "ui_state", "agent_sessions", "alembic_version"} <= _tables(path)
+    assert {"meta", "project_ui", "agent_sessions", "alembic_version"} <= _tables(path)
     assert upgrade.current_revision(path) == upgrade.head_revision()
     # A new database needs no backup.
     assert not (home / "backups").exists()
@@ -67,8 +67,9 @@ def test_phase_1_database_is_adopted_without_rebuilding(home: Path):
     with session() as s:
         row = s.get(AgentSession, "r1")
         assert row is not None and row.is_open and row.tab_order == 1
-        assert s.get(UiState, ("demo", "code")).value == '{"repo": "app"}'
-        assert s.get(UiState, ("", "agent_panel")) is None
+        # Its screen state went through the later migrations: the old file was not imported.
+        assert s.get(AppUi, 1).agent_panel_open is None
+    assert "ui_state" not in _tables(path)
     assert upgrade.current_revision(path) == upgrade.head_revision()
 
 
@@ -78,7 +79,7 @@ def test_older_database_is_backed_up_then_upgraded(home: Path):
         upgrade.command.upgrade(upgrade.alembic_config(conn), "0001")
         conn.commit()
     with transaction() as s:
-        s.add(UiState(scope="", section="agent_panel", value="{}", updated_at="x"))
+        s.get(AppUi, 1).agent_panel_open = True
     assert upgrade.current_revision(path) == upgrade.head_revision()
     backups = list((home / "backups").glob("dusk-0001-*.db"))
     assert len(backups) == 1
@@ -146,7 +147,7 @@ def test_status_reports_pending_migrations(home: Path):
         conn.commit()
     st = upgrade.status(path)
     assert st["current"] == "0001"
-    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003", "0004"]
 
 
 def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
@@ -158,7 +159,7 @@ def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
     assert st["current"] is None
     assert st["adopt_at"] == upgrade.PHASE_1_REVISION
     # Adopting it at 0002 leaves only the later migrations to run.
-    assert [p.split(":")[0] for p in st["pending"]] == ["0003"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0003", "0004"]
     assert upgrade.current_revision(path) is None  # status changed nothing
 
 

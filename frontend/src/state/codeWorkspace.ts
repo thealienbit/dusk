@@ -36,19 +36,6 @@ interface PersistedCodeState {
 const MAX_REMEMBERED_WORKTREES = 50;
 const SAVE_DELAY_MS = 400;
 
-/** Code mode state saved by earlier versions in this browser, used once to seed the server. */
-function loadLegacyCodeState(slug: string): PersistedCodeState {
-  if (!slug) return {};
-  try {
-    const raw = window.localStorage.getItem(`dusk.code.state.${slug}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as PersistedCodeState) : {};
-  } catch {
-    return {};
-  }
-}
-
 /** Keep only the most recently used worktrees' entries, with `key` as the newest. */
 function touchEntry<T>(
   map: Record<string, T> | undefined,
@@ -116,7 +103,7 @@ export function useCodeWorkspaceState({
     const pending = pendingSaveRef.current;
     if (!pending) return;
     pendingSaveRef.current = null;
-    api.saveProjectUiState(pending.slug, "code", pending.state, keepalive).catch(() => {
+    api.saveCodeState(pending.slug, pending.state, keepalive).catch(() => {
       // the next change saves again
     });
   }, []);
@@ -193,7 +180,7 @@ export function useCodeWorkspaceState({
     setWorktreesLoaded(false);
   }
 
-  // Load the saved state from the server, seeding it once from this browser's old copy
+  // Load the saved state from the server
   useEffect(() => {
     if (!slug) return;
     let active = true;
@@ -208,19 +195,8 @@ export function useCodeWorkspaceState({
       setStateSlug(slug);
     };
     api
-      .projectUiState(slug)
-      .then((res) => {
-        const stored = res.code as PersistedCodeState | undefined;
-        if (stored) {
-          apply(stored);
-          return;
-        }
-        const legacy = loadLegacyCodeState(slug);
-        apply(legacy);
-        if (active && Object.keys(legacy).length > 0) {
-          api.saveProjectUiState(slug, "code", legacy).catch(() => {});
-        }
-      })
+      .codeState(slug)
+      .then((res) => apply(res as PersistedCodeState))
       .catch(() => apply({}));
     return () => {
       active = false;

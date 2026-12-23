@@ -48,6 +48,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "g g  /  G", desc: "Jump to top / bottom" },
       { keys: "Enter / l / h", desc: "Open file, expand folder, or collapse folder" },
       { keys: "H  or  Backspace", desc: "Go back to previous doc page" },
+      { keys: "L", desc: "Go forward to the next doc page" },
       { keys: "] c  /  [ c", desc: "Next / previous diff hunk in Code Diff view" },
       { keys: "/", desc: "Focus search / filter input" },
     ],
@@ -175,6 +176,7 @@ export type DuskCommand =
   | { type: "mode:code"; tab?: "changes" | "files" }
   | { type: "mode:runtime" }
   | { type: "nav:back" }
+  | { type: "nav:forward" }
   | { type: "nav:settings" }
   | { type: "nav:vault"; view: "audit" | "git" | "dashboard" | "sources" | "diagrams" | "runtime" }
   | { type: "nav:search" }

@@ -488,11 +488,26 @@ export interface GlobalUiState {
   side_panel?: { width?: number; collapsed?: boolean };
 }
 
-/** Screen state for one project, kept on the server. */
-export interface ProjectUiState {
-  code?: Record<string, unknown>;
+export type ProjectMode = "docs" | "code" | "runtime" | "diagrams";
+
+/** A project's own state, kept on the server. */
+export interface ProjectState {
+  mode: ProjectMode | null;
   /** The saved session record of the active agent tab; tab ids change on restart. */
-  agent?: { active_record?: string | null };
+  active_agent_session: string | null;
+}
+
+/** Docs mode: the current page, and the back and forward stacks, newest first. */
+export interface DocsState {
+  current_page: string | null;
+  back: string[];
+  forward: string[];
+}
+
+/** Runtime mode: the selected log (a service name or "infra") and the log filter. */
+export interface RuntimeViewState {
+  selected_log: string | null;
+  filter: string | null;
 }
 
 /** Keepalive requests outlive the page, but browsers cap their body at 64 KB. */
@@ -512,16 +527,23 @@ export const api = {
   uiState: () => fetchJson<GlobalUiState>("/api/ui-state"),
   saveUiState: (section: keyof GlobalUiState, value: unknown, keepalive = false) =>
     putJson(`/api/ui-state/${section}`, value, keepalive),
-  projectUiState: (slug: string) =>
-    fetchJson<ProjectUiState>(`/api/projects/${encodeURIComponent(slug)}/ui-state`),
-  saveProjectUiState: (
-    slug: string,
-    section: keyof ProjectUiState,
-    value: unknown,
-    keepalive = false
-  ) =>
-    putJson(
-      `/api/projects/${encodeURIComponent(slug)}/ui-state/${section}`,
+  projectState: (slug: string) =>
+    fetchJson<ProjectState>(`/api/projects/${encodeURIComponent(slug)}/state`),
+  saveProjectState: (slug: string, value: Partial<ProjectState>, keepalive = false) =>
+    putJson<ProjectState>(`/api/projects/${encodeURIComponent(slug)}/state`, value, keepalive),
+  docsState: (slug: string) =>
+    fetchJson<DocsState>(`/api/projects/${encodeURIComponent(slug)}/docs-state`),
+  saveDocsState: (slug: string, value: DocsState, keepalive = false) =>
+    putJson<DocsState>(`/api/projects/${encodeURIComponent(slug)}/docs-state`, value, keepalive),
+  codeState: (slug: string) =>
+    fetchJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(slug)}/code-state`),
+  saveCodeState: (slug: string, value: unknown, keepalive = false) =>
+    putJson(`/api/projects/${encodeURIComponent(slug)}/code-state`, value, keepalive),
+  runtimeView: (slug: string) =>
+    fetchJson<RuntimeViewState>(`/api/projects/${encodeURIComponent(slug)}/runtime-view`),
+  saveRuntimeView: (slug: string, value: RuntimeViewState, keepalive = false) =>
+    putJson<RuntimeViewState>(
+      `/api/projects/${encodeURIComponent(slug)}/runtime-view`,
       value,
       keepalive
     ),

@@ -1,6 +1,6 @@
 import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { api, type TreeNode } from "../api";
 import {
   AgentTerminalDrawer,
@@ -38,6 +38,7 @@ import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorksp
 import { FileEditorDialog } from "../components/FileEditorDialog";
 import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
+import { pageHref, useDocsHistory } from "../state/docsHistory";
 
 const SIDEBAR_WIDTH_KEY = "dusk.docs.sidebar.width";
 const SIDEBAR_COLLAPSED_KEY = "dusk.docs.sidebar.collapsed";
@@ -67,11 +68,6 @@ function clampSidebarWidth(raw: number): number {
 /** This browser's copy of the side panel width, used only until the server answers. */
 function loadSidebarWidth(): number {
   return clampSidebarWidth(Number(readStored(SIDEBAR_WIDTH_KEY)));
-}
-
-function loadMode(slug: string): ProjectMode {
-  const raw = readStored(`dusk.mode.${slug}`);
-  return raw === "code" || raw === "runtime" ? raw : "docs";
 }
 
 function flattenVaultPages(nodes: TreeNode[]): TreeNode[] {
@@ -153,8 +149,6 @@ export function ProjectLayout() {
   }, [terminalOpen]);
   const [runningTerminals, setRunningTerminals] = useState(0);
   const [treeError, setTreeError] = useState<string | null>(null);
-  const [pageHistory, setPageHistory] = useState<string[]>([]);
-  const poppingRef = useRef(false);
 
   const [activePane, setActivePane] = useState<ActivePane>("main");
   const [pendingPrefix, setPendingPrefix] = useState<string | null>(null);
@@ -286,36 +280,12 @@ export function ProjectLayout() {
       .join("/");
   }, [location.pathname]);
 
-  useEffect(() => {
-    setPageHistory([]);
-    poppingRef.current = false;
-  }, [slug]);
-
-  useEffect(() => {
-    if (!activePagePath) return;
-    if (poppingRef.current) {
-      poppingRef.current = false;
-      return;
-    }
-    setPageHistory((prev) =>
-      prev[prev.length - 1] === activePagePath ? prev : [...prev, activePagePath]
-    );
-  }, [activePagePath]);
-
-  const previousPage =
-    pageHistory.length >= 2 && pageHistory[pageHistory.length - 1] === activePagePath
-      ? pageHistory[pageHistory.length - 2]
-      : null;
-
-  const goToPreviousPage = useCallback(() => {
-    if (pageHistory.length < 2) return;
-    const next = pageHistory.slice(0, -1);
-    const target = next[next.length - 1];
-    poppingRef.current = true;
-    setPageHistory(next);
-    const encoded = target.split("/").map(encodeURIComponent).join("/");
-    navigate(`/projects/${encodeURIComponent(slug)}/page/${encoded}`);
-  }, [pageHistory, navigate, slug]);
+  // Back and forward through Docs pages, kept on the server for each project
+  const docsHistory = useDocsHistory(slug, activePagePath);
+  const previousPage = docsHistory.previousPage;
+  const nextPage = docsHistory.nextPage;
+  const goToPreviousPage = docsHistory.goBack;
+  const goToNextPage = docsHistory.goForward;
 
   const isCodeView = useMemo(
     () => /^\/projects\/[^/]+\/code(?:\/|$)/.test(location.pathname),
@@ -337,25 +307,53 @@ export function ProjectLayout() {
   const projectBase = `/projects/${encodeURIComponent(slug)}`;
   const projectPage = PROJECT_PAGES.find((page) => location.pathname === `${projectBase}/${page.path}`);
 
-  // Shared pages (Dashboard, Sources, …) belong to no mode, so they keep the last one
-  const [lastMode, setLastMode] = useState(() => ({ slug, mode: loadMode(slug) }));
+  // Shared pages (Dashboard, Sources, …) belong to no mode, so they keep the last one,
+  // which is kept on the server for each project.
+  const [lastMode, setLastMode] = useState<{ slug: string; mode: ProjectMode }>(() => ({
+    slug,
+    mode: "docs",
+  }));
+  // The project's own address only redirects to where it was left, so it has no mode
+  const isProjectIndex = location.pathname.replace(/\/+$/, "") === projectBase;
   const routeMode: ProjectMode | null = isCodeView
     ? "code"
     : isRuntimeView
       ? "runtime"
-      : projectPage
+      : projectPage || isProjectIndex
         ? null
         : "docs";
-  const mode = routeMode ?? (lastMode.slug === slug ? lastMode.mode : loadMode(slug));
+  const mode = routeMode ?? (lastMode.slug === slug ? lastMode.mode : "docs");
+  const savedModeRef = useRef<{ slug: string; mode: string | null } | null>(null);
   useEffect(() => {
-    setLastMode({ slug, mode });
-    writeStored(`dusk.mode.${slug}`, mode);
-  }, [slug, mode]);
+    if (!slug || routeMode) return;
+    // On a shared page, show the mode the project was last in
+    let active = true;
+    api
+      .projectState(slug)
+      .then((state) => {
+        if (!active) return;
+        savedModeRef.current = { slug, mode: state.mode };
+        if (state.mode === "code" || state.mode === "runtime" || state.mode === "docs") {
+          setLastMode({ slug, mode: state.mode });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [slug, routeMode]);
+  useEffect(() => {
+    if (!routeMode) return;
+    setLastMode({ slug, mode: routeMode });
+    const saved = savedModeRef.current;
+    if (saved && saved.slug === slug && saved.mode === routeMode) return;
+    savedModeRef.current = { slug, mode: routeMode };
+    api.saveProjectState(slug, { mode: routeMode }).catch(() => {
+      // the next mode change saves again
+    });
+  }, [slug, routeMode]);
 
-  const docsTargetHref = useMemo(() => {
-    const lastPage = pageHistory[pageHistory.length - 1] || "systems/overview.md";
-    return `${projectBase}/page/${lastPage.split("/").map(encodeURIComponent).join("/")}`;
-  }, [pageHistory, projectBase]);
+  const docsTargetHref = pageHref(slug, docsHistory.currentPage || "systems/overview.md");
   const codeTargetHref = `${projectBase}/code`;
   const runtimeTargetHref = `${projectBase}/runtime`;
 
@@ -543,7 +541,7 @@ export function ProjectLayout() {
               badge: p.slug === slug ? "current" : `${Object.keys(p.sources || {}).length} repos`,
               icon: "project",
               onSelect: () => {
-                navigate(`/projects/${encodeURIComponent(p.slug)}/page/systems/overview.md`);
+                navigate(`/projects/${encodeURIComponent(p.slug)}`);
               },
             }))
           );
@@ -644,6 +642,9 @@ export function ProjectLayout() {
           break;
         case "nav:back":
           goToPreviousPage();
+          break;
+        case "nav:forward":
+          goToNextPage();
           break;
         case "nav:settings":
           navigate("/settings");
@@ -1043,6 +1044,11 @@ export function ProjectLayout() {
       if (!isCodeView && (e.key === "H" || e.key === "Backspace")) {
         e.preventDefault();
         dispatchDuskCommand({ type: "nav:back" });
+        return;
+      }
+      if (!isCodeView && e.key === "L") {
+        e.preventDefault();
+        dispatchDuskCommand({ type: "nav:forward" });
       }
     };
 
@@ -1135,6 +1141,17 @@ export function ProjectLayout() {
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
+        </button>
+      )}
+      {nextPage && (
+        <button
+          type="button"
+          onClick={goToNextPage}
+          title={`Forward to ${nextPage} (L)`}
+          aria-label="Forward to next page"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+        >
+          <ArrowRight className="h-3.5 w-3.5" />
         </button>
       )}
       <span

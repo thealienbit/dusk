@@ -13,12 +13,21 @@ const barButton =
 /** Runtime mode's main area: live logs for the service selected in the side panel. */
 export function RuntimeView() {
   const { slug = "" } = useParams();
-  const { status, selectedLog, busyKey, error, refresh, runAction, runReplacing, openFile } =
-    useRuntimeWorkspace();
+  const {
+    status,
+    selectedLog,
+    logFilter,
+    setLogFilter,
+    busyKey,
+    error,
+    refresh,
+    runAction,
+    runReplacing,
+    openFile,
+  } = useRuntimeWorkspace();
 
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logPath, setLogPath] = useState("");
-  const [logFilter, setLogFilter] = useState("");
   const [followLogs, setFollowLogs] = useState(true);
   const logBottomRef = useRef<HTMLDivElement | null>(null);
 
