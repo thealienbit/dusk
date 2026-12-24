@@ -1,4 +1,4 @@
-"""Hands the guide to an agent as Dusk starts it."""
+"""Hands the guide, and the task of a background agent, to an agent as Dusk starts it."""
 
 from __future__ import annotations
 
@@ -13,12 +13,17 @@ from dusk.common.git import run_git
 from dusk.registry import ProjectEntry
 
 
-def launch_args(agent: str, entry: ProjectEntry, folder: Path, source: str | None, path: Path) -> list[str]:
+def launch_args(
+    agent: str, entry: ProjectEntry, folder: Path, source: str | None, path: Path, task: Path | None = None
+) -> list[str]:
     """The options that give an agent the guide, or none if Dusk knows no way to do it.
 
     What is specific to this session goes in the file `path`, never on the command line: Dusk and
     `runtime.yaml` find services by their command lines, so a project's text there could make an
     agent look like a service, and get it stopped.
+
+    `task` is the file with what a background agent has to do. Claude gets its text here, because it
+    asks before it reads a file outside its folder. See `task_args` for the others.
     """
     if agent not in ("claude", "codex"):
         return []
@@ -26,7 +31,10 @@ def launch_args(agent: str, entry: ProjectEntry, folder: Path, source: str | Non
         session = _session(entry, folder, source)
         path.parent.mkdir(parents=True, exist_ok=True)
         if agent == "claude":
-            path.write_text(f"{full_guide()}\n{session}", encoding="utf-8")
+            text = f"{full_guide()}\n{session}"
+            if task:
+                text += f"\n# Your task\n{task.read_text(encoding='utf-8')}\n"
+            path.write_text(text, encoding="utf-8")
             return ["--append-system-prompt-file", str(path)]
         # Codex takes its instructions only on the command line. That replaces the user's own
         # setting, so keep their text in front.
@@ -37,6 +45,21 @@ def launch_args(agent: str, entry: ProjectEntry, folder: Path, source: str | Non
         return ["-c", f"developer_instructions={json.dumps(text, ensure_ascii=False)}"]
     except Exception:
         return []  # An agent without the guide is better than no agent
+
+
+def task_args(agent: str, task: Path) -> list[str]:
+    """The options that make an agent start on the task in a file, without the user typing.
+
+    The task itself stays off the command line, for the reason given in `launch_args`.
+    """
+    prompt = f"Read `{task}` and do the task in it."
+    if agent == "claude":
+        return [f'Do the task under "Your task" in your instructions. If it is not there: {prompt}']
+    if agent == "opencode":
+        return ["--prompt", prompt]
+    if agent == "agy":
+        return ["--prompt-interactive", prompt]
+    return [prompt]
 
 
 def _session(entry: ProjectEntry, folder: Path, source: str | None) -> str:

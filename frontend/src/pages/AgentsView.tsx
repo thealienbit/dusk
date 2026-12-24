@@ -1,17 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Pencil, Play, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { api, ApiError, type BackgroundAgent, type TerminalPreset } from "../api";
 import { AgentIcon } from "../components/AgentIcon";
 import { designAgentPrompt } from "../state/agentPrompts";
 import {
   agentForm,
   changedSettings,
+  describeRun,
   folderOptions,
   type AgentForm,
   type FolderOption,
 } from "../state/backgroundAgents";
 import { useProjectHistory } from "./ProjectLayout";
+
+const XtermPane = lazy(() => import("../components/XtermPane"));
 
 const mainButton =
   "inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover";
@@ -170,6 +183,12 @@ function AgentPlace({ agent, clis }: { agent: BackgroundAgent; clis: TerminalPre
       <span className="font-mono" title={agent.folder}>
         {agent.folder_label}
       </span>
+      {agent.run?.running && (
+        <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          Running
+        </span>
+      )}
       {!agent.folder_exists && <span className="text-amber-700 dark:text-amber-300">Folder is missing</span>}
     </span>
   );
@@ -199,8 +218,25 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"run" | "stop" | "resume" | null>(null);
+  // Take the keyboard only for a terminal the user started here, not when the page is opened
+  const [startedHere, setStartedHere] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const agent = agents?.find((other) => other.id === agentId);
+  const run = agent?.run;
+
+  const control = async (next: "run" | "stop" | "resume") => {
+    setAction(next);
+    setFailure(null);
+    if (next !== "stop") setStartedHere(true);
+    try {
+      show((await api.controlBackgroundAgent(slug, agentId, next)).agents);
+    } catch (err) {
+      setFailure(messageOf(err));
+    } finally {
+      setAction(null);
+    }
+  };
 
   const remove = async () => {
     setBusy(true);
@@ -239,13 +275,49 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
             </div>
             {!editing && (
               <div className="flex shrink-0 items-center gap-2">
+                {run?.running ? (
+                  <button
+                    type="button"
+                    disabled={action !== null}
+                    onClick={() => void control("stop")}
+                    className={mainButton}
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    {action === "stop" ? "Stopping…" : "Stop"}
+                  </button>
+                ) : (
+                  <>
+                    {run?.resumable && (
+                      <button
+                        type="button"
+                        disabled={busy || action !== null}
+                        onClick={() => void control("resume")}
+                        title="Continue the last conversation"
+                        className={plainButton}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {action === "resume" ? "Resuming…" : "Resume"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || action !== null}
+                      onClick={() => void control("run")}
+                      className={mainButton}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {action === "run" ? "Starting…" : "Run"}
+                    </button>
+                  </>
+                )}
                 <button type="button" disabled={busy} onClick={() => setEditing(true)} className={plainButton}>
                   <Pencil className="h-3.5 w-3.5" />
                   Edit
                 </button>
                 <button
                   type="button"
-                  disabled={busy || deleting}
+                  disabled={busy || deleting || action !== null || run?.running}
+                  title={run?.running ? "Stop it first" : undefined}
                   onClick={() => setDeleting(true)}
                   className={deleteButton}
                 >
@@ -255,7 +327,7 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
               </div>
             )}
           </div>
-          {deleting && !editing && (
+          {deleting && !editing && !run?.running && (
             <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
               <p className="text-neutral-700 dark:text-neutral-300">
                 Delete {agent.name}? Its instructions can't be recovered.
@@ -274,6 +346,23 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
             </div>
           )}
         </header>
+      )}
+
+      {run && (
+        <section>
+          <p role="status" className="mb-2 text-xs text-neutral-500">
+            {describeRun(run)}
+          </p>
+          {run.terminal_id && (
+            <RunTerminal
+              key={run.terminal_id}
+              slug={slug}
+              terminalId={run.terminal_id}
+              running={run.running}
+              autoFocus={startedHere}
+            />
+          )}
+        </section>
       )}
 
       {agent && !editing && (
@@ -301,6 +390,42 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
         />
       )}
     </div>
+  );
+}
+
+interface RunTerminalProps {
+  slug: string;
+  terminalId: string;
+  running: boolean;
+  autoFocus: boolean;
+}
+
+/** The terminal of a run, where the user answers the agent. */
+function RunTerminal({ slug, terminalId, running, autoFocus }: RunTerminalProps) {
+  const [connected, setConnected] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <>
+      <div className="h-[60vh] min-h-80 overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+        <Suspense fallback={<p className="p-4 text-xs text-neutral-400">Loading terminal…</p>}>
+          <XtermPane
+            key={attempt}
+            slug={slug}
+            sessionId={terminalId}
+            autoFocus={autoFocus && running}
+            onConnectionChange={setConnected}
+          />
+        </Suspense>
+      </div>
+      {running && !connected && (
+        <p role="alert" className="mt-2 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+          The connection to this terminal was lost.
+          <button type="button" onClick={() => setAttempt((n) => n + 1)} className={plainButton}>
+            Reconnect
+          </button>
+        </p>
+      )}
+    </>
   );
 }
 

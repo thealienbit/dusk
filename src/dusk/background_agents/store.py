@@ -37,6 +37,11 @@ def list_agents(entry: ProjectEntry) -> list[AgentConfig]:
         return [_config(row) for row in _rows(s, entry.slug)]
 
 
+def get_agent(entry: ProjectEntry, agent_id: int) -> AgentConfig:
+    with session() as s:
+        return _config(_find(s, entry.slug, agent_id))
+
+
 def create_agent(
     entry: ProjectEntry, *, name: str, description: str, instructions: str, cli: str, folder: str
 ) -> AgentConfig:

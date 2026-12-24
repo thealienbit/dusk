@@ -28,9 +28,10 @@ from typing import Any, Callable
 from sqlalchemy import delete, func, select, update
 
 from dusk.agent_clis import PRESETS, PRESETS_BY_ID, TerminalPreset
-from dusk.agentcontext.launch import launch_args
+from dusk.agentcontext.launch import launch_args, task_args
+from dusk.background_agents.runs import end_run
 from dusk.common.errors import DuskError
-from dusk.constants import agent_guide_path, agent_log_path, get_home
+from dusk.constants import agent_guide_path, agent_log_path, agent_task_path, get_home
 from dusk.db import db_path, now_iso, session, transaction
 from dusk.db.models import AgentSession, Project, ProjectSource
 from dusk.project_folders import cwd_candidates, resolve_project_cwd, resolve_project_cwd_source
@@ -109,6 +110,8 @@ def _set_winsize(fd: int, cols: int, rows: int) -> None:
 # stays set when Dusk stops, so the tab comes back after a restart, and is cleared when the
 # tab is closed or its program exits. Shell records are kept for that but are not listed
 # among previous sessions, since a shell has nothing to resume.
+#
+# A run of a background agent has a record too, for resuming it. `is_run` keeps it out of the panel.
 
 DORMANT_PREFIX = "saved:"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -174,6 +177,7 @@ def _record_dict(row: AgentSession, project: str, cwd_label: str) -> dict[str, A
         "last_used_at": row.last_used_at,
         "open": bool(row.is_open),
         "tab_order": row.tab_order,
+        "is_run": bool(row.is_run),
     }
 
 
@@ -188,7 +192,9 @@ def load_session_history(project: str, *, include_shells: bool = False) -> list[
         project_id = _project_id(s, project)
         if project_id is None:
             return []
-        query = select(AgentSession).where(AgentSession.project_id == project_id)
+        query = select(AgentSession).where(
+            AgentSession.project_id == project_id, AgentSession.is_run.is_(False)
+        )
         if not include_shells:
             query = query.where(AgentSession.preset != "shell")
         rows = s.scalars(query.order_by(AgentSession.last_used_at.desc())).all()
@@ -233,8 +239,10 @@ def record_agent_session(
     source: str | None = None,
     cli_session_id: str | None,
     resumable: bool,
+    is_run: bool = False,
 ) -> dict[str, Any]:
-    """Save a session that has a tab open now. A tab reopened from history goes last.
+    """Save a session that runs now. Unless it is a background agent's run, it has a tab open. A tab
+    reopened from history goes last.
 
     `source` is the source whose repository or worktree `cwd` is; None for the vault."""
     now = now_iso()
@@ -269,7 +277,7 @@ def record_agent_session(
             existing.cwd = cwd
             existing.source_id = source_id
             existing.last_used_at = now
-            existing.is_open = True
+            existing.is_open = not is_run
             existing.tab_order = tab_order
             if cli_session_id is not None:
                 existing.cli_session_id = cli_session_id
@@ -288,8 +296,9 @@ def record_agent_session(
                     resumable=bool(resumable and cli_session_id),
                     created_at=now,
                     last_used_at=now,
-                    is_open=True,
-                    tab_order=tab_order,
+                    is_open=not is_run,
+                    tab_order=None if is_run else tab_order,
+                    is_run=is_run,
                 )
             )
         s.flush()
@@ -353,6 +362,7 @@ def delete_agent_session_record(project: str, record_id: str) -> bool:
     if result.rowcount:
         agent_log_path(record_id).unlink(missing_ok=True)
         agent_guide_path(record_id).unlink(missing_ok=True)
+        agent_task_path(record_id).unlink(missing_ok=True)
     return result.rowcount > 0
 
 
@@ -461,6 +471,8 @@ class TerminalSession:
     socket_path: str | None = None
     # The source the session runs in, for its saved record; None for the vault.
     source: str | None = None
+    # A run of a background agent, which has its own page and no tab.
+    is_run: bool = False
     alive: bool = True
     exit_code: int | None = None
     _buffer: deque[bytes] = field(default_factory=deque)
@@ -693,7 +705,9 @@ class TerminalManager:
     def list_sessions(self, project: str) -> list[dict[str, Any]]:
         """Live tabs plus tabs left open when Dusk last stopped ("dormant"), in tab order."""
         live = [
-            s for s in self._sessions.values() if s.project == project and s.preset != "neovim"
+            s
+            for s in self._sessions.values()
+            if s.project == project and s.preset != "neovim" and not s.is_run
         ]
         for session in live:
             if session.alive and session.preset == "agy":
@@ -749,6 +763,9 @@ class TerminalManager:
         if session.preset == "neovim" or not session.record_id:
             return
         self._capture_cli_session_id(session)
+        if session.is_run:
+            end_run(session.record_id)
+            return
         # While Dusk is stopping, tabs stay open so they come back after the restart.
         if not self._shutting_down:
             set_session_open(session.project, session.record_id, False)
@@ -758,6 +775,31 @@ class TerminalManager:
         if session is None or session.project != project:
             return None
         return session
+
+    def run_session(self, project: str, record_id: str | None) -> TerminalSession | None:
+        """The terminal of a background agent's run, also after it ended."""
+        return next(
+            (s for s in self._sessions.values() if s.is_run and s.project == project and s.record_id == record_id),
+            None,
+        )
+
+    async def stop_run(self, session: TerminalSession) -> None:
+        """End a run, but keep its terminal so that its last output can still be read."""
+        if session.preset == "codex" and session.alive and session.slave_path:
+            # Codex prints its conversation id when it quits, so ask it to quit first. Holding its
+            # side of the terminal open keeps those last lines readable (see close_all).
+            holder = os.open(session.slave_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            try:
+                deadline = time.monotonic() + 3
+                for _ in range(2):
+                    session.write(b"\x03")
+                    await asyncio.sleep(0.3)
+                while session.proc.poll() is None and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                session.drain()
+            finally:
+                os.close(holder)
+        await asyncio.to_thread(session.close)
 
     def list_session_history(
         self,
@@ -807,18 +849,22 @@ class TerminalManager:
         label_override: str | None = None,
         extra_env: dict[str, str] | None = None,
         socket_path: str | None = None,
+        task: str | None = None,
     ) -> TerminalSession:
+        """Start or resume a session. With a `task`, it is a background agent's run and starts on it."""
         clean_name = (name or "").strip()
         new_record_id = str(uuid.uuid4())
         record_id: str | None = None
         cli_session_id: str | None = None
         resumable = False
         is_resume = False
+        is_run = task is not None
 
         if resume_record_id:
             saved = get_session_record(resume_record_id)
             if saved is None or saved["project"] != entry.slug:
                 raise DuskError(f"Saved agent session not found: {resume_record_id}")
+            is_run = saved["is_run"]
 
             # If this saved session is already running in an open tab, reuse it directly
             for existing in self._sessions.values():
@@ -839,6 +885,7 @@ class TerminalManager:
                         source=existing.source,
                         cli_session_id=existing.cli_session_id,
                         resumable=bool(existing.cli_session_id),
+                        is_run=is_run,
                     )
                     return existing
 
@@ -875,7 +922,8 @@ class TerminalManager:
                 binary,
                 base_cmd,
                 cwd_path=cwd_path,
-                name=clean_name,
+                # A run's name stays off the command line, like its task (see launch_args)
+                name="" if is_run else clean_name,
                 cli_session_id=cli_session_id,
                 is_resume=is_resume,
                 log_path=log_path,
@@ -884,7 +932,20 @@ class TerminalManager:
             persist_history = True
             if not record_id:
                 record_id = cli_session_id or new_record_id
-            cmd += launch_args(preset.id, entry, cwd_path, cwd_source, agent_guide_path(record_id))
+            task_path = agent_task_path(record_id)
+            if task is not None:
+                task_path.parent.mkdir(parents=True, exist_ok=True)
+                task_path.write_text(task, encoding="utf-8")
+            cmd += launch_args(
+                preset.id,
+                entry,
+                cwd_path,
+                cwd_source,
+                agent_guide_path(record_id),
+                task_path if is_run else None,
+            )
+            if task is not None:
+                cmd += task_args(preset.id, task_path)
 
         master_fd, slave_fd = pty.openpty()
         _set_winsize(slave_fd, cols, rows)
@@ -968,6 +1029,7 @@ class TerminalManager:
             socket_path=socket_path,
             slave_path=slave_path,
             source=cwd_source,
+            is_run=is_run,
         )
         session.on_exit = self._on_session_exit
         session.start_reader()
@@ -984,6 +1046,7 @@ class TerminalManager:
                 source=cwd_source,
                 cli_session_id=cli_session_id,
                 resumable=resumable,
+                is_run=is_run,
             )
 
         return session

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorktreeInfo } from "../api";
-import { changedSettings, folderOptions } from "./backgroundAgents";
+import { changedSettings, describeRun, folderOptions } from "./backgroundAgents";
 
 const form = { name: "Docs", description: "", instructions: "Update docs.", cli: "claude", folder: "/gone" };
 
@@ -35,5 +35,15 @@ describe("folderOptions", () => {
       "/fix app:fix",
       "/old app:old",
     ]);
+  });
+});
+
+describe("describeRun", () => {
+  const run = { running: false, terminal_id: null, resumable: true, started_at: "2026-12-24T10:00:00Z", ended_at: null };
+
+  it("says whether it runs, and does not invent an end", () => {
+    expect(describeRun({ ...run, running: true })).toMatch(/^Running since /);
+    expect(describeRun({ ...run, ended_at: "2026-12-24T11:00:00Z" })).toMatch(/^Stopped .*Dec|^Stopped .*24/);
+    expect(describeRun(run)).toMatch(/^Stopped\. Started /);
   });
 });

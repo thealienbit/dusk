@@ -1,4 +1,4 @@
-"""A tab in the agent panel: an agent or shell session, and whether its tab is open."""
+"""An agent or shell session: a tab in the agent panel, or a run of a background agent."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ class AgentSession(Base):
     # Has a tab in the agent panel; survives Dusk stopping, so the tab comes back.
     is_open: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
     tab_order: Mapped[int | None]
+    # A run of a background agent. The panel never shows it.
+    is_run: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
 
 
 Index("agent_sessions_by_project", AgentSession.project_id, AgentSession.last_used_at.desc())

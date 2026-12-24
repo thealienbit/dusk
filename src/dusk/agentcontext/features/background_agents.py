@@ -9,7 +9,8 @@ agent. It has a name, a one-line description, instructions, an agent CLI and a f
 
 Design one by asking the user what it should do and what it must not do without asking. Show them every
 setting, and save it with `create_background_agent` once they agree. `list_background_agents` shows the
-saved ones, and `update_background_agent` changes one.""",
+saved ones, and `update_background_agent` changes one. Only the user runs them, on the project's
+Autonomous agents page.""",
     tools=("create_background_agent", "list_background_agents", "update_background_agent"),
     limits=("Save or change an autonomous agent only after the user agrees to its settings.",),
 )

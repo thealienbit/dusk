@@ -42,6 +42,17 @@ export interface VaultGitStatus {
   has_uncommitted_changes: boolean;
 }
 
+/** The last run of an agent. */
+export interface BackgroundAgentRun {
+  running: boolean;
+  /** Its terminal. Stays readable after the run ended, until the next run or until Dusk stops. */
+  terminal_id: string | null;
+  resumable: boolean;
+  started_at: string;
+  /** Null while it runs, or if Dusk was killed during the run. */
+  ended_at: string | null;
+}
+
 /** An agent the user designed for a project. */
 export interface BackgroundAgent {
   id: number;
@@ -56,6 +67,7 @@ export interface BackgroundAgent {
   /** Goes up with each edit. */
   version: number;
   updated_at: string;
+  run: BackgroundAgentRun | null;
 }
 
 /** The settings to change, and the version they were changed from. */
@@ -1074,6 +1086,9 @@ export const api = {
   backgroundAgents: (slug: string) => fetchJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug)),
   updateBackgroundAgent: (slug: string, id: number, edit: BackgroundAgentEdit) =>
     putJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug, id), edit),
+  /** Runs, stops or resumes an agent. */
+  controlBackgroundAgent: (slug: string, id: number, action: "run" | "stop" | "resume") =>
+    postJson<{ agents: BackgroundAgent[] }>(`${agentsUrl(slug, id)}/${action}`, {}),
   deleteBackgroundAgent: (slug: string, id: number) =>
     fetchJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug, id), { method: "DELETE" }),
   mcpServers: (slug: string) => fetchJson<McpServersData>(mcpUrl(slug)),

@@ -1,4 +1,4 @@
-import type { BackgroundAgent, BackgroundAgentEdit, WorktreeInfo } from "../api";
+import type { BackgroundAgent, BackgroundAgentEdit, BackgroundAgentRun, WorktreeInfo } from "../api";
 
 /** The settings a user can edit, as the form holds them. */
 export type AgentForm = Required<Omit<BackgroundAgentEdit, "version">>;
@@ -12,6 +12,16 @@ export function agentForm(agent: BackgroundAgent): AgentForm {
 export function changedSettings(before: AgentForm, after: AgentForm): Partial<AgentForm> {
   const keys = Object.keys(after) as (keyof AgentForm)[];
   return Object.fromEntries(keys.filter((key) => after[key] !== before[key]).map((key) => [key, after[key]]));
+}
+
+const timeOf = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** What the last run is doing, in words. */
+export function describeRun({ running, started_at, ended_at }: BackgroundAgentRun): string {
+  if (running) return `Running since ${timeOf(started_at)}`;
+  // Without an end, Dusk was killed during the run
+  return ended_at ? `Stopped ${timeOf(ended_at)}` : `Stopped. Started ${timeOf(started_at)}`;
 }
 
 export interface FolderOption {
