@@ -4,7 +4,8 @@ One code-server serves every project. Each worktree is open in its own window, w
 in Dusk's page.
 
 - `VSCodeServer.start` runs code-server on a free local port, with a new secret each time.
-- `proxy_http` and `proxy_websocket` forward the browser's traffic to it, and add the login.
+- `proxy_http` and `proxy_websocket` forward the browser's traffic to it, and add the login. So
+  they rely on `dusk.ui.guard` to refuse other websites.
 - `open_window` and `open_file` make sure a file opens in the window of its own worktree.
 
 This relies on how code-server 4.151.0 works inside: its login cookie, and the sockets it uses to
@@ -26,7 +27,6 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
 import websockets
@@ -456,8 +456,6 @@ class VSCodeServer:
     # --- Proxy ------------------------------------------------------------------------------
 
     async def proxy_http(self, request: Request) -> StreamingResponse:
-        if not _is_local_host(request.headers.get("host")):
-            raise HTTPException(status_code=403, detail="VS Code is only available through localhost")
         path = request.scope["raw_path"].removeprefix(URL_PREFIX.encode())
         if request.method == "GET" and path == b"/":
             require_vscode_chosen()
@@ -505,12 +503,7 @@ class VSCodeServer:
 
     async def proxy_websocket(self, browser: WebSocket) -> None:
         server = self._server
-        if (
-            server is None
-            or not server.alive
-            or not _is_local_host(browser.headers.get("host"))
-            or not _is_same_address(browser.headers.get("origin"), browser.headers.get("host"))
-        ):
+        if server is None or not server.alive:
             await browser.close(code=1008)
             return
         path = browser.scope["raw_path"].decode("ascii").removeprefix(URL_PREFIX)
@@ -563,17 +556,3 @@ def require_vscode_chosen() -> None:
         raise HTTPException(
             status_code=400, detail="VS Code is not the chosen editor. Select it in Dusk Settings first."
         )
-
-
-def _is_local_host(host: str | None) -> bool:
-    try:
-        return urlparse(f"//{host or ''}").hostname in ("localhost", "127.0.0.1", "::1")
-    except ValueError:
-        return False
-
-
-def _is_same_address(origin: str | None, host: str | None) -> bool:
-    try:
-        return bool(origin) and urlparse(origin).netloc.lower() == (host or "").lower()
-    except ValueError:
-        return False

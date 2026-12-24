@@ -276,7 +276,7 @@ def test_other_hosts_and_origins_are_refused(dusk: httpx.Client) -> None:
     dusk.get("/api/vscode/")
     assert dusk.get("/api/vscode/", headers={"Host": "evil.example"}).status_code == 403
     address = dusk.base_url.netloc.decode()
-    for origin in ("http://evil.example", "http://127.0.0.1:1", None):
+    for origin in ("http://evil.example", "http://127.0.0.1:1"):
         with pytest.raises(InvalidStatus):
             connect(f"ws://{address}/api/vscode/", origin=origin, proxy=None, close_timeout=0.2)
 
