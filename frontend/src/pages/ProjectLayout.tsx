@@ -15,13 +15,14 @@ import { CodePanel } from "../components/panels/CodePanel";
 import { DiagramsPanel } from "../components/panels/DiagramsPanel";
 import { DocsPanel } from "../components/panels/DocsPanel";
 import { RuntimePanel } from "../components/panels/RuntimePanel";
+import { CodePickers } from "../components/shell/CodePickers";
+import type { ProjectMode } from "../components/shell/ModeSwitch";
 import { PROJECT_PAGES } from "../components/shell/ProjectMenu";
 import {
   ProjectSidebar,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  type ProjectMode,
 } from "../components/shell/ProjectSidebar";
 import { TopBar, TopBarSlotsContext } from "../components/shell/TopBar";
 import {
@@ -37,6 +38,7 @@ import { useSettings } from "../settings";
 import { pageCache } from "../state/pageCache";
 import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
 import { FileEditorDialog } from "../components/FileEditorDialog";
+import { VSCodeHost } from "../components/VSCodeHost";
 import { ReplaceExternalDialog } from "../components/ReplaceExternalDialog";
 import { RuntimeWorkspaceContext, useRuntimeWorkspaceState } from "../state/runtimeWorkspace";
 import { pageHref, useDocsHistory } from "../state/docsHistory";
@@ -104,8 +106,9 @@ export function ProjectLayout() {
   const { slug = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { settings } = useSettings();
-  const isNeovimMode = settings.editor.code_editor === "neovim";
+  const { settings, loading: settingsLoading } = useSettings();
+  const codeEditor = settings.editor.code_editor;
+  const isExternalEditor = codeEditor !== "codemirror";
 
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [projectName, setProjectName] = useState(slug);
@@ -333,6 +336,8 @@ export function ProjectLayout() {
         ? null
         : "docs";
   const mode = routeMode ?? (lastMode.slug === slug ? lastMode.mode : "docs");
+  // Neovim and VS Code have their own file browser, so the Code view only has a side panel for CodeMirror
+  const hasSidebar = mode !== "code" || (!settingsLoading && !isExternalEditor);
   const savedModeRef = useRef<{ slug: string; mode: string | null } | null>(null);
   useEffect(() => {
     if (!slug || routeMode) return;
@@ -382,7 +387,7 @@ export function ProjectLayout() {
     slug,
     sources,
     enabled: mode === "code",
-    isNeovimMode,
+    isExternalEditor,
     onOpenFile: showCodePage,
   });
   const runtime = useRuntimeWorkspaceState({ slug, enabled: mode === "runtime" });
@@ -444,6 +449,7 @@ export function ProjectLayout() {
         return;
       }
       if (target === "sidebar") {
+        if (!hasSidebar) return;
         setSidebarCollapsed(false);
       }
       if (document.activeElement instanceof HTMLElement && isInsideTerminal(document.activeElement)) {
@@ -451,10 +457,11 @@ export function ProjectLayout() {
       }
       setActivePane(target);
     },
-    []
+    [hasSidebar, setSidebarCollapsed]
   );
 
   const toggleSidebar = useCallback(() => {
+    if (!hasSidebar) return;
     setSidebarCollapsed((prev) => {
       const next = !prev;
       if (next && activePane === "sidebar") {
@@ -462,18 +469,18 @@ export function ProjectLayout() {
       }
       return next;
     });
-  }, [activePane]);
+  }, [activePane, hasSidebar, setSidebarCollapsed]);
 
   const movePane = useCallback(
     (dir: "left" | "right") => {
-      const order: ActivePane[] = terminalOpen
-        ? ["sidebar", "main", "terminal"]
-        : ["sidebar", "main"];
+      const order: ActivePane[] = ["main"];
+      if (hasSidebar) order.unshift("sidebar");
+      if (terminalOpen) order.push("terminal");
       const idx = order.indexOf(activePane);
       const nextIdx = Math.max(0, Math.min(order.length - 1, idx + (dir === "right" ? 1 : -1)));
       focusPane(order[nextIdx]);
     },
-    [terminalOpen, activePane, focusPane]
+    [terminalOpen, hasSidebar, activePane, focusPane]
   );
 
   // If terminal closes while focused, return focus to main pane
@@ -483,19 +490,42 @@ export function ProjectLayout() {
     }
   }, [terminalOpen, activePane]);
 
+  useEffect(() => {
+    if (!hasSidebar && activePane === "sidebar") setActivePane("main");
+  }, [hasSidebar, activePane]);
+
+  // Whatever had the keyboard before the palette opened, such as Neovim, gets it back
+  const paletteReturnRef = useRef<Element | null>(null);
+  const closePalette = useCallback(() => {
+    setPaletteKind(null);
+    window.setTimeout(() => {
+      const previous = paletteReturnRef.current;
+      paletteReturnRef.current = null;
+      if (document.activeElement === document.body && previous instanceof HTMLElement) {
+        previous.focus();
+      }
+    }, 0);
+  }, []);
+
   // Populate CommandPalette items whenever opened
   const { selectedRepo: codeRepo, worktreeParam: codeWorktree, openFile: openCodeFile } = code;
+  // Counts file searches, so a slow reply to an older one never replaces the newest results
+  const paletteSearchRef = useRef(0);
   const loadCodeFilesForPalette = useCallback(
     (query: string) => {
+      const search = ++paletteSearchRef.current;
+      const isNewest = () => search === paletteSearchRef.current;
       const repo = codeRepo || Object.keys(sources)[0];
       if (!repo) {
         setPaletteItems([]);
+        setPaletteLoading(false);
         return;
       }
       setPaletteLoading(true);
       api
         .sourceFiles(slug, repo, query, 120, codeWorktree)
         .then((res) => {
+          if (!isNewest()) return;
           setPaletteItems(
             res.files.map((f) => ({
               id: f.path,
@@ -510,19 +540,22 @@ export function ProjectLayout() {
             }))
           );
         })
-        .catch(() => setPaletteItems([]))
-        .finally(() => setPaletteLoading(false));
+        .catch(() => {
+          if (isNewest()) setPaletteItems([]);
+        })
+        .finally(() => {
+          if (isNewest()) setPaletteLoading(false);
+        });
     },
     [slug, sources, codeRepo, codeWorktree, openCodeFile]
   );
 
   useEffect(() => {
+    // The palette itself searches repository files, when it opens and as the user types
+    if (paletteKind === "files" && mode === "code") return;
+    paletteSearchRef.current += 1;
     if (!paletteKind) return;
     if (paletteKind === "files") {
-      if (mode === "code") {
-        loadCodeFilesForPalette("");
-        return;
-      }
       const pages = flattenVaultPages(tree);
       setPaletteItems(
         pages.map((p) => ({
@@ -577,7 +610,7 @@ export function ProjectLayout() {
                 id: `${repoName}:${wt.path}`,
                 title: `${repoName} · ${wt.branch || (wt.detached ? "detached" : wt.name)}`,
                 subtitle: wt.path,
-                badge: wt.is_main ? "main" : wt.head || wt.name,
+                badge: wt.is_runtime_active ? "running" : wt.is_main ? "main" : wt.head || wt.name,
                 icon: "worktree",
                 onSelect: () => {
                   if (!isCodeView) navigate(codeTargetHref);
@@ -616,7 +649,7 @@ export function ProjectLayout() {
       );
       setPaletteLoading(false);
     }
-  }, [paletteKind, mode, isCodeView, tree, slug, sources, navigate, codeTargetHref, loadCodeFilesForPalette]);
+  }, [paletteKind, mode, isCodeView, tree, slug, sources, navigate, codeTargetHref]);
 
   // Execute global Dusk commands
   useEffect(() => {
@@ -649,7 +682,8 @@ export function ProjectLayout() {
           break;
         case "mode:code":
           showCodePage();
-          if (cmd.tab) focusPane("sidebar");
+          if (cmd.tab && isExternalEditor) showToast("The Changes list is only available with CodeMirror");
+          else if (cmd.tab) focusPane("sidebar");
           break;
         case "mode:runtime":
           showRuntimePage();
@@ -671,10 +705,15 @@ export function ProjectLayout() {
           setActivePane("main");
           break;
         case "nav:search":
+          if (!hasSidebar) {
+            dispatchDuskCommand({ type: "palette:open", kind: "files" });
+            break;
+          }
           focusPane("sidebar");
           window.setTimeout(() => searchInputRef.current?.focus(), 20);
           break;
         case "palette:open":
+          paletteReturnRef.current = document.activeElement;
           setPaletteKind(cmd.kind);
           break;
         case "help:toggle":
@@ -750,6 +789,8 @@ export function ProjectLayout() {
     activePane,
     sidebarCollapsed,
     toggleSidebar,
+    hasSidebar,
+    isExternalEditor,
   ]);
 
   // Global keyboard listener (Neovim Space leader + tmux Ctrl+b prefix + Alt escape hatches)
@@ -1156,10 +1197,6 @@ export function ProjectLayout() {
   }[mode];
 
   const focusSidebar = useCallback(() => setActivePane("sidebar"), []);
-  const onDeletedFile = useCallback(
-    (path: string) => showToast(`Deleted, nothing to open: ${path}`),
-    [showToast]
-  );
 
   const topBarLocation = activePagePath ? (
     <>
@@ -1192,7 +1229,13 @@ export function ProjectLayout() {
         {activePagePath}
       </span>
     </>
-  ) : isCodeView || isRuntimeView || isDiagramsView ? null : (
+  ) : isCodeView ? (
+    <CodePickers />
+  ) : isRuntimeView ? (
+    <span className="shrink-0 text-xs font-medium text-neutral-900 dark:text-neutral-100">
+      Runtime
+    </span>
+  ) : isDiagramsView ? null : (
     <span className="truncate text-xs text-neutral-700 dark:text-neutral-300">
       {projectPage?.label || "Search"}
     </span>
@@ -1223,9 +1266,20 @@ export function ProjectLayout() {
         <TopBarSlotsContext.Provider value={topBarSlots}>
           <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
             <TopBar
+              slug={slug}
               projectName={projectName}
+              sourceCount={sourceCount}
+              mode={mode}
+              modeHrefs={{
+                docs: docsTargetHref,
+                code: codeTargetHref,
+                runtime: runtimeTargetHref,
+                diagrams: diagramsTargetHref,
+              }}
               location={topBarLocation}
+              hasSidebar={hasSidebar}
               sidebarCollapsed={sidebarCollapsed}
+              showFindFile={isCodeView && sourceCount > 0 && (!hasSidebar || sidebarCollapsed)}
               terminalOpen={terminalOpen}
               runningTerminals={runningTerminals}
               onLocationSlot={setLocationSlot}
@@ -1233,58 +1287,46 @@ export function ProjectLayout() {
             />
 
             <div className="flex min-h-0 flex-1">
-              <ProjectSidebar
-                slug={slug}
-                mode={mode}
-                modeHrefs={{
-                  docs: docsTargetHref,
-                  code: codeTargetHref,
-                  runtime: runtimeTargetHref,
-                  diagrams: diagramsTargetHref,
-                }}
-                sourceCount={sourceCount}
-                collapsed={sidebarCollapsed}
-                width={sidebarWidth}
-                onWidthChange={setSidebarWidth}
-                focused={activePane === "sidebar"}
-                onFocus={focusSidebar}
-                search={search}
-                searchInputRef={searchInputRef}
-              >
-                {mode === "docs" && (
-                  <DocsPanel
-                    slug={slug}
-                    tree={tree}
-                    error={treeError}
-                    activePath={activePagePath}
-                    focused={activePane === "sidebar"}
-                    onFocus={focusSidebar}
-                  />
-                )}
-                {mode === "code" && (
-                  <CodePanel
-                    slug={slug}
-                    focused={activePane === "sidebar"}
-                    onDeletedFile={onDeletedFile}
-                  />
-                )}
-                {mode === "diagrams" && (
-                  <DiagramsPanel
-                    slug={slug}
-                    tree={tree}
-                    activePath={activeDrawing}
-                    filter={drawingFilter}
-                    onCreated={refreshTree}
-                  />
-                )}
-                {mode === "runtime" && (
-                  <RuntimePanel
-                    focused={activePane === "sidebar"}
-                    showError={!isRuntimeView}
-                    onOpenLog={showRuntimePage}
-                  />
-                )}
-              </ProjectSidebar>
+              {hasSidebar && !sidebarCollapsed && (
+                <ProjectSidebar
+                  width={sidebarWidth}
+                  onWidthChange={setSidebarWidth}
+                  focused={activePane === "sidebar"}
+                  onFocus={focusSidebar}
+                  search={search}
+                  searchInputRef={searchInputRef}
+                >
+                  {mode === "docs" && (
+                    <DocsPanel
+                      slug={slug}
+                      tree={tree}
+                      error={treeError}
+                      activePath={activePagePath}
+                      focused={activePane === "sidebar"}
+                      onFocus={focusSidebar}
+                    />
+                  )}
+                  {mode === "code" && (
+                    <CodePanel slug={slug} focused={activePane === "sidebar"} />
+                  )}
+                  {mode === "diagrams" && (
+                    <DiagramsPanel
+                      slug={slug}
+                      tree={tree}
+                      activePath={activeDrawing}
+                      filter={drawingFilter}
+                      onCreated={refreshTree}
+                    />
+                  )}
+                  {mode === "runtime" && (
+                    <RuntimePanel
+                      focused={activePane === "sidebar"}
+                      showError={!isRuntimeView}
+                      onOpenLog={showRuntimePage}
+                    />
+                  )}
+                </ProjectSidebar>
+              )}
 
               <main
                 ref={mainScrollRef}
@@ -1299,6 +1341,15 @@ export function ProjectLayout() {
                   <div className="mx-auto max-w-5xl px-8 py-9 sm:px-12">
                     <Outlet context={outletContext} />
                   </div>
+                )}
+                {codeEditor === "vscode" && (
+                  <VSCodeHost
+                    key={slug}
+                    slug={slug}
+                    visible={isCodeView && code.ready}
+                    activePane={activePane}
+                    onProblem={showToast}
+                  />
                 )}
               </main>
 
@@ -1345,7 +1396,7 @@ export function ProjectLayout() {
                 items={paletteItems}
                 loading={paletteLoading}
                 onQueryChange={paletteKind === "files" && mode === "code" ? loadCodeFilesForPalette : undefined}
-                onClose={() => setPaletteKind(null)}
+                onClose={closePalette}
               />
             )}
 

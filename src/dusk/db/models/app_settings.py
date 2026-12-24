@@ -12,7 +12,7 @@ class AppSettings(Base):
     __tablename__ = "app_settings"
     __table_args__ = (
         CheckConstraint("id = 1", name="single_row"),
-        CheckConstraint("code_editor IN ('codemirror', 'neovim')", name="code_editor"),
+        CheckConstraint("code_editor IN ('codemirror', 'neovim', 'vscode')", name="code_editor"),
         CheckConstraint(
             "neovim_config_mode IN ('default', 'appname', 'custom_init', 'clean')",
             name="neovim_config_mode",
@@ -30,6 +30,7 @@ class AppSettings(Base):
     neovim_appname: Mapped[str]
     neovim_config_path: Mapped[str]
     neovim_restore_session: Mapped[bool]
+    vscode_binary: Mapped[str]
     terminal_font_family: Mapped[str]
     terminal_font_size: Mapped[int]
     default_agent_preset: Mapped[str]

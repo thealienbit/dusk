@@ -6,12 +6,15 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
   Settings,
   Sun,
   Terminal,
 } from "lucide-react";
 import { dispatchDuskCommand } from "../../keybindings";
 import { useTheme } from "../../theme";
+import { ModeSwitch, type ProjectMode } from "./ModeSwitch";
+import { ProjectMenu } from "./ProjectMenu";
 
 export interface TopBarSlots {
   location: HTMLElement | null;
@@ -36,10 +39,18 @@ const iconButton =
   "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100";
 
 interface TopBarProps {
+  slug: string;
   projectName: string;
+  sourceCount: number;
+  mode: ProjectMode;
+  modeHrefs: Record<ProjectMode, string>;
   /** Location for pages that don't render their own. */
   location: ReactNode;
+  /** False when the view has no side panel. Its button then stays, disabled, so the bar never shifts. */
+  hasSidebar: boolean;
   sidebarCollapsed: boolean;
+  /** Offers the file finder, for the Code view without its side panel. */
+  showFindFile: boolean;
   terminalOpen: boolean;
   runningTerminals: number;
   onLocationSlot: (el: HTMLElement | null) => void;
@@ -48,16 +59,26 @@ interface TopBarProps {
 
 /** The one top bar shared by every project page. */
 export function TopBar({
+  slug,
   projectName,
+  sourceCount,
+  mode,
+  modeHrefs,
   location,
+  hasSidebar,
   sidebarCollapsed,
+  showFindFile,
   terminalOpen,
   runningTerminals,
   onLocationSlot,
   onActionsSlot,
 }: TopBarProps) {
   const { theme, toggle } = useTheme();
-  const sidebarLabel = sidebarCollapsed ? "Expand side panel" : "Collapse side panel";
+  const sidebarLabel = !hasSidebar
+    ? "No side panel with this editor"
+    : sidebarCollapsed
+      ? "Expand side panel"
+      : "Collapse side panel";
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-3 border-b border-neutral-200 bg-neutral-50/70 px-2.5 dark:border-neutral-800/80 dark:bg-neutral-950">
@@ -65,11 +86,12 @@ export function TopBar({
         <button
           type="button"
           onClick={() => dispatchDuskCommand({ type: "sidebar:toggle" })}
-          title={`${sidebarLabel} (Cmd+\\ or Space b)`}
+          disabled={!hasSidebar}
+          title={hasSidebar ? `${sidebarLabel} (Cmd+\\ or Space b)` : sidebarLabel}
           aria-label={sidebarLabel}
-          className={iconButton}
+          className={`${iconButton} disabled:pointer-events-none disabled:opacity-35`}
         >
-          {sidebarCollapsed ? (
+          {sidebarCollapsed || !hasSidebar ? (
             <PanelLeftOpen className="h-4 w-4" />
           ) : (
             <PanelLeftClose className="h-4 w-4" />
@@ -78,22 +100,35 @@ export function TopBar({
         <Link
           to="/"
           title="All projects"
-          className="shrink-0 rounded-md px-1.5 py-1 text-xs text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          className="hidden shrink-0 rounded-md px-1.5 py-1 text-xs text-neutral-500 transition hover:bg-neutral-200/60 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 md:block"
         >
           Projects
         </Link>
-        <span className="text-xs text-neutral-300 dark:text-neutral-700">/</span>
-        <span className="max-w-[200px] shrink-0 truncate px-1 text-xs font-semibold text-neutral-950 dark:text-neutral-50">
-          {projectName}
-        </span>
-        <span className="text-xs text-neutral-300 dark:text-neutral-700">/</span>
-        <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+        <span className="hidden text-xs text-neutral-300 md:inline dark:text-neutral-700">/</span>
+        <ProjectMenu slug={slug} projectName={projectName} sourceCount={sourceCount} />
+        <ModeSwitch mode={mode} hrefs={modeHrefs} />
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden px-1">
           {location}
           <div ref={onLocationSlot} className="flex min-w-0 items-center gap-2 empty:hidden" />
         </div>
       </div>
 
       <div ref={onActionsSlot} className="flex shrink-0 items-center gap-2 empty:hidden" />
+
+      {showFindFile && (
+        <button
+          type="button"
+          // Keeps the keyboard in the editor, which gets it back when the finder closes
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => dispatchDuskCommand({ type: "palette:open", kind: "files" })}
+          title="Find file (Space f f)"
+          aria-label="Find file"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2 text-xs text-neutral-500 transition hover:border-neutral-300 hover:text-neutral-900 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-100"
+        >
+          <Search className="h-3.5 w-3.5" />
+          <span className="hidden lg:inline">Find file</span>
+        </button>
+      )}
 
       <div className="flex shrink-0 items-center gap-1 border-l border-neutral-200 pl-2.5 dark:border-neutral-800">
         <button

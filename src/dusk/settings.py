@@ -7,12 +7,16 @@ The settings are returned as the same dict the web UI has always used.
 from __future__ import annotations
 
 import copy
+import functools
+import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from dusk.common.errors import DuskError
+from dusk.common.files import write_atomic
+from dusk.constants import get_home
 from dusk.db import session, transaction
 from dusk.db.models import AppSettings
 
@@ -23,7 +27,7 @@ DEFAULT_FONT_FAMILY = (
 )
 
 VALID_NVIM_CONFIG_MODES = ("default", "appname", "custom_init", "clean")
-VALID_CODE_EDITORS = ("codemirror", "neovim")
+VALID_CODE_EDITORS = ("codemirror", "neovim", "vscode")
 VALID_THEMES = ("light", "dark")
 VALID_DARK_THEMES = ("dark", "dim")
 
@@ -37,6 +41,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "neovim_appname": "",
         "neovim_config_path": "",
         "neovim_restore_session": True,
+        "vscode_binary": "",
         "terminal_font_family": DEFAULT_FONT_FAMILY,
         "terminal_font_size": 13,
     },
@@ -74,6 +79,8 @@ def _merge_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
             merged["editor"]["neovim_config_path"] = str(ed["neovim_config_path"] or "").strip()
         if "neovim_restore_session" in ed:
             merged["editor"]["neovim_restore_session"] = bool(ed["neovim_restore_session"])
+        if "vscode_binary" in ed:
+            merged["editor"]["vscode_binary"] = str(ed["vscode_binary"] or "").strip()
         if "terminal_font_family" in ed and str(ed["terminal_font_family"]).strip():
             merged["editor"]["terminal_font_family"] = str(ed["terminal_font_family"]).strip()
         if "terminal_font_size" in ed:
@@ -104,6 +111,7 @@ def _settings_dict(row: AppSettings | None) -> dict[str, Any]:
             "neovim_appname": row.neovim_appname,
             "neovim_config_path": row.neovim_config_path,
             "neovim_restore_session": bool(row.neovim_restore_session),
+            "vscode_binary": row.vscode_binary,
             "terminal_font_family": row.terminal_font_family,
             "terminal_font_size": row.terminal_font_size,
         },
@@ -150,6 +158,7 @@ def save_settings(updates: dict[str, Any]) -> dict[str, Any]:
         row.neovim_appname = ed["neovim_appname"]
         row.neovim_config_path = ed["neovim_config_path"]
         row.neovim_restore_session = ed["neovim_restore_session"]
+        row.vscode_binary = ed["vscode_binary"]
         row.terminal_font_family = ed["terminal_font_family"]
         row.terminal_font_size = ed["terminal_font_size"]
         row.default_agent_preset = normalized["defaults"]["agent_preset"]
@@ -191,6 +200,7 @@ def save_appearance(updates: dict[str, Any]) -> dict[str, str | None]:
                 neovim_appname=ed["neovim_appname"],
                 neovim_config_path=ed["neovim_config_path"],
                 neovim_restore_session=ed["neovim_restore_session"],
+                vscode_binary=ed["vscode_binary"],
                 terminal_font_family=ed["terminal_font_family"],
                 terminal_font_size=ed["terminal_font_size"],
                 default_agent_preset=defaults["defaults"]["agent_preset"],
@@ -203,8 +213,8 @@ def save_appearance(updates: dict[str, Any]) -> dict[str, str | None]:
         return {"theme": row.theme, "dark_theme": row.dark_theme}
 
 
-def resolve_neovim_binary(binary_override: str = "") -> str | None:
-    candidate = binary_override.strip() or "nvim"
+def _resolve_binary(binary_override: str, default: str) -> str | None:
+    candidate = binary_override.strip() or default
     found = shutil.which(candidate)
     if found:
         return found
@@ -212,6 +222,10 @@ def resolve_neovim_binary(binary_override: str = "") -> str | None:
     if p.is_file():
         return str(p.resolve())
     return None
+
+
+def resolve_neovim_binary(binary_override: str = "") -> str | None:
+    return _resolve_binary(binary_override, "nvim")
 
 
 def detect_neovim(binary_override: str = "") -> dict[str, Any]:
@@ -225,6 +239,69 @@ def detect_neovim(binary_override: str = "") -> dict[str, Any]:
             version = proc.stdout.splitlines()[0].strip()
     except Exception:
         pass
+    return {"available": True, "binary": binary, "version": version}
+
+
+def get_vscode_dir() -> Path:
+    """Where Dusk keeps VS Code's settings, extensions and log."""
+    return get_home() / "vscode"
+
+
+# Variables that change what code-server does, or that belong to the program Dusk was started from.
+_VSCODE_ENV_DROPPED = {
+    "CLAUDECODE",
+    "ELECTRON_RUN_AS_NODE",
+    "GITHUB_TOKEN",  # code-server would put it in the page it serves
+    "HASHED_PASSWORD",
+    "PASSWORD",
+    "PORT",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+}
+
+
+def vscode_env() -> dict[str, str]:
+    """The environment for every code-server command.
+
+    code-server writes a config file even for `--version`, so this points it at Dusk's own.
+    VSCODE_ variables are dropped because in a VS Code terminal they make code-server open files
+    in that VS Code instead of starting.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _VSCODE_ENV_DROPPED and not key.startswith(("VSCODE_", "CODE_SERVER_", "CS_DISABLE_"))
+    }
+    config = get_vscode_dir() / "config.yaml"
+    if not config.is_file():
+        config.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_atomic(config, "auth: password\n")
+    env["CODE_SERVER_CONFIG"] = str(config)
+    return env
+
+
+def resolve_vscode_binary(binary_override: str = "") -> str | None:
+    return _resolve_binary(binary_override, "code-server")
+
+
+@functools.lru_cache(maxsize=8)
+def _vscode_version(binary: str, _modified: float) -> str | None:
+    """Kept in memory until the program changes, because asking takes a few hundred ms."""
+    proc = subprocess.run(
+        [binary, "--version"], capture_output=True, text=True, check=False, timeout=10, env=vscode_env()
+    )
+    words = proc.stdout.split() if proc.returncode == 0 else []
+    return f"code-server {words[0]}" if words else None
+
+
+def detect_vscode(binary_override: str = "") -> dict[str, Any]:
+    binary = resolve_vscode_binary(binary_override)
+    if not binary:
+        return {"available": False, "binary": None, "version": None}
+    try:
+        version = _vscode_version(binary, os.path.getmtime(binary))
+    except (OSError, subprocess.SubprocessError):
+        version = None
     return {"available": True, "binary": binary, "version": version}
 
 

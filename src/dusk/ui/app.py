@@ -44,6 +44,7 @@ from dusk.runtime import (
 from dusk.scaffold import add_area, init_project
 from dusk.settings import (
     detect_neovim,
+    detect_vscode,
     load_appearance,
     load_settings,
     save_appearance,
@@ -76,6 +77,14 @@ from dusk.ui.state.docs import load_docs_state, save_docs_state
 from dusk.ui.state.layout import load_layout, save_layout
 from dusk.ui.state.project import load_project_state, save_project_state
 from dusk.ui.state.runtime_view import load_runtime_view, save_runtime_view
+from dusk.ui.vscode import (
+    URL_PREFIX as VSCODE_PREFIX,
+    VSCodeServer,
+    WindowGone,
+    WindowLoading,
+    require_vscode_chosen,
+    stop_leftover_servers,
+)
 from dusk.vault.audit import audit as run_audit
 from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
 from dusk.vault.parser import IGNORED_PARTS, LinkIndex, load_pages
@@ -291,13 +300,18 @@ def create_app(
 ) -> FastAPI:
     reg = registry or Registry()
     terminals = terminal_manager or TerminalManager()
+    vscode = VSCodeServer()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        await asyncio.to_thread(stop_leftover_servers)
         try:
             yield
         finally:
-            terminals.close_all()
+            try:
+                terminals.close_all()
+            finally:
+                await vscode.stop()
 
     app = FastAPI(title=f"{APP_NAME} docs vault", version=__version__, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
@@ -323,11 +337,11 @@ def create_app(
     @app.get("/api/settings")
     def api_get_settings() -> dict[str, Any]:
         settings = load_settings()
-        nvim = detect_neovim(str(settings["editor"].get("neovim_binary") or ""))
         return {
             "settings": settings,
             "appearance": load_appearance(),
-            "neovim": nvim,
+            "neovim": detect_neovim(settings["editor"]["neovim_binary"]),
+            "vscode": detect_vscode(str(settings["editor"].get("vscode_binary") or "")),
             "dusk_home": str(get_home()),
             "version": __version__,
         }
@@ -345,11 +359,11 @@ def create_app(
             updated = save_settings(payload)
         except DuskError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-        nvim = detect_neovim(str(updated["editor"].get("neovim_binary") or ""))
         return {
             "settings": updated,
             "appearance": load_appearance(),
-            "neovim": nvim,
+            "neovim": detect_neovim(updated["editor"]["neovim_binary"]),
+            "vscode": detect_vscode(str(updated["editor"].get("vscode_binary") or "")),
             "dusk_home": str(get_home()),
             "version": __version__,
         }
@@ -1421,6 +1435,74 @@ def create_app(
         if not terminals.close_session(entry.slug, session_id):
             raise HTTPException(status_code=404, detail="Editor session not found")
         return {"deleted": True, "id": session_id}
+
+    # --- VS Code (code-server, served under Dusk's own address) ---------------
+
+    @app.post("/api/projects/{slug}/vscode/open")
+    async def api_open_vscode(slug: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Open a file in `window`. Without one, prepare a new window for the page to load.
+
+        409 means the window is still loading, and 404 that it is gone.
+        """
+        entry = _project_or_404(reg, slug)
+        require_vscode_chosen()
+        repo_name = str(payload.get("repo") or "").strip()
+        if not repo_name:
+            raise HTTPException(status_code=400, detail="repo is required")
+        spec = _source_or_404(entry, repo_name)
+        worktree = payload.get("worktree")
+        rel_path = str(payload.get("path") or "").strip()
+        window = str(payload.get("window") or "").strip()
+        try:
+            wt_spec = await asyncio.to_thread(
+                resolve_worktree_spec, spec, str(worktree) if worktree else None
+            )
+            folder = wt_spec.path.resolve()
+            file: Path | None = None
+            if rel_path:
+                file = (folder / rel_path.lstrip("/")).resolve()
+                if not file.is_relative_to(folder):
+                    raise DuskError("File path escapes worktree root")
+                if not file.is_file():
+                    raise DuskError(f"File does not exist: {rel_path}")
+            if not window:
+                window = await vscode.open_window(folder)
+            elif file:
+                await vscode.open_file(window, folder, file)
+        except WindowLoading as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except WindowGone as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except DuskError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"window": window, "folder": str(folder), "file": str(file) if file else None}
+
+    @app.delete(VSCODE_PREFIX + "/windows/{window_id}")
+    async def api_close_vscode_window(window_id: str) -> dict[str, Any]:
+        if not vscode.close_window(window_id):
+            raise HTTPException(status_code=404, detail="VS Code window not found")
+        return {"deleted": True, "id": window_id}
+
+    @app.post(VSCODE_PREFIX + "/restart")
+    async def api_restart_vscode() -> dict[str, Any]:
+        require_vscode_chosen()
+        try:
+            await vscode.restart()
+        except DuskError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"restarted": True}
+
+    @app.api_route(
+        VSCODE_PREFIX + "/{path:path}",
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        include_in_schema=False,
+    )
+    async def proxy_vscode(request: Request) -> StreamingResponse:
+        return await vscode.proxy_http(request)
+
+    @app.websocket(VSCODE_PREFIX + "/{path:path}")
+    async def ws_vscode(websocket: WebSocket) -> None:
+        await vscode.proxy_websocket(websocket)
 
     @app.websocket("/api/projects/{slug}/terminals/{session_id}/ws")
     async def ws_terminal(websocket: WebSocket, slug: str, session_id: str) -> None:

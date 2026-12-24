@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api, type DuskSettings, type NeovimStatusInfo } from "./api";
+import { api, type DuskSettings, type EditorStatusInfo } from "./api";
 
 const FALLBACK_SETTINGS: DuskSettings = {
   version: 1,
@@ -11,6 +11,7 @@ const FALLBACK_SETTINGS: DuskSettings = {
     neovim_appname: "",
     neovim_config_path: "",
     neovim_restore_session: true,
+    vscode_binary: "",
     terminal_font_family:
       '"JetBrains Mono", "JetBrainsMono Nerd Font", "AdwaitaMono Nerd Font", "Symbols Nerd Font Mono", "MesloLGS NF", "SF Mono", Menlo, Monaco, Consolas, monospace',
     terminal_font_size: 13,
@@ -22,7 +23,8 @@ const FALLBACK_SETTINGS: DuskSettings = {
 
 interface SettingsContextValue {
   settings: DuskSettings;
-  neovim: NeovimStatusInfo;
+  neovim: EditorStatusInfo;
+  vscode: EditorStatusInfo;
   duskHome: string;
   version: string;
   loading: boolean;
@@ -30,9 +32,12 @@ interface SettingsContextValue {
   reloadSettings: () => Promise<void>;
 }
 
+const NOT_FOUND: EditorStatusInfo = { available: false, binary: null, version: null };
+
 const SettingsContext = createContext<SettingsContextValue>({
   settings: FALLBACK_SETTINGS,
-  neovim: { available: false, binary: null, version: null },
+  neovim: NOT_FOUND,
+  vscode: NOT_FOUND,
   duskHome: "~/.dusk",
   version: "0.1.0",
   loading: false,
@@ -42,11 +47,8 @@ const SettingsContext = createContext<SettingsContextValue>({
 
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<DuskSettings>(FALLBACK_SETTINGS);
-  const [neovim, setNeovim] = useState<NeovimStatusInfo>({
-    available: false,
-    binary: null,
-    version: null,
-  });
+  const [neovim, setNeovim] = useState(NOT_FOUND);
+  const [vscode, setVSCode] = useState(NOT_FOUND);
   const [duskHome, setDuskHome] = useState("~/.dusk");
   const [version, setVersion] = useState("0.1.0");
   const [loading, setLoading] = useState(true);
@@ -56,6 +58,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       const res = await api.getSettings();
       setSettings(res.settings);
       setNeovim(res.neovim);
+      setVSCode(res.vscode);
       setDuskHome(res.dusk_home);
       setVersion(res.version);
     } catch {
@@ -73,6 +76,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     const res = await api.updateSettings(updates);
     setSettings(res.settings);
     setNeovim(res.neovim);
+    setVSCode(res.vscode);
     setDuskHome(res.dusk_home);
     setVersion(res.version);
     return res.settings;
@@ -83,6 +87,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       value={{
         settings,
         neovim,
+        vscode,
         duskHome,
         version,
         loading,

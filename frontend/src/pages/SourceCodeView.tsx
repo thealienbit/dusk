@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { Check, Columns2, Copy, FileCode2, FolderGit2, RotateCw, Rows2, WrapText } from "lucide-react";
 import { api, type RepoDiffData, type RepoFileData, type TerminalSessionInfo } from "../api";
 import type { CodeViewerHandle } from "../components/CodeMirrorViewer";
+import { EditorError } from "../components/EditorError";
 import type { XtermHandle } from "../components/XtermPane";
 import { statusBadge } from "../components/panels/CodePanel";
 import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
@@ -26,10 +27,10 @@ function Notice({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Code mode's main area. The side panel owns the repository, worktree and file selection. */
+/** Code mode's main area. The top bar and side panel choose what it shows. */
 export function SourceCodeView() {
   const { slug = "" } = useParams();
-  const { loading: settingsLoading } = useSettings();
+  const { settings, loading: settingsLoading } = useSettings();
   const code = useCodeWorkspace();
 
   if (code.repoNames.length === 0) {
@@ -40,7 +41,7 @@ export function SourceCodeView() {
           No source repositories linked yet
         </h2>
         <p className="mt-1 max-w-sm text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-          Link a local git repository to this project to browse source files or open Neovim here.
+          Link a local git repository to this project to browse and edit its source files here.
         </p>
         <Link
           to={`/projects/${encodeURIComponent(slug)}/sources`}
@@ -53,12 +54,19 @@ export function SourceCodeView() {
   }
 
   if (settingsLoading || !code.ready) return <Notice>Loading…</Notice>;
-  return code.isNeovimMode ? <NeovimView slug={slug} /> : <FileView slug={slug} />;
+  switch (settings.editor.code_editor) {
+    case "neovim":
+      return <NeovimView slug={slug} />;
+    case "vscode":
+      return null; // VSCodeHost, which stays loaded while other pages are open
+    default:
+      return <FileView slug={slug} />;
+  }
 }
 
-/** Repository name and open file in the shared top bar. */
+/** The open file in the shared top bar, after the repository and worktree. */
 function CodeLocation({ children }: { children?: React.ReactNode }) {
-  const { selectedRepo, activePath, activeChange } = useCodeWorkspace();
+  const { activePath, activeChange } = useCodeWorkspace();
   const [copied, setCopied] = useState(false);
 
   const copyPath = () => {
@@ -74,8 +82,7 @@ function CodeLocation({ children }: { children?: React.ReactNode }) {
         title={activePath || undefined}
         className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300"
       >
-        <span className="text-neutral-400">{selectedRepo}</span>
-        {activePath && `/${activePath}`}
+        {activePath}
       </span>
       {activeChange && (
         <span
@@ -107,8 +114,7 @@ function CodeLocation({ children }: { children?: React.ReactNode }) {
 /** Embedded Neovim, one warm session per worktree. */
 function NeovimView({ slug }: { slug: string }) {
   const { activePane, setActivePane } = useProjectHistory();
-  const { selectedRepo, selectedWorktreeInfo, worktreeParam, openTick, consumePendingOpen } =
-    useCodeWorkspace();
+  const { selectedRepo, worktreeParam, openTick, consumePendingOpen } = useCodeWorkspace();
 
   const [session, setSession] = useState<TerminalSessionInfo | null>(null);
   const [starting, setStarting] = useState(true);
@@ -144,7 +150,7 @@ function NeovimView({ slug }: { slug: string }) {
     [slug, selectedRepo, worktreeParam, setActivePane]
   );
 
-  // Attach to this worktree's session, opening any file already picked in the side panel
+  // Attach to this worktree's session, opening any file already picked in the file finder
   useEffect(() => {
     setSession(null);
     setExited(false);
@@ -156,7 +162,7 @@ function NeovimView({ slug }: { slug: string }) {
     };
   }, [launch, consumePendingOpen]);
 
-  // Open files picked in the side panel once a session is running
+  // Open files picked in the file finder once a session is running
   useEffect(() => {
     if (!session) return;
     const path = consumePendingOpen();
@@ -178,12 +184,6 @@ function NeovimView({ slug }: { slug: string }) {
 
   return (
     <div className="relative min-h-0 flex-1 bg-white dark:bg-neutral-950">
-      <TopBarLocation>
-        <span className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300">
-          <span className="text-neutral-400">{selectedRepo}</span>
-          {selectedWorktreeInfo?.branch && ` · ${selectedWorktreeInfo.branch}`}
-        </span>
-      </TopBarLocation>
       <TopBarActions>
         <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
           <span
@@ -191,39 +191,28 @@ function NeovimView({ slug }: { slug: string }) {
               session && !exited ? "bg-emerald-500" : "bg-neutral-400"
             }`}
           />
-          {exited ? "Neovim exited" : session ? "Neovim" : "Starting Neovim…"}
+          <span className="hidden lg:inline">
+            {exited ? "Neovim exited" : session ? "Neovim" : "Starting Neovim…"}
+          </span>
         </span>
         <button
           type="button"
           onClick={() => void restart()}
           title="Restart Neovim"
+          aria-label="Restart Neovim"
           className={barButton}
         >
           <RotateCw className="h-3 w-3" />
-          Restart
+          <span className="hidden lg:inline">Restart</span>
         </button>
       </TopBarActions>
 
       {error ? (
-        <div className="m-6 max-w-lg rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
-          <p className="font-medium">Could not start embedded Neovim</p>
-          <p className="mt-1 font-mono text-[11px]">{error}</p>
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void launch()}
-              className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white dark:bg-solid dark:text-neutral-950"
-            >
-              Retry
-            </button>
-            <Link
-              to="/settings"
-              className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
-            >
-              Open Settings
-            </Link>
-          </div>
-        </div>
+        <EditorError
+          title="Could not start embedded Neovim"
+          message={error}
+          onRetry={() => void launch()}
+        />
       ) : session ? (
         <Suspense fallback={<Notice>Loading Neovim…</Notice>}>
           <XtermPane

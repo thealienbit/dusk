@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Check,
+  AppWindow,
   Code2,
   FolderOpen,
   Moon,
@@ -14,11 +15,38 @@ import {
   api,
   type CodeEditorChoice,
   type DuskSettings,
+  type EditorStatusInfo,
   type NeovimConfigMode,
   type TerminalPreset,
 } from "../api";
 import { useSettings } from "../settings";
 import { useTheme, type ThemeName } from "../theme";
+
+const CODE_EDITORS: Array<{
+  id: CodeEditorChoice;
+  label: string;
+  desc: string;
+  icon: typeof Code2;
+}> = [
+  {
+    id: "codemirror",
+    label: "CodeMirror",
+    desc: "Lightweight, read-only viewer with a file explorer, search, git changes, and split or inline diffs.",
+    icon: Code2,
+  },
+  {
+    id: "neovim",
+    label: "Neovim",
+    desc: "Fills the Code view with Neovim, using your own plugins, LSPs, and git tooling.",
+    icon: Terminal,
+  },
+  {
+    id: "vscode",
+    label: "VS Code",
+    desc: "Fills the Code view with VS Code, with extensions, debugger and terminal. Needs code-server.",
+    icon: AppWindow,
+  },
+];
 
 const CONFIG_MODES: Array<{
   id: NeovimConfigMode;
@@ -53,10 +81,39 @@ const THEMES: { name: ThemeName; label: string; hint: string; swatch: string }[]
   { name: "dark", label: "Dark", hint: "Soft text on near-black.", swatch: "border-[#404040] bg-[#0a0a0a] text-[#c2c0bb]" },
 ];
 
+/** Which program was found, or how to get it. */
+function EditorStatus({
+  status,
+  detected,
+  children,
+}: {
+  status: EditorStatusInfo;
+  detected: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200/80 bg-neutral-50 px-3 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-950">
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${status.available ? "bg-emerald-500" : "bg-amber-500"}`}
+      />
+      {status.available ? (
+        <>
+          <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
+            {status.version || detected}
+          </span>
+          <span className="font-mono text-[11px] text-neutral-400">{status.binary}</span>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1 text-amber-700 dark:text-amber-300">{children}</span>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const navigate = useNavigate();
   const { theme, themeName, setTheme, toggle } = useTheme();
-  const { settings, neovim, duskHome, version, saveSettings } = useSettings();
+  const { settings, neovim, vscode, duskHome, version, saveSettings } = useSettings();
 
   const [draft, setDraft] = useState<DuskSettings>(settings);
   const [presets, setPresets] = useState<TerminalPreset[]>([]);
@@ -200,7 +257,7 @@ export function SettingsPage() {
         </section>
 
         <form onSubmit={handleSave} className="space-y-8">
-          {/* Source Code Editor Choice: CodeMirror vs Neovim */}
+          {/* Source Code Editor Choice */}
           <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900/50">
             <div>
               <h2 className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
@@ -212,89 +269,48 @@ export function SettingsPage() {
               </p>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setCodeEditor("codemirror")}
-                className={`flex flex-col rounded-xl border p-4 text-left transition ${
-                  draft.editor.code_editor === "codemirror"
-                    ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-200 dark:bg-neutral-800/70 dark:ring-neutral-200"
-                    : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Code2 className="h-4 w-4 text-neutral-700 dark:text-neutral-200" />
-                    <span className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
-                      CodeMirror
-                    </span>
-                  </div>
-                  {draft.editor.code_editor === "codemirror" && (
-                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-solid dark:text-neutral-950">
-                      Active
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                  Lightweight VS Code-style file explorer, search, git-change line highlights in the
-                  gutter, and split/inline diff viewer.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCodeEditor("neovim")}
-                className={`flex flex-col rounded-xl border p-4 text-left transition ${
-                  draft.editor.code_editor === "neovim"
-                    ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-200 dark:bg-neutral-800/70 dark:ring-neutral-200"
-                    : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Terminal className="h-4 w-4 text-neutral-700 dark:text-neutral-200" />
-                    <span className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
-                      Neovim
-                    </span>
-                  </div>
-                  {draft.editor.code_editor === "neovim" && (
-                    <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-solid dark:text-neutral-950">
-                      Active
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-                  Embedded Neovim fills the Code view, using your own plugins, LSPs, and git tooling.
-                  Files open from the side panel; press Cmd+\ to hide it.
-                </p>
-              </button>
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {CODE_EDITORS.map(({ id, label, desc, icon: Icon }) => {
+                const active = draft.editor.code_editor === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setCodeEditor(id)}
+                    aria-pressed={active}
+                    className={`flex flex-col rounded-xl border p-4 text-left transition ${
+                      active
+                        ? "border-neutral-900 bg-neutral-50 ring-1 ring-neutral-900 dark:border-neutral-200 dark:bg-neutral-800/70 dark:ring-neutral-200"
+                        : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-950/60 dark:hover:border-neutral-700"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Icon className="h-4 w-4 text-neutral-700 dark:text-neutral-200" />
+                        <span className="text-sm font-semibold text-neutral-950 dark:text-neutral-50">
+                          {label}
+                        </span>
+                      </div>
+                      {active && (
+                        <span className="rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white dark:bg-solid dark:text-neutral-950">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      {desc}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
 
             {draft.editor.code_editor === "neovim" && (
               <div className="mt-5 border-t border-neutral-200/80 pt-5 dark:border-neutral-800/80">
-                {/* Detection badge */}
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200/80 bg-neutral-50 px-3 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-950">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      neovim.available ? "bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                  {neovim.available ? (
-                    <>
-                      <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
-                        {neovim.version || "nvim detected"}
-                      </span>
-                      <span className="font-mono text-[11px] text-neutral-400">
-                        {neovim.binary}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-300">
-                      Neovim binary not found on PATH — install{" "}
-                      <code className="font-mono">nvim</code> or specify its path below.
-                    </span>
-                  )}
-                </div>
+                <EditorStatus status={neovim} detected="nvim detected">
+                  Neovim binary not found on PATH — install <code className="font-mono">nvim</code> or
+                  specify its path below.
+                </EditorStatus>
 
                 {/* Config mode selector */}
                 <div className="mt-4 space-y-2.5">
@@ -409,6 +425,45 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </label>
+              </div>
+            )}
+
+            {draft.editor.code_editor === "vscode" && (
+              <div className="mt-5 border-t border-neutral-200/80 pt-5 dark:border-neutral-800/80">
+                <EditorStatus status={vscode} detected="code-server detected">
+                  code-server not found on PATH. Install a{" "}
+                  <a
+                    href="https://github.com/coder/code-server/releases"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline"
+                  >
+                    release from GitHub
+                  </a>
+                  , or set its path below. Homebrew&apos;s version is out of date.
+                </EditorStatus>
+
+                <div className="mt-4">
+                  <label
+                    htmlFor="vscode-binary"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300"
+                  >
+                    code-server path (optional override)
+                  </label>
+                  <input
+                    id="vscode-binary"
+                    type="text"
+                    value={draft.editor.vscode_binary}
+                    onChange={(e) => updateEditor({ vscode_binary: e.target.value })}
+                    placeholder={vscode.binary || "code-server (auto-detected from PATH)"}
+                    className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                  />
+                  <p className="mt-1 text-[11px] text-neutral-400">
+                    VS Code keeps its own settings and extensions in{" "}
+                    <code className="font-mono">{duskHome}/vscode</code>. Extensions come from Open VSX,
+                    not Microsoft&apos;s marketplace.
+                  </p>
+                </div>
               </div>
             )}
           </section>

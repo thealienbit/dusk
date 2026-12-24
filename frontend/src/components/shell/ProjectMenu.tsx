@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
-  ChevronUp,
+  ChevronDown,
   FolderGit2,
   GitBranch,
   LayoutDashboard,
-  LayoutGrid,
+  Layers,
   Plug,
+  Server,
   ShieldCheck,
 } from "lucide-react";
+import { dispatchDuskCommand } from "../../keybindings";
 
 /** Pages shared by every mode. */
 export const PROJECT_PAGES = [
@@ -19,21 +21,29 @@ export const PROJECT_PAGES = [
   { path: "audit", label: "Audit & Drift", icon: ShieldCheck },
 ] as const;
 
+const itemClass =
+  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff9e64]";
+const idleItem =
+  "text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-50";
+const currentItem =
+  "bg-neutral-200/80 font-medium text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50";
+const itemHint = "font-mono text-[11px] font-normal text-neutral-400";
+const divider = "my-1 border-t border-neutral-200/80 dark:border-neutral-800";
+
 interface ProjectMenuProps {
   slug: string;
+  projectName: string;
   sourceCount: number;
-  collapsed: boolean;
 }
 
-/** Bottom row of the side panel. Always collapsed; opens the shared pages as a popup menu. */
-export function ProjectMenu({ slug, sourceCount, collapsed }: ProjectMenuProps) {
+/** The project's name in the top bar. Opens Runtime, the shared pages and the project switcher. */
+export function ProjectMenu({ slug, projectName, sourceCount }: ProjectMenuProps) {
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const base = `/projects/${encodeURIComponent(slug)}`;
-  const current = PROJECT_PAGES.find((page) => pathname === `${base}/${page.path}`);
 
   useEffect(() => setOpen(false), [pathname]);
 
@@ -74,76 +84,70 @@ export function ProjectMenu({ slug, sourceCount, collapsed }: ProjectMenuProps) 
   };
 
   return (
-    <div
-      ref={rootRef}
-      onKeyDown={onKeyDown}
-      className="relative shrink-0 border-t border-neutral-200/80 p-1.5 dark:border-neutral-800/80"
-    >
-      {open && (
-        <div
-          role="menu"
-          aria-label="Project pages"
-          className={`absolute z-30 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-800 dark:bg-neutral-900 ${
-            collapsed ? "bottom-1.5 left-full ml-1.5 w-52" : "inset-x-1.5 bottom-full mb-1"
-          }`}
-        >
-          {PROJECT_PAGES.map(({ path, label, icon: Icon }) => (
-            <NavLink
-              key={path}
-              to={`${base}/${path}`}
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff9e64] ${
-                  isActive
-                    ? "bg-neutral-200/80 font-medium text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50"
-                    : "text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800/70 dark:hover:text-neutral-50"
-                }`
-              }
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="flex-1">{label}</span>
-              {path === "sources" && (
-                <span className="font-mono text-[11px] text-neutral-400">{sourceCount}</span>
-              )}
-            </NavLink>
-          ))}
-        </div>
-      )}
-
+    <div ref={rootRef} onKeyDown={onKeyDown} className="relative min-w-0 shrink-0">
       <button
         ref={triggerRef}
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="Project pages"
-        title="Dashboard, Sources, Git / Sync, MCP servers, Audit & Drift"
-        className={`flex h-8 items-center rounded-md text-[13px] transition ${
-          collapsed ? "w-full justify-center" : "w-full gap-2 px-2"
-        } ${
-          open || current
-            ? "bg-neutral-200/70 text-neutral-950 dark:bg-neutral-800 dark:text-neutral-50"
-            : "text-neutral-600 hover:bg-neutral-200/50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100"
+        title="Runtime, Dashboard, Sources and other project pages"
+        className={`flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-neutral-950 transition dark:text-neutral-50 ${
+          open
+            ? "bg-neutral-200/80 dark:bg-neutral-800"
+            : "hover:bg-neutral-200/60 dark:hover:bg-neutral-800"
         }`}
       >
-        <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
-        {!collapsed && (
-          <>
-            <span className="font-medium">Project</span>
-            {current && (
-              <span className="min-w-0 truncate text-xs text-neutral-500 dark:text-neutral-400">
-                {current.label}
-              </span>
-            )}
-            <ChevronUp
-              className={`ml-auto h-3.5 w-3.5 shrink-0 text-neutral-400 transition-transform ${
-                open ? "rotate-180" : ""
-              }`}
-            />
-          </>
-        )}
+        <span className="max-w-[180px] truncate">{projectName}</span>
+        <ChevronDown className="h-3 w-3 shrink-0 text-neutral-400" />
       </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Project"
+          className="absolute top-full left-0 z-40 mt-1 w-56 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-800 dark:bg-neutral-900"
+        >
+          <NavLink
+            to={`${base}/runtime`}
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className={({ isActive }) => `${itemClass} ${isActive ? currentItem : idleItem}`}
+          >
+            <Server className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1">Runtime</span>
+            <span className={itemHint}>Space r</span>
+          </NavLink>
+          <div className={divider} />
+          {PROJECT_PAGES.map(({ path, label, icon: Icon }) => (
+            <NavLink
+              key={path}
+              to={`${base}/${path}`}
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={({ isActive }) => `${itemClass} ${isActive ? currentItem : idleItem}`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1">{label}</span>
+              {path === "sources" && <span className={itemHint}>{sourceCount}</span>}
+            </NavLink>
+          ))}
+          <div className={divider} />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              dispatchDuskCommand({ type: "palette:open", kind: "projects" });
+            }}
+            className={`${itemClass} ${idleItem}`}
+          >
+            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1">Switch project…</span>
+            <span className={itemHint}>Space p</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

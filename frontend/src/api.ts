@@ -134,7 +134,7 @@ export interface DiscoveredGitRepo {
 }
 
 export type NeovimConfigMode = "default" | "appname" | "custom_init" | "clean";
-export type CodeEditorChoice = "codemirror" | "neovim";
+export type CodeEditorChoice = "codemirror" | "neovim" | "vscode";
 
 export interface DuskSettings {
   version: number;
@@ -146,6 +146,7 @@ export interface DuskSettings {
     neovim_appname: string;
     neovim_config_path: string;
     neovim_restore_session: boolean;
+    vscode_binary: string;
     terminal_font_family: string;
     terminal_font_size: number;
   };
@@ -154,7 +155,8 @@ export interface DuskSettings {
   };
 }
 
-export interface NeovimStatusInfo {
+/** Whether an editor's program was found on this machine. */
+export interface EditorStatusInfo {
   available: boolean;
   binary: string | null;
   version: string | null;
@@ -169,7 +171,8 @@ export interface Appearance {
 export interface SettingsResponse {
   settings: DuskSettings;
   appearance: Appearance;
-  neovim: NeovimStatusInfo;
+  neovim: EditorStatusInfo;
+  vscode: EditorStatusInfo;
   dusk_home: string;
   version: string;
 }
@@ -772,6 +775,21 @@ export const api = {
       `/api/projects/${encodeURIComponent(slug)}/editor/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" }
     ),
+  /** Opens a file in `window`, or prepares a new window. 409: still loading. 404: gone. */
+  openVSCode: (
+    slug: string,
+    payload: { repo: string; worktree?: string; path?: string; window?: string }
+  ) =>
+    postJson<{ window: string; folder: string; file: string | null }>(
+      `/api/projects/${encodeURIComponent(slug)}/vscode/open`,
+      payload
+    ),
+  closeVSCodeWindow: (id: string, keepalive = false) =>
+    fetchJson<{ deleted: boolean; id: string }>(`/api/vscode/windows/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      keepalive,
+    }),
+  restartVSCode: () => postJson<{ restarted: boolean }>("/api/vscode/restart", {}),
   terminalPresets: () =>
     fetchJson<{ presets: TerminalPreset[] }>("/api/terminals/presets"),
   listTerminals: (slug: string) =>

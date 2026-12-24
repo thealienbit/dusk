@@ -65,7 +65,8 @@ interface CodeWorkspaceOptions {
   sources: Record<string, string>;
   /** Fetch and watch the repository only while the Code panel is in use. */
   enabled: boolean;
-  isNeovimMode: boolean;
+  /** Neovim or VS Code, which list files and changes themselves. */
+  isExternalEditor: boolean;
   /** Called when a file is opened, so the shell can bring the Code page forward. */
   onOpenFile: () => void;
 }
@@ -80,7 +81,7 @@ export function useCodeWorkspaceState({
   slug,
   sources,
   enabled,
-  isNeovimMode,
+  isExternalEditor,
   onOpenFile,
 }: CodeWorkspaceOptions) {
   // Saved state comes from the server. Until it has loaded for this project nothing is
@@ -159,7 +160,7 @@ export function useCodeWorkspaceState({
   const [repoTick, setRepoTick] = useState(0);
   const refresh = useCallback(() => setRepoTick((t) => t + 1), []);
 
-  // Path waiting to be opened in Neovim. The Code page consumes it once a session is ready.
+  // Path waiting to be opened in Neovim or VS Code, which take it once they are ready.
   const pendingOpenRef = useRef<string | null>(null);
   const [openTick, setOpenTick] = useState(0);
   const consumePendingOpen = useCallback(() => {
@@ -352,9 +353,10 @@ export function useCodeWorkspaceState({
     };
   }, [live, slug, selectedRepo, worktreeParam, refresh]);
 
-  // Git changes + root directory listing
+  // Git changes + root directory listing, for the side panel
+  const fillsPanel = live && !isExternalEditor;
   useEffect(() => {
-    if (!live) return;
+    if (!fillsPanel) return;
     let active = true;
     Promise.all([
       api.sourceChanges(slug, selectedRepo, diffBase, worktreeParam),
@@ -372,20 +374,20 @@ export function useCodeWorkspaceState({
     return () => {
       active = false;
     };
-  }, [live, slug, selectedRepo, worktreeParam, diffBase, repoTick]);
+  }, [fillsPanel, slug, selectedRepo, worktreeParam, diffBase, repoTick]);
 
   // With nothing open yet, start on the first changed file
   useEffect(() => {
-    if (isNeovimMode || activePath || !changesData || changesData.changes.length === 0) return;
+    if (isExternalEditor || activePath || !changesData || changesData.changes.length === 0) return;
     const first = changesData.changes.find((c) => c.status !== "D") || changesData.changes[0];
     setViewMode(first.status === "D" ? "diff" : "code");
     setActivePath(first.path);
     setCursorPath(first.path);
-  }, [isNeovimMode, activePath, changesData]);
+  }, [isExternalEditor, activePath, changesData]);
 
   // Load and refresh expanded folders (including those restored from the last session)
   useEffect(() => {
-    if (!live || expandedDirs.size === 0) return;
+    if (!fillsPanel || expandedDirs.size === 0) return;
     let active = true;
     Promise.all(
       Array.from(expandedDirs).map((dir) =>
@@ -408,7 +410,7 @@ export function useCodeWorkspaceState({
     return () => {
       active = false;
     };
-  }, [live, slug, selectedRepo, worktreeParam, repoTick, expandedDirs]);
+  }, [fillsPanel, slug, selectedRepo, worktreeParam, repoTick, expandedDirs]);
 
   // File search
   useEffect(() => {
@@ -454,7 +456,7 @@ export function useCodeWorkspaceState({
     (path: string, mode: CodeViewMode = "code") => {
       setActivePath(path);
       setCursorPath(path);
-      if (isNeovimMode) {
+      if (isExternalEditor) {
         pendingOpenRef.current = path;
         setOpenTick((t) => t + 1);
       } else {
@@ -462,7 +464,7 @@ export function useCodeWorkspaceState({
       }
       onOpenFile();
     },
-    [isNeovimMode, onOpenFile]
+    [isExternalEditor, onOpenFile]
   );
 
   const changeStatusByPath = useMemo(() => {
@@ -536,7 +538,7 @@ export function useCodeWorkspaceState({
       loadError,
       repoTick,
       refresh,
-      isNeovimMode,
+      isExternalEditor,
     }),
     [
       repoNames,
@@ -570,7 +572,7 @@ export function useCodeWorkspaceState({
       loadError,
       repoTick,
       refresh,
-      isNeovimMode,
+      isExternalEditor,
     ]
   );
 }

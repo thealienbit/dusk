@@ -517,6 +517,11 @@ def _db_revision(message: str, *, autogenerate: bool) -> int:
     return 0
 
 
+# The largest message the web UI accepts. VS Code sends a whole file in one message, and uvicorn's
+# 16 MB would drop the connection. The desktop app and Dusk's own runtime.yaml pass the same value.
+WS_MAX_SIZE = 256 * 1024 * 1024
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -528,7 +533,9 @@ def _cmd_ui(args: argparse.Namespace) -> int:
         print("Tip: run `dusk app` to install the desktop app.")
     if args.open:
         webbrowser.open(url)
-    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(
+        create_app(), host=args.host, port=args.port, log_level="warning", ws_max_size=WS_MAX_SIZE
+    )
     return 0
 
 

@@ -6,15 +6,13 @@ import {
   ChevronsDownUp,
   FileCode2,
   Folder,
-  FolderGit2,
   FolderOpen,
-  GitBranch,
   RefreshCw,
 } from "lucide-react";
-import type { RepoTreeEntry, WorktreeInfo } from "../../api";
+import type { RepoTreeEntry } from "../../api";
 import { subscribeDuskCommands } from "../../keybindings";
 import { useCodeWorkspace, type CodeWorkspace } from "../../state/codeWorkspace";
-import { TREE_INDENT, panelIconButton, panelSelect, treeRow } from "./panelStyles";
+import { TREE_INDENT, panelIconButton, treeRow } from "./panelStyles";
 
 export function statusBadge(status: string): { label: string; cls: string; nameCls: string } {
   switch (status) {
@@ -57,13 +55,6 @@ function splitPath(path: string): { name: string; dir: string } {
   return idx === -1
     ? { name: path, dir: "" }
     : { name: path.slice(idx + 1), dir: path.slice(0, idx) };
-}
-
-function worktreeLabel(wt: WorktreeInfo): string {
-  const branch = wt.branch || (wt.detached ? `detached @ ${wt.head || "?"}` : wt.name);
-  const running = wt.is_runtime_active ? " · running" : "";
-  const head = wt.head ? ` · ${wt.head}` : "";
-  return `${branch} (${wt.is_main ? "main" : wt.name})${running}${head}`;
 }
 
 interface PanelRow {
@@ -228,11 +219,10 @@ const emptyText = "px-2 py-6 text-center text-xs leading-relaxed text-neutral-40
 interface CodePanelProps {
   slug: string;
   focused: boolean;
-  onDeletedFile: (path: string) => void;
 }
 
-/** Side panel content for Code mode: repository and worktree pickers, Explorer and Changes. */
-export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
+/** Side panel content for Code mode with CodeMirror: Explorer and Changes. */
+export function CodePanel({ slug, focused }: CodePanelProps) {
   const code = useCodeWorkspace();
   const {
     tab,
@@ -246,25 +236,11 @@ export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
     expandedDirs,
     toggleDir,
     openFile,
-    isNeovimMode,
   } = code;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searching = filter.trim().length > 0;
   const cursor = focused ? cursorPath : null;
   const changeCount = changesData?.changes.length || 0;
-
-  const openChange = useMemo(
-    () => (path: string, status: string) => {
-      // Neovim has no diff view here, and opening a deleted file would create an empty one
-      if (isNeovimMode && status === "D") {
-        setCursorPath(path);
-        onDeletedFile(path);
-      } else {
-        openFile(path, "diff");
-      }
-    },
-    [isNeovimMode, openFile, setCursorPath, onDeletedFile]
-  );
 
   const rows = useMemo<PanelRow[]>(() => {
     const flat = (items: { path: string }[]): PanelRow[] =>
@@ -291,7 +267,7 @@ export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
         if (row.kind === "dir") {
           if (!expandedDirs.has(row.path)) toggleDir(row.path);
         } else if (!searching && tab === "changes") {
-          openChange(row.path, code.changeStatusByPath.get(row.path) || "");
+          openFile(row.path, "diff");
         } else {
           openFile(row.path);
         }
@@ -310,9 +286,7 @@ export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
     tab,
     toggleDir,
     openFile,
-    openChange,
     setCursorPath,
-    code.changeStatusByPath,
   ]);
 
   useEffect(() => {
@@ -345,51 +319,6 @@ export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
 
   return (
     <>
-      <div className="shrink-0 space-y-1.5 border-b border-neutral-200/80 px-2.5 py-2 dark:border-neutral-800/80">
-        <div className="flex items-center gap-1.5">
-          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-          <select
-            value={code.selectedRepo}
-            onChange={(e) => code.chooseRepo(e.target.value)}
-            aria-label="Select source repository"
-            className={`${panelSelect} text-xs font-medium`}
-          >
-            {code.repoNames.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-        {code.worktrees.length > 0 && (
-          <div className="flex items-center gap-1.5">
-            {code.selectedWorktreeInfo?.is_runtime_active ? (
-              <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                <span
-                  title="Running in the local runtime"
-                  className="h-2 w-2 rounded-full bg-emerald-500"
-                />
-              </span>
-            ) : (
-              <GitBranch className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-            )}
-            <select
-              value={code.selectedWorktree}
-              onChange={(e) => code.chooseWorktree(code.selectedRepo, e.target.value)}
-              aria-label="Select git worktree"
-              title={code.selectedWorktree || undefined}
-              className={`${panelSelect} font-mono text-[11px]`}
-            >
-              {code.worktrees.map((wt) => (
-                <option key={wt.path} value={wt.path}>
-                  {worktreeLabel(wt)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
       <div className="flex h-9 shrink-0 items-center gap-0.5 px-2">
         {searching ? (
           <span className="flex-1 px-1 text-[11.5px] text-neutral-500 dark:text-neutral-400">
@@ -515,7 +444,7 @@ export function CodePanel({ slug, focused, onDeletedFile }: CodePanelProps) {
                 code={code}
                 cursor={cursor}
                 status={item.status}
-                onOpen={() => openChange(item.path, item.status)}
+                onOpen={() => openFile(item.path, "diff")}
                 meta={
                   <span className="shrink-0 space-x-1 font-mono text-[10px] font-normal">
                     {item.additions > 0 && (

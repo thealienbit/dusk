@@ -60,7 +60,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space f g", desc: "Search vault content (live grep)" },
       { keys: "Space f p", desc: "Copy current file / page path" },
       { keys: "Space d / c / r / x", desc: "Switch to Docs, Code, Runtime, or Diagrams" },
-      { keys: "Space g s", desc: "Open Source Code → Changes (git status)" },
+      { keys: "Space g s", desc: "Open Source Code → Changes (CodeMirror only)" },
       { keys: "Space g w", desc: "Switch Git Worktree / Branch" },
       { keys: "Space g r", desc: "Switch Source Repository" },
       { keys: "Space g d", desc: "Toggle Split/Inline diff (Code), or Diagrams (Docs)" },
@@ -70,6 +70,13 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space v a / g / d / s / r", desc: "Open Audit, Git/Sync, Dashboard, Sources, or Runtime" },
       { keys: "Space p", desc: "Switch Project" },
       { keys: "Space ,", desc: "Open Dusk Settings" },
+    ],
+  },
+  {
+    title: "Inside VS Code (every other key goes to VS Code)",
+    items: [
+      { keys: "Cmd+J  or  Ctrl+J", desc: "Toggle & focus Agent Terminal" },
+      { keys: "Alt+l", desc: "Move focus to the Agent Terminal" },
     ],
   },
   {
@@ -243,6 +250,16 @@ export function isInsideTerminal(el: Element | null): boolean {
 /** The agent prompt box, where Alt+[ and Alt+] switch tabs instead of typing a symbol. */
 export function isInsidePromptBox(el: Element | null): boolean {
   return Boolean(el?.closest("[data-prompt-box]"));
+}
+
+/** The only keys Dusk takes while the keyboard is in VS Code. */
+export function matchVSCodeKey(e: KeyboardEvent): DuskCommand | null {
+  if (e.shiftKey) return null;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === "KeyJ") return { type: "terminal:toggle" };
+  if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === "KeyL") {
+    return { type: "pane:move", dir: "right" };
+  }
+  return null;
 }
 
 /** Pixels one Alt+- or Alt+= press adds to or takes from a panel. */

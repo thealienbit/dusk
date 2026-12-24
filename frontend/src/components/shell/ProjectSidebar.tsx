@@ -1,27 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
-import { BookOpen, Code2, PenTool, Search, Server, X } from "lucide-react";
-import { ProjectMenu } from "./ProjectMenu";
-
-export type ProjectMode = "docs" | "code" | "runtime" | "diagrams";
-
-const MODES = [
-  { id: "docs", label: "Docs", icon: BookOpen, keys: "Space d" },
-  { id: "code", label: "Code", icon: Code2, keys: "Space c" },
-  { id: "runtime", label: "Runtime", icon: Server, keys: "Space r" },
-  { id: "diagrams", label: "Diagrams", icon: PenTool, keys: "Space x" },
-] as const;
+import { Search, X } from "lucide-react";
 
 export const SIDEBAR_DEFAULT_WIDTH = 280;
 export const SIDEBAR_MIN_WIDTH = 240;
 export const SIDEBAR_MAX_WIDTH = 520;
 
 interface ProjectSidebarProps {
-  slug: string;
-  mode: ProjectMode;
-  modeHrefs: Record<ProjectMode, string>;
-  sourceCount: number;
-  collapsed: boolean;
   width: number;
   onWidthChange: (width: number) => void;
   focused: boolean;
@@ -37,15 +21,10 @@ interface ProjectSidebarProps {
 }
 
 /**
- * The one side panel shared by Docs, Code, Runtime and Diagrams: mode switch and search on top,
- * the mode's own scrolling content in the middle, shared project pages at the bottom.
+ * The one side panel shared by Docs, Code, Runtime and Diagrams: search on top, and the mode's
+ * own scrolling content below. Nothing is shown in its place while it is collapsed.
  */
 export function ProjectSidebar({
-  slug,
-  mode,
-  modeHrefs,
-  sourceCount,
-  collapsed,
   width,
   onWidthChange,
   focused,
@@ -78,35 +57,6 @@ export function ProjectSidebar({
     };
   }, [resizing, onWidthChange]);
 
-  if (collapsed) {
-    return (
-      <aside
-        aria-label="Project side panel"
-        className="flex w-12 shrink-0 flex-col justify-between border-r border-neutral-200 bg-neutral-50/70 dark:border-neutral-800/80 dark:bg-neutral-950"
-      >
-        <nav aria-label="Mode" className="flex flex-col items-center gap-1.5 py-2.5">
-          {MODES.map(({ id, label, icon: Icon, keys }) => (
-            <Link
-              key={id}
-              to={modeHrefs[id]}
-              title={`${label} (${keys})`}
-              aria-label={label}
-              aria-current={mode === id ? "true" : undefined}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
-                mode === id
-                  ? "bg-neutral-900 text-white shadow-2xs dark:bg-solid dark:text-neutral-950"
-                  : "text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-            </Link>
-          ))}
-        </nav>
-        <ProjectMenu slug={slug} sourceCount={sourceCount} collapsed />
-      </aside>
-    );
-  }
-
   const submit = (e: FormEvent) => {
     e.preventDefault();
     search.onSubmit();
@@ -138,30 +88,7 @@ export function ProjectSidebar({
         <div className="mx-auto h-full w-px bg-transparent transition group-hover:bg-neutral-400 dark:group-hover:bg-neutral-500" />
       </div>
 
-      <div className="shrink-0 space-y-2 border-b border-neutral-200/80 p-2.5 dark:border-neutral-800/80">
-        <nav
-          aria-label="Mode"
-          className="@container flex gap-0.5 rounded-lg bg-neutral-200/70 p-0.5 dark:bg-neutral-900"
-        >
-          {MODES.map(({ id, label, icon: Icon, keys }) => (
-            <Link
-              key={id}
-              to={modeHrefs[id]}
-              title={`${label} (${keys})`}
-              aria-current={mode === id ? "true" : undefined}
-              className={`flex min-w-0 flex-auto items-center justify-center gap-1.5 rounded-md px-1 py-1 text-xs font-medium transition ${
-                mode === id
-                  ? "bg-white text-neutral-950 shadow-2xs dark:bg-neutral-800 dark:text-neutral-50"
-                  : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-              }`}
-            >
-              {/* Four labels fit any panel width; their icons only fit a wider panel */}
-              <Icon className="hidden h-3.5 w-3.5 shrink-0 @[19rem]:block" />
-              <span className="truncate">{label}</span>
-            </Link>
-          ))}
-        </nav>
-
+      <div className="shrink-0 border-b border-neutral-200/80 p-2.5 dark:border-neutral-800/80">
         <form onSubmit={submit} className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
           <input
@@ -193,8 +120,6 @@ export function ProjectSidebar({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-
-      <ProjectMenu slug={slug} sourceCount={sourceCount} collapsed={false} />
     </aside>
   );
 }

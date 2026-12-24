@@ -149,6 +149,7 @@ export function RuntimeView() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <TopBarLocation>
+        <span className="text-xs text-neutral-300 dark:text-neutral-700">/</span>
         <span
           title={logPath || undefined}
           className="truncate font-mono text-xs text-neutral-700 dark:text-neutral-300"

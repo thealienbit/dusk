@@ -124,7 +124,8 @@ async function startServer() {
   const child = spawn(
     config.python,
     ["-P", "-m", "uvicorn", SERVER_MODULE, "--factory", "--host", base.hostname, "--port", base.port,
-      "--log-level", "warning", "--timeout-graceful-shutdown", "2"],
+      "--log-level", "warning", "--timeout-graceful-shutdown", "2",
+      "--ws-max-size", "268435456"], // the same as WS_MAX_SIZE in cli.py
     { cwd: os.homedir(), env, detached: true, stdio: ["ignore", log, log] }
   );
   fs.closeSync(log);
