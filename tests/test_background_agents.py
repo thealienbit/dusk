@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from mcp import Client
 from sqlalchemy import func, select
 
@@ -19,6 +20,7 @@ from dusk.db.models import BackgroundAgent, ProjectSource
 from dusk.mcp.server import build_server
 from dusk.registry import ProjectEntry, Registry
 from dusk.scaffold import init_project
+from dusk.ui.app import create_app
 
 
 @pytest.fixture
@@ -159,3 +161,50 @@ def test_an_agent_is_designed_over_mcp(project: ProjectEntry) -> None:
             assert "was changed since you read it" in await call("update_background_agent", **edit)
 
     asyncio.run(talk())
+
+
+def test_the_page_lists_and_changes_agents(project: ProjectEntry) -> None:
+    saved = _create(project)
+    client = TestClient(create_app())
+    url = "/api/projects/demo/agents"
+    [shown] = client.get(url).json()["agents"]
+    assert shown["name"] == "Security review" and shown["instructions"] == saved.instructions
+    assert (shown["folder_label"], shown["folder_exists"]) == ("app", True)
+
+    edit = {"version": 1, "name": "Audit / security", "cli": "codex", "folder": "vault"}
+    [edited] = client.put(f"{url}/{saved.id}", json=edit).json()["agents"]
+    assert (edited["id"], edited["name"], edited["cli"], edited["version"]) == (saved.id, "Audit / security", "codex", 2)
+    assert edited["folder_label"] == "vault" and edited["description"] == saved.description
+
+    stale = client.put(f"{url}/{saved.id}", json=edit)
+    assert stale.status_code == 409 and "was changed since you read it" in stale.json()["detail"]
+    wrong = client.put(f"{url}/{saved.id}", json={"version": 2, "folder": "/"})
+    assert wrong.status_code == 400 and "is not part of project" in wrong.json()["detail"]
+
+    assert client.delete(f"{url}/{saved.id}").json() == {"agents": []}
+    assert client.delete(f"{url}/{saved.id}").status_code == 400
+
+
+def test_the_page_marks_an_agent_whose_folder_is_gone(project: ProjectEntry) -> None:
+    folder = project.sources["app"] / "src"
+    folder.mkdir()
+    _create(project, folder=str(folder))
+    folder.rmdir()
+    client = TestClient(create_app())
+    [shown] = client.get("/api/projects/demo/agents").json()["agents"]
+    assert shown["folder_exists"] is False
+    # Its other settings can still be changed
+    body = {"version": 1, "description": "New"}
+    assert client.put(f"/api/projects/demo/agents/{shown['id']}", json=body).status_code == 200
+
+
+def test_the_page_of_one_project_cannot_reach_anothers_agents(project: ProjectEntry, tmp_path: Path) -> None:
+    other = _project(tmp_path, "other")
+    theirs = _create(other)
+    client = TestClient(create_app())
+    url = f"/api/projects/demo/agents/{theirs.id}"
+    for answer in (client.put(url, json={"version": 1, "cli": "codex"}), client.delete(url)):
+        assert answer.status_code == 400 and answer.json()["detail"] == "This agent no longer exists"
+    assert client.get("/api/projects/demo/agents").json() == {"agents": []}
+    assert client.get("/api/projects/missing/agents").status_code == 404
+    assert list_agents(other) == [theirs]

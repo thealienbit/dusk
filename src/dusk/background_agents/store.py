@@ -16,8 +16,13 @@ from dusk.project_folders import resolve_project_cwd_source
 from dusk.registry import ProjectEntry
 
 
+class StaleAgentError(DuskError):
+    """Someone else changed an agent while it was being edited."""
+
+
 @dataclass(frozen=True)
 class AgentConfig:
+    id: int
     name: str
     description: str
     instructions: str
@@ -59,12 +64,13 @@ def create_agent(
             updated_at=now,
         )
         s.add(row)
+        s.flush()  # gives it its id
         return _config(row)
 
 
 def update_agent(
     entry: ProjectEntry,
-    name: str,
+    which: int | str,
     version: int,
     *,
     new_name: str | None = None,
@@ -73,7 +79,8 @@ def update_agent(
     cli: str | None = None,
     folder: str | None = None,
 ) -> AgentConfig:
-    """Change the settings that are given. `version` is the one the caller saw."""
+    """Change the given settings of an agent, found by its id or name. `version` is the one the
+    caller saw."""
     if all(value is None for value in (new_name, description, instructions, cli, folder)):
         raise DuskError("Nothing to change: give at least one setting")
     new_name = None if new_name is None else _clean_name(new_name)
@@ -81,9 +88,9 @@ def update_agent(
     cli = None if cli is None else _check_cli(cli)
     place = None if folder is None else _check_folder(entry, folder)
     with transaction() as s:
-        row = _find(s, entry.slug, name)
+        row = _find(s, entry.slug, which)
         if row.version != version:
-            raise DuskError(
+            raise StaleAgentError(
                 f"'{row.name}' was changed since you read it: it is at version {row.version}, not {version}. "
                 "Read it again before you change it"
             )
@@ -105,8 +112,14 @@ def update_agent(
         return _config(row)
 
 
+def delete_agent(entry: ProjectEntry, agent_id: int) -> None:
+    with transaction() as s:
+        s.delete(_find(s, entry.slug, agent_id))
+
+
 def _config(row: BackgroundAgent) -> AgentConfig:
     return AgentConfig(
+        id=row.id,
         name=row.name,
         description=row.description,
         instructions=row.instructions,
@@ -128,12 +141,18 @@ def _named(rows: list[BackgroundAgent], name: str) -> BackgroundAgent | None:
     return next((row for row in rows if row.name.casefold() == wanted), None)
 
 
-def _find(s: Session, slug: str, name: str) -> BackgroundAgent:
+def _find(s: Session, slug: str, which: int | str) -> BackgroundAgent:
+    """An agent of this project, by its id or name."""
     rows = _rows(s, slug)
-    row = _named(rows, name)
+    if isinstance(which, int):
+        row = next((row for row in rows if row.id == which), None)
+        if row is None:
+            raise DuskError("This agent no longer exists")
+        return row
+    row = _named(rows, which)
     if row is None:
         known = ", ".join(f"'{row.name}'" for row in rows) or "none"
-        raise DuskError(f"Project '{slug}' has no agent named '{name}'. Its agents: {known}")
+        raise DuskError(f"Project '{slug}' has no agent named '{which}'. Its agents: {known}")
     return row
 
 

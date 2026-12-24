@@ -42,6 +42,32 @@ export interface VaultGitStatus {
   has_uncommitted_changes: boolean;
 }
 
+/** An agent the user designed for a project. */
+export interface BackgroundAgent {
+  id: number;
+  name: string;
+  description: string;
+  instructions: string;
+  /** A terminal preset id. */
+  cli: string;
+  folder: string;
+  folder_label: string;
+  folder_exists: boolean;
+  /** Goes up with each edit. */
+  version: number;
+  updated_at: string;
+}
+
+/** The settings to change, and the version they were changed from. */
+export interface BackgroundAgentEdit {
+  version: number;
+  name?: string;
+  description?: string;
+  instructions?: string;
+  cli?: string;
+  folder?: string;
+}
+
 export interface TerminalPreset {
   id: string;
   label: string;
@@ -567,6 +593,9 @@ export interface RuntimeViewState {
 
 const mcpUrl = (slug: string, path = "") => `/api/projects/${encodeURIComponent(slug)}/mcp${path}`;
 
+const agentsUrl = (slug: string, id?: number) =>
+  `/api/projects/${encodeURIComponent(slug)}/agents${id === undefined ? "" : `/${id}`}`;
+
 function postJson<T>(url: string, value: unknown) {
   return fetchJson<T>(url, {
     method: "POST",
@@ -1042,6 +1071,11 @@ export const api = {
         body: JSON.stringify({ content, base_hash: baseHash }),
       }
     ),
+  backgroundAgents: (slug: string) => fetchJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug)),
+  updateBackgroundAgent: (slug: string, id: number, edit: BackgroundAgentEdit) =>
+    putJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug, id), edit),
+  deleteBackgroundAgent: (slug: string, id: number) =>
+    fetchJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug, id), { method: "DELETE" }),
   mcpServers: (slug: string) => fetchJson<McpServersData>(mcpUrl(slug)),
   addMcpServer: (slug: string, server: NewMcpServer) =>
     postJson<McpServersData>(mcpUrl(slug, "/servers"), server),

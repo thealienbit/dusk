@@ -50,6 +50,7 @@ from dusk.settings import (
     save_appearance,
     save_settings,
 )
+from dusk.ui.background_agents import background_agents_router
 from dusk.ui.guard import Guard
 from dusk.ui.mcp import mcp_router
 from dusk.ui.source_code import (
@@ -1259,6 +1260,7 @@ def create_app(
     # --- Live vault watcher (SSE) --------------------------------------------
 
     app.include_router(mcp_router(lambda slug: _project_or_404(reg, slug)))
+    app.include_router(background_agents_router(lambda slug: _project_or_404(reg, slug)))
 
     @app.get("/api/projects/{slug}/watch")
     async def api_watch_vault(slug: str, request: Request, interval: float = 1.0) -> StreamingResponse:

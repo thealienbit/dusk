@@ -48,6 +48,12 @@ import type { XtermHandle } from "./XtermPane";
 
 const XtermPane = lazy(() => import("./XtermPane"));
 
+/** A prompt to fill in for an agent, and what to tell the user once that is done. */
+export interface AgentRequest {
+  text: string;
+  toast: string;
+}
+
 interface AgentTerminalDrawerProps {
   slug: string;
   projectName: string;
@@ -58,6 +64,10 @@ interface AgentTerminalDrawerProps {
   onClose: () => void;
   onSessionCountChange?: (count: number) => void;
   onToast?: (message: string) => void;
+  /** Waits until an agent can take it. Without one, the panel asks the user to start one. */
+  request?: AgentRequest | null;
+  /** The request was filled in, or the user decided against it. */
+  onRequestDone?: () => void;
 }
 
 const WIDTH_STORAGE_KEY = "dusk.terminal.width";
@@ -303,11 +313,14 @@ export function AgentTerminalDrawer({
   onClose,
   onSessionCountChange,
   onToast,
+  request = null,
+  onRequestDone,
 }: AgentTerminalDrawerProps) {
   const { settings } = useSettings();
   const defaultAgentPreset = settings.defaults.agent_preset || "agy";
   const [presets, setPresets] = useState<TerminalPreset[]>([]);
   const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [selectedPreset, setSelectedPreset] = useState<string>(() =>
     loadStoredPreset(defaultAgentPreset)
@@ -449,6 +462,7 @@ export function AgentTerminalDrawer({
   useEffect(() => {
     let active = true;
     tabStateSlugRef.current = null;
+    setSessionsLoaded(false);
     Promise.all([
       api.terminalPresets(),
       api.listTerminals(slug),
@@ -472,6 +486,7 @@ export function AgentTerminalDrawer({
         const match = remembered ? listRes.sessions.find((s) => s.record_id === remembered) : undefined;
         setActiveId((match ?? last)?.id ?? null);
         tabStateSlugRef.current = slug;
+        setSessionsLoaded(true);
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -772,6 +787,43 @@ export function AgentTerminalDrawer({
     [promptProfile, activeId, updateDraft]
   );
 
+  // Fill in a requested prompt once an agent can take it, asking for an agent first if needed
+  const [askingForAgent, setAskingForAgent] = useState(false);
+  useEffect(() => {
+    if (!request) {
+      setAskingForAgent(false);
+      return;
+    }
+    if (!sessionsLoaded) return;
+    if (promptProfile && activeId) {
+      updateDraft(activeId, (draft) => appendToDraft(draft, request.text));
+      onFocusPane?.();
+      window.setTimeout(() => promptRef.current?.focus(), 20);
+      if (askingForAgent) setLauncherOpen(false);
+      onToast?.(request.toast);
+      onRequestDone?.();
+    } else if (activeSession?.dormant && activeSession.preset !== "shell") {
+      return; // it is being resumed
+    } else if (!askingForAgent) {
+      setAskingForAgent(true);
+      if (activeSession) setLauncherOpen(true); // without a tab, the panel shows its start screen
+    } else if (activeSession && !launcherOpen) {
+      onRequestDone?.(); // the user closed the launcher, or started a shell
+    }
+  }, [
+    request,
+    sessionsLoaded,
+    promptProfile,
+    activeId,
+    activeSession,
+    askingForAgent,
+    launcherOpen,
+    updateDraft,
+    onFocusPane,
+    onToast,
+    onRequestDone,
+  ]);
+
   // Subscribe to tmux/Neovim-style terminal keybinding commands
   useEffect(() => {
     return subscribeDuskCommands((cmd) => {
@@ -1054,6 +1106,15 @@ export function AgentTerminalDrawer({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {request && askingForAgent && (
+        <p
+          role="status"
+          className="border-b border-neutral-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-neutral-800 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          Start an agent to design with. The prompt is filled in once it runs.
+        </p>
+      )}
 
       {/* Inline launcher popover when "+ New" is clicked */}
       {launcherOpen && (

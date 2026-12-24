@@ -150,6 +150,11 @@ def _cwd_label(cwd: str, candidates: list[tuple[str, Path, str | None]]) -> str:
     return best[0] if best else folder.name
 
 
+def folder_label(project: str, cwd: str) -> str:
+    """What the UI calls a folder of a project: source, source:branch or vault."""
+    return _cwd_label(cwd, _folder_candidates(project))
+
+
 def _project_id(s: Any, project: str) -> int | None:
     return s.scalar(select(Project.id).where(Project.slug == project))
 

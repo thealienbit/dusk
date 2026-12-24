@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
+  Bot,
   ChevronDown,
   FolderGit2,
   GitBranch,
@@ -19,6 +20,7 @@ export const PROJECT_PAGES = [
   { path: "git", label: "Git / Sync", icon: GitBranch },
   { path: "mcp", label: "MCP servers", icon: Plug },
   { path: "audit", label: "Audit & Drift", icon: ShieldCheck },
+  { path: "agents", label: "Autonomous agents", icon: Bot },
 ] as const;
 
 const itemClass =

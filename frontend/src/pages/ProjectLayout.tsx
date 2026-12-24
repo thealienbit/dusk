@@ -7,6 +7,7 @@ import {
   cachedAgentPanelState,
   loadAgentPanelState,
   saveAgentPanelState,
+  type AgentRequest,
 } from "../components/AgentTerminalDrawer";
 import { CommandPalette, type PaletteItem } from "../components/CommandPalette";
 import { KeybindingsModal } from "../components/KeybindingsModal";
@@ -95,6 +96,8 @@ export interface ProjectOutletContext {
   sources: Record<string, string>;
   activePane: ActivePane;
   setActivePane: (pane: ActivePane) => void;
+  /** Opens the agent panel with a prompt filled in, once there is an agent to take it. */
+  askAgent: (text: string, toast: string) => void;
 }
 
 export function useProjectHistory(): ProjectOutletContext {
@@ -317,7 +320,9 @@ export function ProjectLayout() {
   const isFullBleedMain = Boolean(activeDrawing) || isCodeView || isRuntimeView;
 
   const projectBase = `/projects/${encodeURIComponent(slug)}`;
-  const projectPage = PROJECT_PAGES.find((page) => location.pathname === `${projectBase}/${page.path}`);
+  const projectPage = PROJECT_PAGES.find((page) =>
+    `${location.pathname}/`.startsWith(`${projectBase}/${page.path}/`)
+  );
 
   // Shared pages (Dashboard, Sources, …) belong to no mode, so they keep the last one,
   // which is kept on the server for each project.
@@ -794,6 +799,19 @@ export function ProjectLayout() {
     isExternalEditor,
   ]);
 
+  const [agentRequest, setAgentRequest] = useState<AgentRequest | null>(null);
+  const askAgent = useCallback((text: string, toast: string) => {
+    setAgentRequest({ text, toast });
+    setTerminalOpen(true);
+    setActivePane("terminal");
+  }, []);
+  const clearAgentRequest = useCallback(() => setAgentRequest(null), []);
+  // Closing the panel or changing project drops a prompt that is still waiting for an agent
+  useEffect(() => clearAgentRequest, [slug, clearAgentRequest]);
+  useEffect(() => {
+    if (!terminalOpen) clearAgentRequest();
+  }, [terminalOpen, clearAgentRequest]);
+
   // Global keyboard listener (Neovim Space leader + tmux Ctrl+b prefix + Alt escape hatches)
   useEffect(() => {
     const sendAgentPrompt = (text: string, toastMsg: string) => {
@@ -943,7 +961,7 @@ export function ProjectLayout() {
               "Inserted Audit & close drift prompt"
             );
           } else if (k === "n") {
-            sendAgentPrompt(designAgentPrompt(slug), "Inserted Design an agent prompt");
+            askAgent(designAgentPrompt(slug), "Inserted Design an agent prompt");
           }
           return;
         }
@@ -1133,6 +1151,7 @@ export function ProjectLayout() {
     projectName,
     terminalOpen,
     showToast,
+    askAgent,
   ]);
 
   const [drawingFilter, setDrawingFilter] = useState("");
@@ -1146,6 +1165,7 @@ export function ProjectLayout() {
       sources,
       activePane,
       setActivePane,
+      askAgent,
     }),
     [
       previousPage,
@@ -1154,6 +1174,7 @@ export function ProjectLayout() {
       treeTick,
       sources,
       activePane,
+      askAgent,
     ]
   );
 
@@ -1367,6 +1388,8 @@ export function ProjectLayout() {
                   onClose={() => setTerminalOpen(false)}
                   onSessionCountChange={setRunningTerminals}
                   onToast={showToast}
+                  request={agentRequest}
+                  onRequestDone={clearAgentRequest}
                 />
               )}
             </div>
