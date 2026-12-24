@@ -12,14 +12,14 @@ from dusk.agentcontext.guide import short_guide
 from dusk.agentcontext.rules import project_rules
 from dusk.constants import APP_NAME, __version__
 from dusk.mcp.session import DuskSession
-from dusk.mcp.tools import audit, diagrams, projects, runtime, vault
+from dusk.mcp.tools import audit, background_agents, diagrams, projects, runtime, vault
 from dusk.registry import ProjectEntry
 
 if TYPE_CHECKING:
     from dusk.mcp.gateway.servers import ProjectServer
 
 # The order agents see the tools in
-TOOL_MODULES = (projects, vault, audit, diagrams, runtime)
+TOOL_MODULES = (projects, vault, audit, diagrams, runtime, background_agents)
 
 
 SELECTED = "Project `{slug}` is already selected: call `select_project` only to work on another one.\n\n"

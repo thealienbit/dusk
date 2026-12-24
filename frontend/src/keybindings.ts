@@ -67,6 +67,7 @@ export const KEYBINDING_DOCS: KeybindingDocSection[] = [
       { keys: "Space a a", desc: "Send current file path to Agent Terminal" },
       { keys: "Space a b", desc: "Insert Bootstrap docs prompt in Agent Terminal" },
       { keys: "Space a d", desc: "Insert Audit & close drift prompt in Agent Terminal" },
+      { keys: "Space a n", desc: "Insert Design an agent prompt in Agent Terminal" },
       { keys: "Space v a / g / d / s / r", desc: "Open Audit, Git/Sync, Dashboard, Sources, or Runtime" },
       { keys: "Space p", desc: "Switch Project" },
       { keys: "Space ,", desc: "Open Dusk Settings" },
@@ -136,6 +137,7 @@ export const WHICH_KEY_MENUS: Record<string, { title: string; hints: WhichKeyHin
       { key: "a", label: "Send active path to agent" },
       { key: "b", label: "Bootstrap docs prompt" },
       { key: "d", label: "Audit & close drift prompt" },
+      { key: "n", label: "Design an agent prompt" },
     ],
   },
   "Space v": {

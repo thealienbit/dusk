@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import {
+  Bot,
   FileText,
   FolderGit2,
   GitBranch,
@@ -39,6 +40,7 @@ import {
 import { subscribeDuskCommands } from "../keybindings";
 import { useSettings } from "../settings";
 import { agentProfile } from "../state/agentProfiles";
+import { designAgentPrompt } from "../state/agentPrompts";
 import { appendToDraft } from "../state/promptRules";
 import { AgentIcon } from "./AgentIcon";
 import { PromptBox, type PromptBoxHandle, type TerminalConnection } from "./PromptBox";
@@ -859,6 +861,12 @@ export function AgentTerminalDrawer({
         label: "Generate diagram",
         icon: PenTool,
         prompt: `Use Dusk MCP diagram tools for project "${slug}" to build an Excalidraw architecture diagram, validate it with diagram_check(), and confirm it renders cleanly.`,
+      },
+      {
+        id: "design-agent",
+        label: "Design an agent",
+        icon: Bot,
+        prompt: designAgentPrompt(slug),
       },
     ];
     if (activePagePath && !activePagePath.endsWith(".excalidraw.md")) {

@@ -35,6 +35,7 @@ import {
   type ActivePane,
 } from "../keybindings";
 import { useSettings } from "../settings";
+import { designAgentPrompt } from "../state/agentPrompts";
 import { pageCache } from "../state/pageCache";
 import { CodeWorkspaceContext, useCodeWorkspaceState } from "../state/codeWorkspace";
 import { FileEditorDialog } from "../components/FileEditorDialog";
@@ -941,6 +942,8 @@ export function ProjectLayout() {
               `Run refresh_queue() for project "${slug}" via Dusk MCP, inspect the tracked branch changes, update drifted pages and last_validated_commit, and verify audit() is clean.`,
               "Inserted Audit & close drift prompt"
             );
+          } else if (k === "n") {
+            sendAgentPrompt(designAgentPrompt(slug), "Inserted Design an agent prompt");
           }
           return;
         }

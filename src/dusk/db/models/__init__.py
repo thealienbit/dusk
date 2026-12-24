@@ -3,6 +3,7 @@
 from dusk.db.models.agent_session import AgentSession
 from dusk.db.models.app_settings import AppSettings
 from dusk.db.models.app_ui import AppUi
+from dusk.db.models.background_agent import BackgroundAgent
 from dusk.db.models.base import Base
 from dusk.db.models.code_state import CodeExpandedDir, CodeSourceState, CodeState, CodeWorktreeState
 from dusk.db.models.diagrams_state import DiagramsState
@@ -18,6 +19,7 @@ __all__ = [
     "AgentSession",
     "AppSettings",
     "AppUi",
+    "BackgroundAgent",
     "Base",
     "CodeExpandedDir",
     "CodeSourceState",

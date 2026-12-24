@@ -226,7 +226,7 @@ def test_a_server_is_off_until_its_exact_settings_are_approved(project: ProjectE
         return [tool.name for tool in (await agent.list_tools()).tools], agent.instructions or ""
 
     names, instructions = _talk(project, tools)
-    assert len(names) == 22
+    assert len(names) == 25
     assert "dusk mcp approve tickets -p demo" in instructions
 
 
@@ -263,7 +263,7 @@ def test_agents_use_the_projects_tools_next_to_dusks(
     async def talk(agent: Client) -> None:
         assert "Search before you change anything." in (agent.instructions or "")
         tools = {tool.name: tool for tool in (await agent.list_tools()).tools}
-        assert len(tools) == 22 + 7
+        assert len(tools) == 25 + 7
         assert "tickets__drop_table" not in tools
         assert tools["tickets__search"].annotations.read_only_hint is True
         assert len(starts()) == before  # listing starts nothing
@@ -652,7 +652,7 @@ def test_dusks_tools_work_whatever_is_wrong(project: ProjectEntry, problem: str)
         _break_database()
 
     async def talk(agent: Client) -> None:
-        assert len((await agent.list_tools()).tools) == 22
+        assert len((await agent.list_tools()).tools) == 25
         assert "unavailable" in (agent.instructions or "")
         if problem != "bad database":  # projects are in the database too
             assert not (await agent.call_tool("select_project", {"project": "demo"})).is_error
@@ -679,7 +679,7 @@ def test_dusk_mcp_starts_without_a_readable_database(project: ProjectEntry) -> N
         async with Client(server) as agent:
             return len((await agent.list_tools()).tools)
 
-    assert asyncio.run(count()) == 22
+    assert asyncio.run(count()) == 25
 
 
 def test_a_project_without_its_vault_is_not_selected(project: ProjectEntry) -> None:
@@ -741,7 +741,7 @@ def test_dusk_mcp_finds_the_project_from_the_folder(
 
     inside, outside, chosen = asyncio.run(all_names())
     assert "tickets__search" in inside and "tickets__search" in chosen
-    assert len(outside) == 22
+    assert len(outside) == 25
     assert _wait_until(lambda: not any(_alive(pid) for pid in starts()))
 
 
