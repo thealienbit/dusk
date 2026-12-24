@@ -139,6 +139,31 @@ dusk mcp config    # print config for other MCP clients
 
 Agents start with `select_project`. The MCP tools can read service status and logs, but can't start, stop or switch services.
 
+### Adding a project's own MCP servers
+
+A project can have MCP servers of its own, such as an issue tracker or a database. Add them to Dusk once, and every agent that works in the project's folders gets their tools through the `dusk` server it already has.
+
+```bash
+dusk mcp add tickets --url https://mcp.example.com/mcp --header 'Authorization: Bearer ${TICKETS_TOKEN}'
+dusk mcp add database --command 'npx some-db-server' --env 'DATABASE_URL=${DATABASE_URL}' --hide drop_table
+dusk mcp secret TICKETS_TOKEN   # asks for the value
+dusk mcp approve tickets        # shows the settings, then connects
+dusk mcp list                   # what works, and what needs doing
+dusk mcp check                  # test approved servers and update their tool lists
+```
+
+Run these inside a linked repository, or add `-p my-project`. Agent sessions that are already open need a restart.
+
+- **Tool names:** agents see `tickets__search`, for the tool `search` of the server `tickets`.
+- **Sharing:** the list is `_meta/mcp.yaml` in the vault, so `dusk push` shares it. Write secrets there as `${NAME}`.
+- **Secrets:** their values stay on your computer, in `~/.dusk/mcp/<project>.env`.
+- **Approval:** each person approves a server before agents can use it. If its settings change, for example after `dusk pull`, its tools are off until you approve it again.
+- **Starting:** a server starts when an agent first calls one of its tools, in the folder the agent works in.
+
+If you allow every `dusk` tool in an agent's permissions, that includes these tools.
+
+Servers that need an OAuth login are not supported yet. Resources, prompts and servers that ask you questions are not passed on.
+
 ## How docs are organised
 
 | Folder | Contents | Shared through git |
@@ -168,7 +193,7 @@ Each vault's `_meta/SCHEMA.md` has the full rules.
 | `dusk audit` | Check docs against source code |
 | `dusk git`, `dusk pull`, `dusk push` | Configure and sync the docs vault |
 | `dusk diagram` | List, check, build and render Excalidraw drawings |
-| `dusk mcp` | Run the MCP server |
+| `dusk mcp` | Run the MCP server, or manage a project's own MCP servers |
 | `dusk upgrade` | Upgrade to the latest version (also `dusk --upgrade`) |
 
 Add `--help` to any command for its options.

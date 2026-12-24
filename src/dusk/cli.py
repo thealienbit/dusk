@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import shlex
 import shutil
 import sys
 import time
 import webbrowser
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dusk.common.errors import DuskError
 from dusk.common.git import SourceSpec
@@ -42,6 +45,9 @@ from dusk.scaffold import add_area, init_project
 from dusk.upgrade import run_upgrade, version_text
 from dusk.vault.audit import audit as run_audit
 from dusk.vault.git_sync import configure_vault_git, pull_vault, push_vault, vault_git_status
+
+if TYPE_CHECKING:
+    from dusk.mcp.gateway.servers import Checked
 
 
 def _parse_sources(values: list[str]) -> dict[str, Path]:
@@ -181,8 +187,125 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     from dusk.mcp.server import DuskSession, build_server
 
     session = DuskSession(initial_project=args.project)
-    build_server(session).run()
+    build_server(session, project=_mcp_project(session.registry, args.project)).run()
     return 0
+
+
+def _mcp_project(registry: Registry, project: str | None) -> ProjectEntry | None:
+    """The project whose MCP servers agents get: the given one, or the one they work in."""
+    try:
+        return registry.get(project) if project else registry.match_path(Path.cwd())
+    except Exception:
+        return None  # Dusk's own tools report an unreadable database when they need it
+
+
+def _cmd_mcp_servers(args: argparse.Namespace) -> int:
+    from dusk.mcp.gateway import manifest, secrets, servers
+
+    entry = _resolve_project_entry(args.project)
+    if args.mcp_cmd == "list":
+        listed = servers.list_servers(entry)
+        if args.format == "json":
+            rows = [
+                {"name": s.name, "status": s.status, "todo": s.todo, "tools": list(s.tools)} for s in listed
+            ]
+            print(json.dumps(rows, indent=2))
+            return 0
+        if not listed:
+            print(f"Project {entry.slug} has no MCP servers. Add one with `dusk mcp add`.")
+        for server in listed:
+            detail = f"{len(server.tools)} tools" if server.status == "ready" else server.todo
+            print(f"- {server.name}: {server.status} ({detail})")
+        return 0
+
+    if args.mcp_cmd == "add":
+        command, *command_args = shlex.split(args.server_command) if args.server_command else [""]
+        spec = manifest.parse_server(
+            args.name,
+            {
+                "url": args.url,
+                "headers": _parse_pairs(args.header, ":", "--header must be 'NAME: VALUE'"),
+                "command": command,
+                "args": command_args,
+                "env": _parse_pairs(args.env, "=", "--env must be NAME=VALUE"),
+                "hide": args.hide,
+            },
+        )
+        for warning in servers.add_server(entry, spec):
+            print(f"warning: {warning}", file=sys.stderr)
+        print(f"Added {spec.name} to {manifest.manifest_path(entry.vault_path)}. Next:")
+        known = secrets.read_secrets(entry.slug)
+        for name in spec.secret_names:
+            if name not in known:
+                print(f"  dusk mcp secret {name} -p {entry.slug}")
+        print(f"  dusk mcp approve {spec.name} -p {entry.slug}")
+        return 0
+
+    if args.mcp_cmd == "approve":
+        spec = servers.find_server(entry, args.name)
+        # As JSON, so control characters in a pulled file cannot hide part of it.
+        print(f"{spec.name} in project {entry.slug}:")
+        for name, value in spec.settings().items():
+            print(f"  {name}: {json.dumps(value)}", flush=True)
+        if not args.yes:
+            action = "Run this command" if spec.command else "Connect to this address"
+            if not sys.stdin.isatty():
+                raise DuskError("nobody is here to confirm this; check the settings above and add --yes")
+            if input(f"{action} and give agents in this project its tools? [y/N] ").strip().lower() != "y":
+                print("Not approved.")
+                return 1
+        _print_checked(spec.name, servers.approve(entry, spec))
+        print("Agent sessions that are already open get these tools after a restart.")
+        return 0
+
+    if args.mcp_cmd == "check":
+        names = [args.name] if args.name else [s.name for s in servers.list_servers(entry)]
+        failed = False
+        for name in names:
+            try:
+                _print_checked(name, servers.check(entry, name))
+            except DuskError as error:
+                print(f"{name}: {error}", file=sys.stderr)
+                failed = True
+        return 1 if failed else 0
+
+    if args.mcp_cmd == "remove":
+        servers.remove_server(entry, args.name)
+        print(f"Removed {args.name} from project {entry.slug}")
+        return 0
+
+    if args.mcp_cmd == "secret":
+        path = secrets.secrets_path(entry.slug)
+        if args.remove:
+            secrets.remove_secret(entry.slug, args.name)
+            print(f"Removed {args.name} from {path}")
+            return 0
+        if sys.stdin.isatty():
+            value = getpass.getpass(f"{args.name} (hidden): ")
+        else:
+            value = sys.stdin.read()
+        secrets.set_secret(entry.slug, args.name, value.strip())
+        print(f"Saved {args.name} in {path}")
+        return 0
+    return 1
+
+
+def _parse_pairs(values: list[str], separator: str, problem: str) -> dict[str, str]:
+    pairs = {}
+    for text in values:
+        name, found, value = text.partition(separator)
+        if not found or not name.strip():
+            raise DuskError(f"{problem}, got {text!r}")
+        pairs[name.strip()] = value.strip()
+    return pairs
+
+
+def _print_checked(name: str, checked: Checked) -> None:
+    print(f"{name}: works, {len(checked.tools)} tools")
+    for tool in checked.tools:
+        print(f"  {tool}")
+    for note in checked.notes:
+        print(f"  note: {note}")
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
@@ -746,12 +869,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdel.set_defaults(func=_cmd_projects)
 
     # mcp
-    p_mcp = sub.add_parser("mcp", help="Run the user-level multi-project MCP stdio server")
+    p_mcp = sub.add_parser("mcp", help="Run the MCP server, or manage a project's own MCP servers")
     p_mcp.add_argument("--project", help="Optional initial active project slug")
     mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd")
     p_mcp_cfg = mcp_sub.add_parser("config", help="Print user-level MCP registration commands/JSON")
     p_mcp_cfg.set_defaults(func=_cmd_mcp)
     p_mcp.set_defaults(func=_cmd_mcp)
+
+    def mcp_command(name: str, help: str) -> argparse.ArgumentParser:
+        command = mcp_sub.add_parser(name, help=help)
+        # SUPPRESS keeps the value of `dusk mcp --project X list`, which a default would replace
+        command.add_argument(
+            "-p", "--project", default=argparse.SUPPRESS, help="Project slug (defaults to cwd project)"
+        )
+        command.set_defaults(func=_cmd_mcp_servers)
+        return command
+
+    p_ml = mcp_command("list", "Show the project's own MCP servers and whether agents get their tools")
+    p_ml.add_argument("--format", choices=("text", "json"), default="text")
+
+    p_ma = mcp_command("add", "Add an MCP server to the project's _meta/mcp.yaml")
+    p_ma.add_argument("name", help="Short name; its tools become <name>__<tool>")
+    p_ma.add_argument("--url", default="", help="Address of a server to connect to")
+    p_ma.add_argument(
+        "--header", action="append", default=[], metavar="'NAME: VALUE'",
+        help="Header to send with --url. Write secrets as ${NAME}, in single quotes",
+    )
+    p_ma.add_argument(
+        "--command", dest="server_command", default="", help="Command that starts a server, in quotes"
+    )
+    p_ma.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE",
+        help="Variable to set for --command. Write secrets as ${NAME}, in single quotes",
+    )
+    p_ma.add_argument("--hide", action="append", default=[], metavar="TOOL", help="Tool agents must not get")
+
+    p_mp = mcp_command("approve", "Connect to a server and let agents in the project use its tools")
+    p_mp.add_argument("name")
+    p_mp.add_argument("-y", "--yes", action="store_true", help="Do not ask for confirmation")
+
+    p_mk = mcp_command("check", "Connect to approved servers and update their saved tool lists")
+    p_mk.add_argument("name", nargs="?", help="Only this server")
+
+    p_mr = mcp_command("remove", "Remove a server from the project's _meta/mcp.yaml")
+    p_mr.add_argument("name")
+
+    p_ms = mcp_command("secret", "Save the value of a ${NAME} used in _meta/mcp.yaml, on this computer only")
+    p_ms.add_argument("name")
+    p_ms.add_argument("--remove", action="store_true", help="Delete the saved value")
 
     # audit
     p_audit = sub.add_parser("audit", help="Run deterministic graph and source drift checks")

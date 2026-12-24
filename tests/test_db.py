@@ -45,7 +45,7 @@ def test_new_database_is_created_at_the_latest_migration(home: Path):
     with session() as s:
         assert s.scalars(text("SELECT 1")).one() == 1
     path = db_path()
-    assert {"meta", "project_ui", "agent_sessions", "alembic_version"} <= _tables(path)
+    assert {"meta", "project_ui", "agent_sessions", "mcp_servers", "alembic_version"} <= _tables(path)
     assert upgrade.current_revision(path) == upgrade.head_revision()
     # A new database needs no backup.
     assert not (home / "backups").exists()
@@ -150,7 +150,7 @@ def test_status_reports_pending_migrations(home: Path):
         conn.commit()
     st = upgrade.status(path)
     assert st["current"] == "0001"
-    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003", "0004", "0005", "0006", "0007"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0002", "0003", "0004", "0005", "0006", "0007", "0008"]
 
 
 def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
@@ -162,7 +162,7 @@ def test_status_reports_a_phase_1_database_as_adopted_not_pending(home: Path):
     assert st["current"] is None
     assert st["adopt_at"] == upgrade.PHASE_1_REVISION
     # Adopting it at 0002 leaves only the later migrations to run.
-    assert [p.split(":")[0] for p in st["pending"]] == ["0003", "0004", "0005", "0006", "0007"]
+    assert [p.split(":")[0] for p in st["pending"]] == ["0003", "0004", "0005", "0006", "0007", "0008"]
     assert upgrade.current_revision(path) is None  # status changed nothing
 
 

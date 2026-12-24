@@ -41,7 +41,7 @@ should read. Read both.
 | `decisions/` | yes | Append-only decision records with written rationale and provenance. |
 | `archive/` | yes | Finished work: completed vault epics moved whole. Frozen. |
 | `work/` | **no** | All in-progress work: epics, designs, tasks, notes, handovers. |
-| `_meta/` | yes | This schema, `WRITING.md`, `vault.json`, `templates/`, and `diagrams/`. |
+| `_meta/` | yes | This schema, `WRITING.md`, `vault.json`, `templates/`, `diagrams/`, and `mcp.yaml` (the project's MCP servers, without secrets). |
 
 Nothing else is allowed at the vault root except `README.md`, `Home.md`, `AGENTS.md`,
 `CLAUDE.md`, `.gitignore`, `.github/`, `.obsidian/`, and `Excalidraw/`.

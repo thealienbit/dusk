@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import functools
+import textwrap
 import threading
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dusk.constants import APP_NAME, __version__
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import audit, diagrams, projects, runtime, vault
+from dusk.registry import ProjectEntry
+
+if TYPE_CHECKING:
+    from dusk.mcp.gateway.servers import ProjectServer
 
 # The order agents see the tools in
 TOOL_MODULES = (projects, vault, audit, diagrams, runtime)
@@ -47,12 +52,12 @@ Runtime:
 """
 
 
-def build_server(session: DuskSession | None = None) -> Any:
-    from mcp.server.mcpserver import MCPServer
+def build_server(session: DuskSession | None = None, project: ProjectEntry | None = None) -> Any:
+    """Dusk's MCP server. With a project, it also has the tools of that project's MCP servers."""
     from mcp.server.mcpserver.exceptions import ToolError
 
     session = session or DuskSession()
-    server = MCPServer(APP_NAME, version=__version__, instructions=INSTRUCTIONS)
+    server = _create_server(project)
     one_at_a_time = threading.Lock()
 
     def tool(name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -78,3 +83,43 @@ def build_server(session: DuskSession | None = None) -> Any:
     for module in TOOL_MODULES:
         module.register(tool, session)
     return server
+
+
+def _create_server(project: ProjectEntry | None) -> Any:
+    from mcp.server.mcpserver import MCPServer
+
+    from dusk.mcp.gateway.servers import list_servers
+
+    instructions = INSTRUCTIONS
+    if project is not None:
+        try:
+            servers = list_servers(project)
+            instructions += _describe_servers(project, servers)
+            if ready := [server for server in servers if server.status == "ready"]:
+                from dusk.mcp.gateway.server import GatewayServer
+
+                return GatewayServer(
+                    APP_NAME, project=project.slug, servers=ready, version=__version__, instructions=instructions
+                )
+        except Exception as error:
+            # Whatever is wrong with the project's servers, Dusk's own tools must keep working.
+            instructions = f"{INSTRUCTIONS}\nThe MCP servers of project `{project.slug}` are unavailable: {error}\n"
+    return MCPServer(APP_NAME, version=__version__, instructions=instructions)
+
+
+def _describe_servers(project: ProjectEntry, servers: list[ProjectServer]) -> str:
+    if not servers:
+        return ""
+    lines = [
+        "",
+        f"MCP servers of project `{project.slug}`, from its `_meta/mcp.yaml`. They do not depend on `select_project`.",
+        "Only the user may approve a server or enter a secret: give them the command, do not run it yourself.",
+    ]
+    for server in servers:
+        if server.status == "ready":
+            lines.append(f"- `{server.name}`: its tools start with `{server.name}__`.")
+            if server.instructions:
+                lines.append(textwrap.indent(server.instructions.strip(), "  "))
+        else:
+            lines.append(f"- `{server.name}`: unavailable ({server.status}). To fix it: {server.todo}.")
+    return "\n".join(lines) + "\n"
