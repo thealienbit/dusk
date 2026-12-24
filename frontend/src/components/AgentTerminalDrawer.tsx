@@ -20,6 +20,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   RotateCw,
   ShieldCheck,
   Sparkles,
@@ -40,7 +41,7 @@ import {
 import { subscribeDuskCommands } from "../keybindings";
 import { useSettings } from "../settings";
 import { agentProfile } from "../state/agentProfiles";
-import { designAgentPrompt } from "../state/agentPrompts";
+import { designAgentPrompt, setupPrompt } from "../state/agentPrompts";
 import { appendToDraft } from "../state/promptRules";
 import { AgentIcon } from "./AgentIcon";
 import { PromptBox, type PromptBoxHandle, type TerminalConnection } from "./PromptBox";
@@ -896,6 +897,12 @@ export function AgentTerminalDrawer({
 
   const quickActions = useMemo(() => {
     const actions = [
+      {
+        id: "setup",
+        label: "Setup Dusk",
+        icon: Rocket,
+        prompt: setupPrompt(slug, projectName),
+      },
       {
         id: "bootstrap",
         label: "Bootstrap docs",

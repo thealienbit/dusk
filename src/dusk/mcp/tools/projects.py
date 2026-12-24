@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from dusk.agentcontext.guide import full_guide
 from dusk.agentcontext.rules import project_rules
+from dusk.agentcontext.setup import setup_guide
 from dusk.excalidraw.runner import discover_diagrams
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import ToolDecorator
@@ -13,9 +14,13 @@ from dusk.mcp.tools import ToolDecorator
 
 def register(tool: ToolDecorator, session: DuskSession) -> None:
     @tool()
-    def dusk_guide() -> str:
+    def dusk_guide(topic: Literal["setup"] | None = None) -> str:
         """How to use Dusk's vault, runtime and diagrams, how the user works with agents, and the
-        active project's own rules. Read it before you write a page or if you are new to Dusk."""
+        active project's own rules. Read it before you write a page or if you are new to Dusk.
+        topic="setup" returns only the steps for setting up the active project in Dusk."""
+        if topic == "setup":
+            entry, _ = session.require_active()
+            return setup_guide(entry.slug)
         rules = project_rules(session.registry.get(session.active_slug)) if session.active_slug else ""
         return f"{full_guide()}\n{rules}" if rules else full_guide()
 

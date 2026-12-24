@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import shlex
 import subprocess
 import tomllib
 from pathlib import Path
@@ -14,8 +16,12 @@ from mcp import Client
 from dusk.agentcontext.features import FEATURES
 from dusk.agentcontext.guide import full_guide, short_guide
 from dusk.agentcontext.launch import launch_args
+from dusk.agentcontext.setup import setup_guide
+from dusk.cli import build_parser
+from dusk.excalidraw.guide import diagram_guide
 from dusk.mcp.server import HAS_RULES, NOT_SELECTED, SELECTED, build_server
 from dusk.registry import ProjectEntry, Registry
+from dusk.runtime.manifest import parse_manifest, validate_manifest
 from dusk.scaffold import init_project
 
 
@@ -42,6 +48,39 @@ def test_the_mcp_instructions_leave_room_for_a_projects_own_servers() -> None:
     # Claude Code cuts instructions at 4,096 characters, and the project's servers come last.
     for opening in (NOT_SELECTED, SELECTED + HAS_RULES):
         assert len(opening + short_guide()) < 3200
+
+
+def test_agents_get_the_setup_steps_for_the_selected_project(project: ProjectEntry) -> None:
+    async def ask(topic: str, **options: Any) -> tuple[bool, str]:
+        async with Client(build_server(**options)) as agent:
+            result = await agent.call_tool("dusk_guide", {"topic": topic})
+            return bool(result.is_error), result.content[0].text
+
+    assert asyncio.run(ask("setup", project=project)) == (False, setup_guide("demo"))
+    assert "<slug>" not in setup_guide("demo")
+    failed, text = asyncio.run(ask("setup"))
+    assert failed and "select_project" in text
+    assert asyncio.run(ask("other", project=project))[0]
+
+
+def test_the_setup_steps_name_only_what_exists(project: ProjectEntry) -> None:
+    guide = setup_guide("demo")
+    example = re.search(r"```yaml\n(.*?)```", guide, re.S)
+    assert example
+    manifest = parse_manifest(example.group(1), project.vault_path / "_meta" / "runtime.yaml")
+    assert validate_manifest(project, manifest) == []
+
+    commands = re.findall(r"`(dusk [^`]+)`", guide)
+    assert any(command.startswith("dusk run up") for command in commands)
+    for command in commands:
+        build_parser().parse_args(shlex.split(command)[1:])  # exits if the command is unknown
+
+    settings = {name for part in ("infra", "services") for item in manifest.to_dict()[part].values() for name in item}
+    fields = {"source_repo", "source_paths", "audit_assertions", "last_validated_commit"}
+    drawings = {"shared_envs", "ui_design", "ui_components", "ui_"}
+    known = {tool.name for tool in asyncio.run(build_server().list_tools())}
+    known |= set(diagram_guide()["layouts"]) | settings | fields | drawings
+    assert set(re.findall(r"`([a-z]+_[a-z_]*)`", guide)) <= known
 
 
 def test_claude_gets_the_guide_the_session_and_the_projects_rules(project: ProjectEntry, tmp_path: Path) -> None:

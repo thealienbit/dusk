@@ -68,6 +68,8 @@ dusk projects add-source my-project web=/path/to/web --branch main
 dusk init my-project --vault-path /path/to/vault --source api=/path/to/api
 ```
 
+To fill a new project, start an agent in it and click **Setup Dusk**, then press Enter. The agent writes the first docs, drawings and tasks, sets up `_meta/runtime.yaml` and the shared env files, and starts the services.
+
 To edit code in the UI, choose Neovim in **Settings**. The default viewer is read-only.
 
 ## Desktop app
