@@ -27,9 +27,10 @@ from typing import Any, Callable
 
 from sqlalchemy import delete, func, select, update
 
+from dusk.agentcontext.launch import launch_args
 from dusk.common.errors import DuskError
 from dusk.common.worktrees import list_repo_worktrees
-from dusk.constants import agent_log_path, get_home
+from dusk.constants import agent_guide_path, agent_log_path, get_home
 from dusk.db import db_path, now_iso, session, transaction
 from dusk.db.models import AgentSession, Project, ProjectSource
 from dusk.registry import ProjectEntry, Registry
@@ -469,6 +470,7 @@ def delete_agent_session_record(project: str, record_id: str) -> bool:
         )
     if result.rowcount:
         agent_log_path(record_id).unlink(missing_ok=True)
+        agent_guide_path(record_id).unlink(missing_ok=True)
     return result.rowcount > 0
 
 
@@ -1000,6 +1002,7 @@ class TerminalManager:
             persist_history = True
             if not record_id:
                 record_id = cli_session_id or new_record_id
+            cmd += launch_args(preset.id, entry, cwd_path, cwd_source, agent_guide_path(record_id))
 
         master_fd, slave_fd = pty.openpty()
         _set_winsize(slave_fd, cols, rows)

@@ -4,12 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from dusk.agentcontext.guide import full_guide
 from dusk.excalidraw.runner import discover_diagrams
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import ToolDecorator
 
 
 def register(tool: ToolDecorator, session: DuskSession) -> None:
+    @tool()
+    def dusk_guide() -> str:
+        """How to use Dusk's vault, runtime and diagrams, and how the user works with agents.
+        Read it before you write a page or if you are new to Dusk."""
+        return full_guide()
+
     @tool()
     def list_projects() -> dict[str, Any]:
         """List all registered Dusk project vaults, their source repos, and which project is active."""

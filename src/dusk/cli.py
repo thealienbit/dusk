@@ -192,7 +192,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def _mcp_project(registry: Registry, project: str | None) -> ProjectEntry | None:
-    """The project whose MCP servers agents get: the given one, or the one they work in."""
+    """The project agents start on, with its MCP servers: the given one, or the one they work in."""
     try:
         return registry.get(project) if project else registry.match_path(Path.cwd())
     except Exception:

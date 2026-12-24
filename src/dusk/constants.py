@@ -27,3 +27,8 @@ def get_vaults_dir() -> Path:
 def agent_log_path(record_id: str) -> Path:
     """An Antigravity tab's log, from which Dusk reads the conversation id back."""
     return get_home() / "agent-logs" / f"{record_id}.log"
+
+
+def agent_guide_path(record_id: str) -> Path:
+    """What Dusk told the agent of a tab when it started (see `agentcontext/launch.py`)."""
+    return get_home() / "agent-guides" / f"{record_id}.md"

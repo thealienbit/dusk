@@ -18,7 +18,7 @@ from dusk.common.errors import DuskError
 from dusk.common.git import SourceSpec
 from dusk.common.text import slugify
 from dusk.common.worktrees import detect_linked_worktree, ensure_main_repo_source
-from dusk.constants import agent_log_path
+from dusk.constants import agent_guide_path, agent_log_path
 from dusk.db import db_path, session, transaction
 from dusk.db.models import AgentSession, Project, ProjectSource
 from dusk.vault.vault import Vault
@@ -127,6 +127,7 @@ class Registry:
             s.execute(delete(Project).where(Project.id == row.id))
         for record_id in sessions:
             agent_log_path(record_id).unlink(missing_ok=True)
+            agent_guide_path(record_id).unlink(missing_ok=True)
         return entry
 
     def add_source(

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from dusk.constants import agent_guide_path
 from dusk.registry import Registry
 from dusk.scaffold import init_project
 from dusk.ui import terminal as term_mod
@@ -135,6 +136,11 @@ def test_tabs_come_back_after_restart_with_conversation_ids(env):
             f"codex resume {env['codex_thread']}",
         ]
         assert _wait_for(lambda: all(any(e in line for line in _argv(env)) for e in expected)), _argv(env)
+        # Claude and Codex get the guide again when they resume.
+        guide = agent_guide_path(made["claude"]["record_id"])
+        assert any("--resume" in line and str(guide) in line for line in _argv(env))
+        assert "- Project: demo" in agent_guide_path(made["codex"]["record_id"]).read_text(encoding="utf-8")
+        assert not agent_guide_path(made["agy"]["record_id"]).exists()
 
         listed = client.get("/api/projects/demo/terminals").json()["sessions"]
         assert [s["preset"] for s in listed] == ["claude", "agy", "shell", "codex"]

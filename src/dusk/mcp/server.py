@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from dusk.agentcontext.guide import short_guide
 from dusk.constants import APP_NAME, __version__
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import audit, diagrams, projects, runtime, vault
@@ -20,44 +21,25 @@ if TYPE_CHECKING:
 TOOL_MODULES = (projects, vault, audit, diagrams, runtime)
 
 
-INSTRUCTIONS = """\
-Dusk manages multiple project documentation vaults from one user-level MCP server.
-Call `list_projects` or `select_project(project=..., path=...)` first to bind the active
-project for this session. After selecting a project, all vault, audit, and diagram tools
-operate on that project's vault.
+SELECTED = "Project `{slug}` is already selected: call `select_project` only to work on another one.\n\n"
 
-Rules enforced by the vault tools:
-- Prefer `create`, `update`, and `move` over editing vault files directly.
-- Pass the `hash` from `read` as `expected_hash` on `update`/`move` to avoid clobbering edits.
-- In-progress work lives in `work/<epic>/`; nothing new goes in the vault root.
-- `decisions/` is append-only (only `superseded_by`); `archive/` is frozen.
-- Pushed zones (`systems/`, `reference/`, `decisions/`, `archive/`, `Home.md`) may not link into `work/`.
-- Use `refresh_queue` / `audit` to detect drift between source repos and `systems/`/`reference/` docs.
-- Before writing or changing a diagram, call `diagram_guide`: it has the module format, layouts and an example.
-
-How pages should read (full guide: `_meta/WRITING.md` in the vault; read it before `create` or `update`):
-- Write for a developer who is new to the project. One idea per sentence; aim for under 25 words.
-- Use a list or a table for more than three things.
-- Say what a thing does before naming its file. Name the file, not every function.
-- One page, one job: link to the page that covers a topic instead of repeating it.
-- When you update a page, rewrite the section so it still reads well; do not append clauses.
-- Look in `work/` and `archive/` for why a change was made, but write only what the code confirms.
-
-Runtime:
-- Runtime observability (`runtime_manifest`, `runtime_status`, `runtime_logs`) is strictly read-only:
-  agents may help author `_meta/runtime.yaml` and read service logs for debugging, but never start,
-  stop, or switch runtime services — instruct the user to run `dusk run ...` CLI commands instead.
-- Services start in the order `_meta/runtime.yaml` lists them, so list each service below everything in
-  its `depends_on`. After editing the file, call `runtime_manifest` and fix any `errors` it returns.
-"""
+NOT_SELECTED = (
+    "Call `list_projects` or `select_project(project=..., path=...)` first: "
+    "the other tools work on the selected project.\n\n"
+)
 
 
 def build_server(session: DuskSession | None = None, project: ProjectEntry | None = None) -> Any:
-    """Dusk's MCP server. With a project, it also has the tools of that project's MCP servers."""
+    """Dusk's MCP server. With a project, it starts on that project and has its MCP servers' tools."""
     from mcp.server.mcpserver.exceptions import ToolError
 
     session = session or DuskSession()
-    server = _create_server(project)
+    if project is not None and session.active_slug is None:
+        try:
+            session.select_project(project=project.slug)
+        except Exception:
+            pass  # Such as a missing vault: the agent sees why when it selects the project itself
+    server = _create_server(project, session.active_slug)
     one_at_a_time = threading.Lock()
 
     def tool(name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -85,12 +67,13 @@ def build_server(session: DuskSession | None = None, project: ProjectEntry | Non
     return server
 
 
-def _create_server(project: ProjectEntry | None) -> Any:
+def _create_server(project: ProjectEntry | None, selected: str | None) -> Any:
     from mcp.server.mcpserver import MCPServer
 
     from dusk.mcp.gateway.servers import list_servers
 
-    instructions = INSTRUCTIONS
+    dusk_instructions = (SELECTED.format(slug=selected) if selected else NOT_SELECTED) + short_guide()
+    instructions = dusk_instructions
     if project is not None:
         try:
             servers = list_servers(project)
@@ -103,7 +86,9 @@ def _create_server(project: ProjectEntry | None) -> Any:
                 )
         except Exception as error:
             # Whatever is wrong with the project's servers, Dusk's own tools must keep working.
-            instructions = f"{INSTRUCTIONS}\nThe MCP servers of project `{project.slug}` are unavailable: {error}\n"
+            instructions = (
+                f"{dusk_instructions}\nThe MCP servers of project `{project.slug}` are unavailable: {error}\n"
+            )
     return MCPServer(APP_NAME, version=__version__, instructions=instructions)
 
 

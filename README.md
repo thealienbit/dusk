@@ -131,13 +131,22 @@ dusk mcp config    # print config for other MCP clients
 
 | Area | Tools |
 |---|---|
+| Guide | `dusk_guide` |
 | Projects | `list_projects`, `select_project`, `project_status` |
 | Docs | `list`, `read`, `search`, `query`, `links`, `create`, `update`, `move` |
 | Audit | `audit`, `refresh_queue` |
 | Diagrams | `diagram_guide`, `diagram_list`, `diagram_check`, `diagram_build`, `diagram_render` |
 | Runtime (read-only) | `runtime_manifest`, `runtime_status`, `runtime_logs` |
 
-Agents start with `select_project`. The MCP tools can read service status and logs, but can't start, stop or switch services.
+An agent in a linked repository, one of its worktrees or the vault starts on that project. Elsewhere, it calls `select_project` first. The MCP tools can read service status and logs, but can't start, stop or switch services.
+
+### What agents are told
+
+Dusk tells agents what its features are, when to use them, and how to work with you. Claude Code and Codex get this when you start them in Dusk. Every agent with the `dusk` server gets a shorter version, and can read the rest with `dusk_guide`.
+
+To add rules for one project, write them in `_meta/agents.md` in its vault. Claude Code and Codex sessions started in Dusk read them. An open session keeps the rules it started with.
+
+The text is in `src/dusk/agentcontext/`, with one file per feature. When you add or change a feature, update its file. A test fails if an MCP tool is missing.
 
 ### Adding a project's own MCP servers
 
