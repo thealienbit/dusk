@@ -6,13 +6,15 @@ import asyncio
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
+from mcp import Client
 
 from dusk.agentcontext.features import FEATURES
 from dusk.agentcontext.guide import full_guide, short_guide
 from dusk.agentcontext.launch import launch_args
-from dusk.mcp.server import NOT_SELECTED, build_server
+from dusk.mcp.server import HAS_RULES, NOT_SELECTED, SELECTED, build_server
 from dusk.registry import ProjectEntry, Registry
 from dusk.scaffold import init_project
 
@@ -38,7 +40,8 @@ def test_the_guide_covers_every_mcp_tool(project: ProjectEntry) -> None:
 
 def test_the_mcp_instructions_leave_room_for_a_projects_own_servers() -> None:
     # Claude Code cuts instructions at 4,096 characters, and the project's servers come last.
-    assert len(NOT_SELECTED + short_guide()) < 3200
+    for opening in (NOT_SELECTED, SELECTED + HAS_RULES):
+        assert len(opening + short_guide()) < 3200
 
 
 def test_claude_gets_the_guide_the_session_and_the_projects_rules(project: ProjectEntry, tmp_path: Path) -> None:
@@ -54,6 +57,28 @@ def test_claude_gets_the_guide_the_session_and_the_projects_rules(project: Proje
 
     launch_args("claude", project, project.vault_path, None, path)
     assert "This folder is the project's vault." in path.read_text(encoding="utf-8")
+
+
+def test_agents_read_the_projects_rules_over_mcp(project: ProjectEntry) -> None:
+    async def ask(**options: Any) -> tuple[str, str, str]:
+        async with Client(build_server(**options)) as agent:
+            guide = (await agent.call_tool("dusk_guide", {})).content[0].text
+            selected = (await agent.call_tool("select_project", {"project": "demo"})).content[0].text
+            return agent.instructions or "", guide, selected
+
+    assert asyncio.run(ask(project=project))[1] == full_guide()
+    rules = project.vault_path / "_meta" / "agents.md"
+    rules.write_text("---\ntype: meta\n---\n\n", encoding="utf-8")
+    instructions, _, selected = asyncio.run(ask(project=project))
+    assert HAS_RULES not in instructions and "own rules" not in selected
+
+    rules.write_text("Test payments in the sandbox.\n", encoding="utf-8")
+    instructions, guide, selected = asyncio.run(ask(project=project))
+    assert HAS_RULES in instructions and "own rules" in selected
+    assert guide == f"{full_guide()}\n# Rules of this project\nTest payments in the sandbox.\n"
+    # Outside the project's folders, the agent hears about the rules when it selects the project.
+    instructions, guide, selected = asyncio.run(ask())
+    assert HAS_RULES not in instructions and guide == full_guide() and "own rules" in selected
 
 
 def test_codex_keeps_the_users_instructions_and_project_text_off_the_command_line(

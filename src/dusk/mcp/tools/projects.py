@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from dusk.agentcontext.guide import full_guide
+from dusk.agentcontext.rules import project_rules
 from dusk.excalidraw.runner import discover_diagrams
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import ToolDecorator
@@ -13,9 +14,10 @@ from dusk.mcp.tools import ToolDecorator
 def register(tool: ToolDecorator, session: DuskSession) -> None:
     @tool()
     def dusk_guide() -> str:
-        """How to use Dusk's vault, runtime and diagrams, and how the user works with agents.
-        Read it before you write a page or if you are new to Dusk."""
-        return full_guide()
+        """How to use Dusk's vault, runtime and diagrams, how the user works with agents, and the
+        active project's own rules. Read it before you write a page or if you are new to Dusk."""
+        rules = project_rules(session.registry.get(session.active_slug)) if session.active_slug else ""
+        return f"{full_guide()}\n{rules}" if rules else full_guide()
 
     @tool()
     def list_projects() -> dict[str, Any]:
@@ -30,7 +32,10 @@ def register(tool: ToolDecorator, session: DuskSession) -> None:
     def select_project(project: str | None = None, path: str | None = None) -> dict[str, Any]:
         """Select the active project vault for this MCP session. Pass either `project` (slug)
         or `path` (e.g. your current repository directory) to auto-match."""
-        return session.select_project(project=project, path=path)
+        result = session.select_project(project=project, path=path)
+        if project_rules(session.registry.get(result["selected"]["slug"])):
+            result["next"] = "This project has its own rules: call `dusk_guide` to read them."
+        return result
 
     @tool()
     def project_status() -> dict[str, Any]:

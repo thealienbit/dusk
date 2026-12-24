@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from dusk.agentcontext.guide import short_guide
+from dusk.agentcontext.rules import project_rules
 from dusk.constants import APP_NAME, __version__
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import audit, diagrams, projects, runtime, vault
@@ -22,6 +23,8 @@ TOOL_MODULES = (projects, vault, audit, diagrams, runtime)
 
 
 SELECTED = "Project `{slug}` is already selected: call `select_project` only to work on another one.\n\n"
+
+HAS_RULES = "This project has its own rules. If you have not read them yet, call `dusk_guide` before you start.\n\n"
 
 NOT_SELECTED = (
     "Call `list_projects` or `select_project(project=..., path=...)` first: "
@@ -39,7 +42,12 @@ def build_server(session: DuskSession | None = None, project: ProjectEntry | Non
             session.select_project(project=project.slug)
         except Exception:
             pass  # Such as a missing vault: the agent sees why when it selects the project itself
-    server = _create_server(project, session.active_slug)
+    opening = NOT_SELECTED
+    if session.active_slug:
+        opening = SELECTED.format(slug=session.active_slug)
+        if project_rules(session.registry.get(session.active_slug)):
+            opening += HAS_RULES
+    server = _create_server(project, opening)
     one_at_a_time = threading.Lock()
 
     def tool(name: str | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -67,12 +75,12 @@ def build_server(session: DuskSession | None = None, project: ProjectEntry | Non
     return server
 
 
-def _create_server(project: ProjectEntry | None, selected: str | None) -> Any:
+def _create_server(project: ProjectEntry | None, opening: str) -> Any:
     from mcp.server.mcpserver import MCPServer
 
     from dusk.mcp.gateway.servers import list_servers
 
-    dusk_instructions = (SELECTED.format(slug=selected) if selected else NOT_SELECTED) + short_guide()
+    dusk_instructions = opening + short_guide()
     instructions = dusk_instructions
     if project is not None:
         try:

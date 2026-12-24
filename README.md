@@ -144,7 +144,7 @@ An agent in a linked repository, one of its worktrees or the vault starts on tha
 
 Dusk tells agents what its features are, when to use them, and how to work with you. Claude Code and Codex get this when you start them in Dusk. Every agent with the `dusk` server gets a shorter version, and can read the rest with `dusk_guide`.
 
-To add rules for one project, write them in `_meta/agents.md` in its vault. Claude Code and Codex sessions started in Dusk read them. An open session keeps the rules it started with.
+To add rules for one project, write them in `_meta/agents.md` in its vault. Claude Code and Codex sessions started in Dusk get them at the start. Every other agent is told to read them with `dusk_guide`.
 
 The text is in `src/dusk/agentcontext/`, with one file per feature. When you add or change a feature, update its file. A test fails if an MCP tool is missing.
 

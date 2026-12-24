@@ -8,11 +8,9 @@ import tomllib
 from pathlib import Path
 
 from dusk.agentcontext.guide import full_guide
+from dusk.agentcontext.rules import project_rules
 from dusk.common.git import run_git
 from dusk.registry import ProjectEntry
-from dusk.vault.parser import split_frontmatter
-
-PROJECT_RULES = "_meta/agents.md"
 
 
 def launch_args(agent: str, entry: ProjectEntry, folder: Path, source: str | None, path: Path) -> list[str]:
@@ -56,12 +54,9 @@ def _session(entry: ProjectEntry, folder: Path, source: str | None) -> str:
         "- These features need the `dusk` MCP tools. If you don't have them, tell the user: "
         "`dusk mcp config` shows how to add them."
     )
-    rules = entry.vault_path / PROJECT_RULES
-    if rules.is_file():
-        text = rules.read_text(encoding="utf-8")
-        parts = split_frontmatter(text)
-        lines += ["", "# Rules of this project", (parts[1] if parts else text).strip()]
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    rules = project_rules(entry)
+    return f"{text}\n{rules}" if rules else text
 
 
 def _codex_instructions() -> str:
