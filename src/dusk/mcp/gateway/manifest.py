@@ -83,10 +83,11 @@ def manifest_path(vault_path: Path) -> Path:
 
 def load_manifest(vault_path: Path) -> McpManifest:
     """The project's servers. A project without the file has none."""
-    return parse_manifest(_read_text(vault_path))
+    return parse_manifest(read_manifest_text(vault_path))
 
 
-def _read_text(vault_path: Path) -> str:
+def read_manifest_text(vault_path: Path) -> str:
+    """The file as it is, also when it has mistakes. Empty if the project has none."""
     path = manifest_path(vault_path)
     if not path.is_file():
         return ""
@@ -94,6 +95,20 @@ def _read_text(vault_path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise DuskError(f"cannot read {MANIFEST_REL_PATH}: {error}") from error
+
+
+def write_manifest_text(vault_path: Path, text: str) -> None:
+    """Replace the file, unless the new text has mistakes."""
+    if errors := parse_manifest(text).errors:
+        raise DuskError("\n".join(f"{name}: {problem}" for name, problem in errors.items()))
+    _save(vault_path, text)
+
+
+def _save(vault_path: Path, text: str) -> None:
+    path = manifest_path(vault_path)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o644
+    write_atomic(path.resolve(), text)
+    path.chmod(mode)
 
 
 def parse_manifest(text: str) -> McpManifest:
@@ -204,8 +219,7 @@ def remove_server(vault_path: Path, name: str) -> None:
 
 
 def _edit(vault_path: Path, change: Callable[[str, McpManifest], tuple[str, McpManifest]]) -> None:
-    path = manifest_path(vault_path)
-    before = _read_text(vault_path)
+    before = read_manifest_text(vault_path)
     after, expected = change(before, parse_manifest(before))
     # The text is edited by line, so make sure that did what it should before saving it.
     try:
@@ -214,9 +228,7 @@ def _edit(vault_path: Path, change: Callable[[str, McpManifest], tuple[str, McpM
         correct = False
     if not correct:
         raise DuskError(f"cannot edit {MANIFEST_REL_PATH} without changing its layout; edit it by hand")
-    mode = stat.S_IMODE(path.stat().st_mode) if path.is_file() else 0o644
-    write_atomic(path.resolve(), after)
-    path.chmod(mode)
+    _save(vault_path, after)
 
 
 def _find_servers(text: str) -> tuple[yaml.Node, yaml.Node] | None:

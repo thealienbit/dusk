@@ -214,6 +214,53 @@ export interface EditableText {
   hash: string;
 }
 
+export type McpStatus =
+  | "ready"
+  | "login needed"
+  | "not approved"
+  | "changed"
+  | "missing secret"
+  | "invalid";
+
+/** One entry of a project's _meta/mcp.yaml. */
+export interface McpServer {
+  name: string;
+  status: McpStatus;
+  /** What is wrong with an invalid entry. */
+  problem: string;
+  /** As written in the file, so secrets are ${NAME}. */
+  settings: {
+    url?: string;
+    headers?: Record<string, string>;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+    hide?: string[];
+  };
+  /** Identifies these exact settings; an approval names the ones the user saw. */
+  fingerprint: string;
+  secrets: { name: string; saved: boolean }[];
+  /** The tools agents get, by the name they see. */
+  tools: { name: string; description: string }[];
+  logged_in: boolean;
+}
+
+export interface McpServersData {
+  servers: McpServer[];
+  /** Why the file cannot be read, if it cannot. */
+  error: string | null;
+  /** What connecting to the server showed, after an approval, check or login. */
+  notes: string[];
+}
+
+export interface NewMcpServer {
+  name: string;
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  env?: Record<string, string>;
+}
+
 /** What happened to one service or infra entry in an `up`, restart or switch. */
 export interface RuntimeStartRow {
   name: string;
@@ -513,6 +560,16 @@ export interface DiagramsState {
 export interface RuntimeViewState {
   selected_log: string | null;
   filter: string | null;
+}
+
+const mcpUrl = (slug: string, path = "") => `/api/projects/${encodeURIComponent(slug)}/mcp${path}`;
+
+function postJson<T>(url: string, value: unknown) {
+  return fetchJson<T>(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(value),
+  });
 }
 
 /** Keepalive requests outlive the page, but browsers cap their body at 64 KB. */
@@ -967,4 +1024,27 @@ export const api = {
         body: JSON.stringify({ content, base_hash: baseHash }),
       }
     ),
+  mcpServers: (slug: string) => fetchJson<McpServersData>(mcpUrl(slug)),
+  addMcpServer: (slug: string, server: NewMcpServer) =>
+    postJson<McpServersData>(mcpUrl(slug, "/servers"), server),
+  removeMcpServer: (slug: string, name: string) =>
+    fetchJson<McpServersData>(mcpUrl(slug, `/servers/${encodeURIComponent(name)}`), { method: "DELETE" }),
+  /** Can take minutes: it waits for the user if the server asks for a login. */
+  approveMcpServer: (slug: string, name: string, fingerprint: string) =>
+    postJson<McpServersData>(mcpUrl(slug, `/servers/${encodeURIComponent(name)}/approve`), { fingerprint }),
+  checkMcpServer: (slug: string, name: string) =>
+    postJson<McpServersData>(mcpUrl(slug, `/servers/${encodeURIComponent(name)}/check`), {}),
+  /** Can take minutes: it waits for the user. */
+  loginMcpServer: (slug: string, name: string) =>
+    postJson<McpServersData>(mcpUrl(slug, `/servers/${encodeURIComponent(name)}/login`), {}),
+  logoutMcpServer: (slug: string, name: string) =>
+    postJson<McpServersData & { cancelled: boolean }>(
+      mcpUrl(slug, `/servers/${encodeURIComponent(name)}/logout`),
+      {}
+    ),
+  setMcpSecret: (slug: string, name: string, value: string) =>
+    putJson<McpServersData>(mcpUrl(slug, `/secrets/${encodeURIComponent(name)}`), { value }),
+  mcpManifestRead: (slug: string) => fetchJson<EditableText>(mcpUrl(slug, "/manifest")),
+  mcpManifestWrite: (slug: string, content: string, baseHash: string) =>
+    putJson<McpServersData>(mcpUrl(slug, "/manifest"), { content, base_hash: baseHash }),
 };

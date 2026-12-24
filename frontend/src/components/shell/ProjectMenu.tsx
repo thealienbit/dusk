@@ -6,6 +6,7 @@ import {
   GitBranch,
   LayoutDashboard,
   LayoutGrid,
+  Plug,
   ShieldCheck,
 } from "lucide-react";
 
@@ -14,6 +15,7 @@ export const PROJECT_PAGES = [
   { path: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { path: "sources", label: "Sources", icon: FolderGit2 },
   { path: "git", label: "Git / Sync", icon: GitBranch },
+  { path: "mcp", label: "MCP servers", icon: Plug },
   { path: "audit", label: "Audit & Drift", icon: ShieldCheck },
 ] as const;
 
@@ -116,7 +118,7 @@ export function ProjectMenu({ slug, sourceCount, collapsed }: ProjectMenuProps) 
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Project pages"
-        title="Dashboard, Sources, Git / Sync, Audit & Drift"
+        title="Dashboard, Sources, Git / Sync, MCP servers, Audit & Drift"
         className={`flex h-8 items-center rounded-md text-[13px] transition ${
           collapsed ? "w-full justify-center" : "w-full gap-2 px-2"
         } ${

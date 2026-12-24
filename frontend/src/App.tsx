@@ -10,6 +10,7 @@ import { SourcesView } from "./pages/SourcesView";
 import { GitSyncView } from "./pages/GitSyncView";
 import { SourceCodeView } from "./pages/SourceCodeView";
 import { RuntimeView } from "./pages/RuntimeView";
+import { McpServersView } from "./pages/McpServersView";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ProjectHome } from "./pages/ProjectHome";
 
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="runtime" element={<RuntimeView />} />
         <Route path="git" element={<GitSyncView />} />
         <Route path="page/*" element={<PageView />} />
+        <Route path="mcp" element={<McpServersView />} />
         <Route path="audit" element={<AuditView />} />
         <Route path="diagrams/*" element={<DiagramsView />} />
         <Route path="search" element={<SearchView />} />

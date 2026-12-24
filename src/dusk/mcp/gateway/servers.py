@@ -37,6 +37,8 @@ class ProjectServer:
     # The tools agents get, as the server describes them, by the name agents see
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
     instructions: str = ""
+    # Whether a login is saved for it, even one that expired
+    logged_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,19 +67,22 @@ def list_servers(entry: ProjectEntry) -> list[ProjectServer]:
     for name, spec in listed.servers.items():
         approval = approvals.get(name)
         missing = _missing_secrets(spec, known)
+        login = _login_state(entry, spec, known)
+        logged_in = login != "not_authorized"
         if missing:
             todo = " and ".join(f"`dusk mcp secret {secret} -p {entry.slug}`" for secret in missing)
             servers.append(ProjectServer(name, "missing secret", f"run {todo}", spec))
         elif approval is None or approval.fingerprint != spec.fingerprint:
             status = "changed" if approval else "not approved"
             todo = f"run `dusk mcp approve {name} -p {entry.slug}`"
-            servers.append(ProjectServer(name, status, todo, spec))
+            servers.append(ProjectServer(name, status, todo, spec, logged_in=logged_in))
         else:
             tools, _ = visible_tools(spec, approval.offers.tools)
             status, todo = "ready", ""
-            if _login_state(entry, spec, known) == "expired":
+            if login == "expired":
                 status, todo = "login needed", f"run `dusk mcp login {name} -p {entry.slug}`"
-            servers.append(ProjectServer(name, status, todo, spec, tools, approval.offers.instructions))
+            instructions = approval.offers.instructions
+            servers.append(ProjectServer(name, status, todo, spec, tools, instructions, logged_in))
     return servers
 
 

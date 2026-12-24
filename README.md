@@ -143,6 +143,8 @@ Agents start with `select_project`. The MCP tools can read service status and lo
 
 A project can have MCP servers of its own, such as an issue tracker or a database. Add them to Dusk once, and every agent that works in the project's folders gets their tools through the `dusk` server it already has.
 
+In the UI, open the **Project** menu and choose **MCP servers** to add, approve, log in to and check them. To do the same from a terminal:
+
 ```bash
 dusk mcp add tickets --url https://mcp.example.com/mcp --header 'Authorization: Bearer ${TICKETS_TOKEN}'
 dusk mcp add database --command 'npx some-db-server' --env 'DATABASE_URL=${DATABASE_URL}' --hide drop_table

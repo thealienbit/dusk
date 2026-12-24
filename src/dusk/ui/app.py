@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +50,7 @@ from dusk.settings import (
     save_appearance,
     save_settings,
 )
+from dusk.ui.mcp import mcp_router
 from dusk.ui.source_code import (
     list_folder_files,
     list_repo_dir,
@@ -292,6 +293,12 @@ def _is_local_origin(origin: str | None) -> bool:
     except Exception:
         return False
     return host in ("localhost", "127.0.0.1", "::1")
+
+
+def _refuse_other_websites(request: Request) -> None:
+    """Browsers say which site a request that changes something comes from. Only Dusk's own may."""
+    if not _is_local_origin(request.headers.get("origin")):
+        raise HTTPException(status_code=403, detail="Only Dusk's own page can do this")
 
 
 def create_app(
@@ -1251,6 +1258,10 @@ def create_app(
         return {**res, "status": get_runtime_status(entry)}
 
     # --- Live vault watcher (SSE) --------------------------------------------
+
+    app.include_router(
+        mcp_router(lambda slug: _project_or_404(reg, slug)), dependencies=[Depends(_refuse_other_websites)]
+    )
 
     @app.get("/api/projects/{slug}/watch")
     async def api_watch_vault(slug: str, request: Request, interval: float = 1.0) -> StreamingResponse:
