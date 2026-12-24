@@ -80,10 +80,10 @@ def test_only_the_settings_the_user_saw_are_approved(
 )
 def test_other_websites_can_change_nothing(page: TestClient, method: str, path: str, body: Any) -> None:
     before = _add(page)
-    for origin in ("https://evil.example", "null", "http://127.0.0.1.evil.example"):
+    for origin in ("https://evil.example", "null", "http://127.0.0.1.evil.example", "http://localhost:5173"):
         assert page.request(method, API + path, json=body, headers={"Origin": origin}).status_code == 403
     assert page.get(API).json()["servers"] == [before]
-    assert page.get(API, headers={"Origin": "http://localhost:5173"}).status_code == 200
+    assert page.get(API, headers={"Origin": "http://127.0.0.1:4173"}).status_code == 200
 
 
 def test_a_secret_is_saved_and_never_sent_back(page: TestClient, http_server: Any) -> None:

@@ -36,6 +36,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The same rule as in src/dusk/ui/guard.py, because this server sends the pages itself
+    headers: { "Content-Security-Policy": "frame-ancestors 'self'" },
     proxy: {
       "/api": {
         // DUSK_API_URL points the dev server at a dev backend; ws is needed by terminals.

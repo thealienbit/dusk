@@ -11,9 +11,8 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
-from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +49,7 @@ from dusk.settings import (
     save_appearance,
     save_settings,
 )
+from dusk.ui.guard import Guard
 from dusk.ui.mcp import mcp_router
 from dusk.ui.source_code import (
     list_folder_files,
@@ -285,22 +285,6 @@ def _summarize_project(entry: ProjectEntry) -> dict[str, Any]:
     }
 
 
-def _is_local_origin(origin: str | None) -> bool:
-    if not origin:
-        return True
-    try:
-        host = (urlparse(origin).hostname or "").lower()
-    except Exception:
-        return False
-    return host in ("localhost", "127.0.0.1", "::1")
-
-
-def _refuse_other_websites(request: Request) -> None:
-    """Browsers say which site a request that changes something comes from. Only Dusk's own may."""
-    if not _is_local_origin(request.headers.get("origin")):
-        raise HTTPException(status_code=403, detail="Only Dusk's own page can do this")
-
-
 def create_app(
     registry: Registry | None = None,
     terminal_manager: TerminalManager | None = None,
@@ -317,6 +301,7 @@ def create_app(
 
     app = FastAPI(title=f"{APP_NAME} docs vault", version=__version__, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+    app.add_middleware(Guard)  # added last, so it runs first
 
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.is_dir():
@@ -1259,9 +1244,7 @@ def create_app(
 
     # --- Live vault watcher (SSE) --------------------------------------------
 
-    app.include_router(
-        mcp_router(lambda slug: _project_or_404(reg, slug)), dependencies=[Depends(_refuse_other_websites)]
-    )
+    app.include_router(mcp_router(lambda slug: _project_or_404(reg, slug)))
 
     @app.get("/api/projects/{slug}/watch")
     async def api_watch_vault(slug: str, request: Request, interval: float = 1.0) -> StreamingResponse:
@@ -1441,10 +1424,6 @@ def create_app(
 
     @app.websocket("/api/projects/{slug}/terminals/{session_id}/ws")
     async def ws_terminal(websocket: WebSocket, slug: str, session_id: str) -> None:
-        if not _is_local_origin(websocket.headers.get("origin")):
-            await websocket.close(code=1008)
-            return
-
         try:
             entry = reg.get(slug)
         except DuskError:
