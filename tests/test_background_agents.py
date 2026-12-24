@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from sqlalchemy import func, select
 
+from dusk.background_agents import store
 from dusk.background_agents.store import AgentConfig, create_agent, list_agents, update_agent
 from dusk.common.errors import DuskError
 from dusk.db import session
@@ -26,6 +27,7 @@ from dusk.ui.app import create_app
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectEntry:
     monkeypatch.setenv("DUSK_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(store, "PREDEFINED", {})  # only the agents a test makes
     return _project(tmp_path, "demo")
 
 

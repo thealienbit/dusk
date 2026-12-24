@@ -42,8 +42,16 @@ export interface VaultGitStatus {
   has_uncommitted_changes: boolean;
 }
 
-/** The last run of an agent. */
+/** Running: it reported nothing yet. Stopped: it ended without saying it was done. */
+export type AgentRunStatus = "running" | "working" | "needs_you" | "done" | "stopped";
+
+/** One run of an agent. */
 export interface BackgroundAgentRun {
+  id: number;
+  status: AgentRunStatus;
+  /** What the agent last said about it, or empty. */
+  summary: string;
+  /** Its session is open. That can also be after the agent is done. */
   running: boolean;
   /** Its terminal. Stays readable after the run ended, until the next run or until Dusk stops. */
   terminal_id: string | null;
@@ -67,7 +75,12 @@ export interface BackgroundAgent {
   /** Goes up with each edit. */
   version: number;
   updated_at: string;
+  /** The last run. */
   run: BackgroundAgentRun | null;
+  /** Comes with Dusk. */
+  predefined: boolean;
+  /** Comes with Dusk, but the user changed its instructions. */
+  edited: boolean;
 }
 
 /** The settings to change, and the version they were changed from. */
@@ -1089,6 +1102,11 @@ export const api = {
   /** Runs, stops or resumes an agent. */
   controlBackgroundAgent: (slug: string, id: number, action: "run" | "stop" | "resume") =>
     postJson<{ agents: BackgroundAgent[] }>(`${agentsUrl(slug, id)}/${action}`, {}),
+  backgroundAgentRuns: (slug: string, id: number) =>
+    fetchJson<{ runs: BackgroundAgentRun[] }>(`${agentsUrl(slug, id)}/runs`),
+  /** Gives an agent that comes with Dusk its own instructions again. */
+  resetBackgroundAgent: (slug: string, id: number, version: number) =>
+    postJson<{ agents: BackgroundAgent[] }>(`${agentsUrl(slug, id)}/reset`, { version }),
   deleteBackgroundAgent: (slug: string, id: number) =>
     fetchJson<{ agents: BackgroundAgent[] }>(agentsUrl(slug, id), { method: "DELETE" }),
   mcpServers: (slug: string) => fetchJson<McpServersData>(mcpUrl(slug)),

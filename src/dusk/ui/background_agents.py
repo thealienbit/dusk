@@ -32,6 +32,10 @@ class AgentEdit(BaseModel):
     folder: str | None = None
 
 
+class AgentVersion(BaseModel):
+    version: int
+
+
 def background_agents_router(
     get_project: Callable[[str], ProjectEntry], terminals: TerminalManager
 ) -> APIRouter:
@@ -57,11 +61,24 @@ def background_agents_router(
             )
         return _agents(entry, terminals)
 
+    @router.post("/{agent_id}/reset")
+    def reset_instructions(slug: str, agent_id: int, seen: AgentVersion) -> dict[str, Any]:
+        entry = get_project(slug)
+        with _errors():
+            store.reset_instructions(entry, agent_id, seen.version)
+        return _agents(entry, terminals)
+
+    @router.get("/{agent_id}/runs")
+    def list_runs(slug: str, agent_id: int) -> dict[str, Any]:
+        entry = get_project(slug)
+        return {"runs": [_run(entry, run, terminals) for run in runs.agent_runs(entry.slug, agent_id)]}
+
     @router.delete("/{agent_id}")
     def delete_agent(slug: str, agent_id: int) -> dict[str, Any]:
         entry = get_project(slug)
         with _errors():
             agent = store.get_agent(entry, agent_id)
+            store.check_can_delete(entry, agent_id)
             _refuse_if_running(entry, agent, terminals)
             for session_id in runs.session_ids(agent_id):
                 _forget_terminal(entry, session_id, terminals)
@@ -76,15 +93,19 @@ def background_agents_router(
         entry = get_project(slug)
         with _errors():
             agent = store.get_agent(entry, agent_id)
-            _refuse_if_running(entry, agent, terminals)
-            _check_folder(agent)
             last = runs.latest_runs(entry.slug).get(agent_id)
+            # A finished agent's session is still open, but there is nothing left to stop
+            if not (last and last.status == "done"):
+                _refuse_if_running(entry, agent, terminals)
+            _check_folder(agent)
             session = terminals.create_session(
                 entry, preset_id=agent.cli, cwd=agent.folder, name=agent.name, task=agent.instructions
             )
             runs.start_run(agent_id, str(session.record_id))
-            if last:
-                _forget_terminal(entry, last.session_id, terminals)
+            if last and (old := terminals.run_session(entry.slug, last.session_id)):
+                if old.alive:
+                    await terminals.stop_run(old)
+                terminals.close_session(entry.slug, old.id)
         return _agents(entry, terminals)
 
     @router.post("/{agent_id}/stop")
@@ -167,12 +188,20 @@ def _agent(entry: ProjectEntry, agent: AgentConfig) -> dict[str, Any]:
 
 
 def _run(entry: ProjectEntry, run: runs.Run | None, terminals: TerminalManager) -> dict[str, Any] | None:
-    """The agent's last run. Whether it still runs is known by its terminal, not by the database."""
+    """A run as the page shows it. Whether it still runs is known by its terminal, not by the database."""
     if run is None:
         return None
     session = terminals.run_session(entry.slug, run.session_id)
     running = bool(session and session.alive)
+    if running:
+        status = run.status or "running"
+    else:
+        # Whatever it reported before, it ended without finishing
+        status = "done" if run.status == "done" else "stopped"
     return {
+        "id": run.id,
+        "status": status,
+        "summary": run.summary,
         "running": running,
         # Its terminal stays readable after it ended, until the next run or until Dusk stops
         "terminal_id": session.id if session else None,

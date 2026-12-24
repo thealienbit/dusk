@@ -28,7 +28,7 @@ from typing import Any, Callable
 from sqlalchemy import delete, func, select, update
 
 from dusk.agent_clis import PRESETS, PRESETS_BY_ID, TerminalPreset
-from dusk.agentcontext.launch import launch_args, task_args
+from dusk.agentcontext.launch import launch_args, task_args, task_text
 from dusk.background_agents.runs import end_run
 from dusk.common.errors import DuskError
 from dusk.constants import agent_guide_path, agent_log_path, agent_task_path, get_home
@@ -935,7 +935,7 @@ class TerminalManager:
             task_path = agent_task_path(record_id)
             if task is not None:
                 task_path.parent.mkdir(parents=True, exist_ok=True)
-                task_path.write_text(task, encoding="utf-8")
+                task_path.write_text(task_text(task, record_id), encoding="utf-8")
             cmd += launch_args(
                 preset.id,
                 entry,

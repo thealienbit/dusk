@@ -18,6 +18,9 @@ class BackgroundAgentRun(Base):
     started_at: Mapped[str]
     # Empty while it runs, and if Dusk was killed. Whether it runs is known by its terminal.
     ended_at: Mapped[str | None]
+    # What the agent reported last: working, needs_you or done. Empty if it reported nothing.
+    status: Mapped[str | None]
+    summary: Mapped[str] = mapped_column(default="", server_default="")
 
 
 Index("background_agent_runs_by_agent", BackgroundAgentRun.agent_id)

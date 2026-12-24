@@ -1,7 +1,9 @@
-"""Running, stopping and resuming autonomous agents, and keeping their runs out of the agent panel."""
+"""Running, stopping and resuming autonomous agents, what they report, and keeping their runs out of the
+agent panel."""
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import time
 from collections.abc import Callable
@@ -10,9 +12,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp import Client
 
+from dusk.background_agents import store
 from dusk.background_agents.store import create_agent
 from dusk.constants import agent_guide_path, agent_task_path
+from dusk.mcp.server import build_server
 from dusk.registry import ProjectEntry, Registry
 from dusk.scaffold import init_project
 from dusk.ui import terminal
@@ -27,6 +32,7 @@ CODEX_ID = "0199aaaa-bbbb-4ccc-8ddd-eeeeffff0000"
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectEntry:
     """A project, with stand-ins for the CLIs that write down their arguments and wait."""
     monkeypatch.setenv("DUSK_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(store, "PREDEFINED", {})  # only the agents a test makes
     repo = tmp_path / "app"
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     init_project(Registry(), name="demo", sources={"app": repo}, init_git=False, auto_detect_source=False)
@@ -91,13 +97,14 @@ def test_each_cli_starts_on_its_task_which_stays_off_the_command_line(
         assert _post(client, agent, "run")["running"]
         args = _started(tmp_path, cli)
     [task] = (tmp_path / "home" / "agent-runs").iterdir()
-    assert task.read_text() == TASK
+    assert task.read_text().startswith(f"{TASK}\n\n# Reporting") and f"with run `{task.stem}`" in task.read_text()
     assert "celery" not in args.lower()
     prompt = f"Read `{task}` and do the task in it."
     if cli == "claude":
         # It asks before it reads a file outside its folder, so the task is in what Dusk hands it
         assert "Do the task under \"Your task\"" in args
         assert f"# Your task\n{TASK}" in agent_guide_path(task.stem).read_text()
+        assert "--allowedTools\nmcp__dusk__report_agent_run\n--append-system-prompt-file\n" in args
     elif cli in ("opencode", "agy"):
         option = {"opencode": "--prompt", "agy": "--prompt-interactive"}[cli]
         assert f"{option}\n{prompt}\n" in args
@@ -204,3 +211,58 @@ def test_deleting_an_agent_removes_what_its_runs_left(project: ProjectEntry, tmp
         assert client.delete(f"{URL}/{agent}").json() == {"agents": []}
         assert terminal.get_session_record(task.stem) is None
         assert not agent_task_path(task.stem).exists() and not agent_guide_path(task.stem).exists()
+
+
+def _report(run: str, status: str, summary: str) -> str:
+    """Report as the agent does, over MCP. Returns the error, if any."""
+
+    async def call() -> str:
+        async with Client(build_server()) as agent:
+            result = await agent.call_tool("report_agent_run", {"run": run, "status": status, "summary": summary})
+            return result.content[0].text if result.is_error else ""
+
+    return asyncio.run(call())
+
+
+def _runs(client: TestClient, agent: int) -> list[tuple[str, str]]:
+    return [(run["status"], run["summary"]) for run in client.get(f"{URL}/{agent}/runs").json()["runs"]]
+
+
+def test_an_agent_reports_how_its_run_goes(project: ProjectEntry, tmp_path: Path) -> None:
+    agent = _agent(project)
+    with TestClient(create_app()) as client:
+        assert _post(client, agent, "run")["status"] == "running"
+        [task] = (tmp_path / "home" / "agent-runs").iterdir()
+        run = task.stem
+        for status in ("working", "needs_you"):
+            assert _report(run, status, f" {status}:\n  a question ") == ""
+            shown = _run_of(client, agent)
+            assert (shown["status"], shown["summary"], shown["running"]) == (status, f"{status}: a question", True)
+        assert "Choose one of: working, needs_you, done" in _report(run, "stopped", "")
+        assert "No active run has the id" in _report("something-else", "done", "")
+        _report(run, "working", "long " * 100)
+        assert len(_run_of(client, agent)["summary"]) <= 200
+
+        # It ended without finishing, whatever it said before
+        assert _post(client, agent, "stop")["status"] == "stopped"
+        assert "No active run has the id" in _report(run, "done", "Too late")
+        # What it said before does not count once it goes on
+        resumed = _post(client, agent, "resume")
+        assert (resumed["status"], resumed["summary"]) == ("running", "")
+        _report(run, "done", "Found nothing")
+        assert _post(client, agent, "stop")["status"] == "done"
+
+
+def test_run_starts_again_when_the_agent_has_finished(project: ProjectEntry, tmp_path: Path) -> None:
+    agent = _agent(project)
+    with TestClient(create_app()) as client:
+        first = _post(client, agent, "run")
+        _started(tmp_path, "claude")
+        [task] = (tmp_path / "home" / "agent-runs").iterdir()
+        _report(task.stem, "done", "All good")
+        assert _run_of(client, agent)["running"]  # its session is still open
+        second = _post(client, agent, "run")
+        assert second["status"] == "running" and second["terminal_id"] != first["terminal_id"]
+        assert _runs(client, agent) == [("running", ""), ("done", "All good")]
+        assert client.get(f"/api/projects/demo/terminals/{first['terminal_id']}/files").status_code == 404
+        assert client.get(f"{URL}/999/runs").json() == {"runs": []}

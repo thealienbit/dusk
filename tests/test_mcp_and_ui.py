@@ -117,7 +117,7 @@ def test_mcp_stateful_multi_project_session(
     assert q["queued_count"] == 1
 
     # All 25 tools are registered.
-    assert len(asyncio.run(server.list_tools())) == 25
+    assert len(asyncio.run(server.list_tools())) == 26
 
 
 def _demo_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DuskSession:

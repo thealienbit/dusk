@@ -11,14 +11,21 @@ import {
 } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Pencil, Play, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
-import { api, ApiError, type BackgroundAgent, type TerminalPreset } from "../api";
+import {
+  api,
+  ApiError,
+  type AgentRunStatus,
+  type BackgroundAgent,
+  type BackgroundAgentRun,
+  type TerminalPreset,
+} from "../api";
 import { AgentIcon } from "../components/AgentIcon";
 import { designAgentPrompt } from "../state/agentPrompts";
 import {
   agentForm,
   changedSettings,
-  describeRun,
   folderOptions,
+  runTime,
   type AgentForm,
   type FolderOption,
 } from "../state/backgroundAgents";
@@ -38,6 +45,23 @@ const titleClass = "text-xl font-semibold tracking-tight text-neutral-950 dark:t
 
 /** Agents are saved by another process, so the page has to ask for changes. */
 const REFRESH_MS = 2000;
+
+const STATUS: Record<AgentRunStatus, { label: string; className: string }> = {
+  running: { label: "Running", className: "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300" },
+  working: { label: "Working", className: "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300" },
+  needs_you: {
+    label: "Needs you",
+    className: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
+  },
+  done: {
+    label: "Done",
+    className: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300",
+  },
+  stopped: {
+    label: "Stopped",
+    className: "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
+  },
+};
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -111,43 +135,28 @@ function AgentList({ slug }: { slug: string }) {
 
   if (!agents && !error) return <p className="text-sm text-neutral-400">Loading…</p>;
 
-  const newAgent = (
-    <button
-      type="button"
-      onClick={() => askAgent(designAgentPrompt(slug), "Inserted Design an agent prompt")}
-      className={mainButton}
-    >
-      <Plus className="h-3.5 w-3.5" />
-      New agent
-    </button>
-  );
-
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-200 pb-5 dark:border-neutral-800">
         <div className="min-w-0 flex-1">
           <h1 className={titleClass}>Autonomous agents</h1>
           <p className="mt-1 text-sm text-neutral-500">
-            Work you hand to an agent again and again, such as a security review. You design each one in a chat.
+            Work you hand to an agent again and again. Two come with Dusk, and you design your own in a chat.
           </p>
         </div>
-        {agents && agents.length > 0 && newAgent}
+        <button
+          type="button"
+          onClick={() => askAgent(designAgentPrompt(slug), "Inserted Design an agent prompt")}
+          className={mainButton}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          New agent
+        </button>
       </header>
 
       {error && <Problem>{error}</Problem>}
 
-      {agents?.length === 0 && (
-        <div className="rounded-lg border border-dashed border-neutral-300 px-6 py-10 text-center dark:border-neutral-700">
-          <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">No agents yet</p>
-          <p className="mx-auto mt-1 mb-4 max-w-md text-sm text-neutral-500">
-            Tell an agent what you want done. It asks what it needs to know, shows you the settings, and saves them
-            here once you agree.
-          </p>
-          {newAgent}
-        </div>
-      )}
-
-      {agents && agents.length > 0 && (
+      {agents && (
         <ul className="grid gap-3 sm:grid-cols-2">
           {agents.map((agent) => (
             <li key={agent.id}>
@@ -155,13 +164,21 @@ function AgentList({ slug }: { slug: string }) {
                 to={`${agentsHref(slug)}/${agent.id}`}
                 className="block h-full rounded-lg border border-neutral-200 px-4 py-3.5 transition hover:border-neutral-400 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff9e64] dark:border-neutral-800 dark:hover:border-neutral-600"
               >
-                <span className="block truncate text-sm font-medium text-neutral-950 dark:text-neutral-50">
-                  {agent.name}
+                <span className="flex items-center justify-between gap-3">
+                  <span className="truncate text-sm font-medium text-neutral-950 dark:text-neutral-50">
+                    {agent.name}
+                  </span>
+                  {agent.run && <StatusBadge status={agent.run.status} />}
                 </span>
                 {agent.description && (
                   <span className="mt-0.5 line-clamp-2 text-xs text-neutral-500">{agent.description}</span>
                 )}
                 <AgentPlace agent={agent} clis={clis} />
+                {agent.run?.summary && (
+                  <span className="mt-2 line-clamp-2 text-xs text-neutral-800 dark:text-neutral-200">
+                    {agent.run.summary}
+                  </span>
+                )}
               </Link>
             </li>
           ))}
@@ -169,6 +186,11 @@ function AgentList({ slug }: { slug: string }) {
       )}
     </div>
   );
+}
+
+function StatusBadge({ status }: { status: AgentRunStatus }) {
+  const { label, className } = STATUS[status];
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${className}`}>{label}</span>;
 }
 
 /** Which CLI runs the agent, and in which folder. */
@@ -183,12 +205,6 @@ function AgentPlace({ agent, clis }: { agent: BackgroundAgent; clis: TerminalPre
       <span className="font-mono" title={agent.folder}>
         {agent.folder_label}
       </span>
-      {agent.run?.running && (
-        <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          Running
-        </span>
-      )}
       {!agent.folder_exists && <span className="text-amber-700 dark:text-amber-300">Folder is missing</span>}
     </span>
   );
@@ -275,55 +291,57 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
             </div>
             {!editing && (
               <div className="flex shrink-0 items-center gap-2">
-                {run?.running ? (
+                {run?.running && (
                   <button
                     type="button"
                     disabled={action !== null}
                     onClick={() => void control("stop")}
-                    className={mainButton}
+                    className={run.status === "done" ? plainButton : mainButton}
                   >
                     <Square className="h-3.5 w-3.5" />
                     {action === "stop" ? "Stopping…" : "Stop"}
                   </button>
-                ) : (
-                  <>
-                    {run?.resumable && (
-                      <button
-                        type="button"
-                        disabled={busy || action !== null}
-                        onClick={() => void control("resume")}
-                        title="Continue the last conversation"
-                        className={plainButton}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {action === "resume" ? "Resuming…" : "Resume"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy || action !== null}
-                      onClick={() => void control("run")}
-                      className={mainButton}
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      {action === "run" ? "Starting…" : "Run"}
-                    </button>
-                  </>
+                )}
+                {run?.resumable && (
+                  <button
+                    type="button"
+                    disabled={busy || action !== null}
+                    onClick={() => void control("resume")}
+                    title="Continue the last conversation"
+                    className={plainButton}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {action === "resume" ? "Resuming…" : "Resume"}
+                  </button>
+                )}
+                {/* A finished agent can run again while its session is still open */}
+                {(!run?.running || run.status === "done") && (
+                  <button
+                    type="button"
+                    disabled={busy || action !== null}
+                    onClick={() => void control("run")}
+                    className={mainButton}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {action === "run" ? "Starting…" : "Run"}
+                  </button>
                 )}
                 <button type="button" disabled={busy} onClick={() => setEditing(true)} className={plainButton}>
                   <Pencil className="h-3.5 w-3.5" />
                   Edit
                 </button>
-                <button
-                  type="button"
-                  disabled={busy || deleting || action !== null || run?.running}
-                  title={run?.running ? "Stop it first" : undefined}
-                  onClick={() => setDeleting(true)}
-                  className={deleteButton}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete
-                </button>
+                {!agent.predefined && (
+                  <button
+                    type="button"
+                    disabled={busy || deleting || action !== null || run?.running}
+                    title={run?.running ? "Stop it first" : undefined}
+                    onClick={() => setDeleting(true)}
+                    className={deleteButton}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -350,9 +368,9 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
 
       {run && (
         <section>
-          <p role="status" className="mb-2 text-xs text-neutral-500">
-            {describeRun(run)}
-          </p>
+          <div role="status" className="mb-2">
+            <RunLine run={run} />
+          </div>
           {run.terminal_id && (
             <RunTerminal
               key={run.terminal_id}
@@ -367,12 +385,17 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
 
       {agent && !editing && (
         <section>
-          <h2 className="mb-2 text-sm font-semibold text-neutral-900 dark:text-neutral-100">Instructions</h2>
+          <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Instructions</h2>
+            {agent.edited && <ResetInstructions slug={slug} agent={agent} onReset={show} onFailure={setFailure} />}
+          </div>
           <pre className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-4 py-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-neutral-800 dark:border-neutral-800 dark:bg-neutral-900/50 dark:text-neutral-200">
             {agent.instructions}
           </pre>
         </section>
       )}
+
+      {run && !editing && <PastRuns slug={slug} agentId={agentId} latest={run} />}
 
       {agent && editing && (
         <EditAgent
@@ -389,6 +412,105 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
           }}
         />
       )}
+    </div>
+  );
+}
+
+/** A run in one line: its status, when it was, and what the agent said about it. */
+function RunLine({ run }: { run: BackgroundAgentRun }) {
+  return (
+    <span className="flex items-baseline gap-2.5 text-xs">
+      <StatusBadge status={run.status} />
+      <span className="shrink-0 text-neutral-500">{runTime(run)}</span>
+      <span className="min-w-0 break-words text-neutral-800 dark:text-neutral-200">{run.summary}</span>
+    </span>
+  );
+}
+
+interface PastRunsProps {
+  slug: string;
+  agentId: number;
+  latest: BackgroundAgentRun;
+}
+
+/** The runs before the last one. */
+function PastRuns({ slug, agentId, latest }: PastRunsProps) {
+  const [runs, setRuns] = useState<BackgroundAgentRun[]>([]);
+  useEffect(() => {
+    let active = true;
+    api
+      .backgroundAgentRuns(slug, agentId)
+      .then((res) => {
+        if (active) setRuns(res.runs);
+      })
+      .catch(() => {}); // the rest of the page still works
+    return () => {
+      active = false;
+    };
+  }, [slug, agentId, latest.id]);
+
+  const past = runs.filter((run) => run.id !== latest.id);
+  if (past.length === 0) return null;
+  return (
+    <section>
+      <h2 className="mb-2 text-sm font-semibold text-neutral-900 dark:text-neutral-100">Past runs</h2>
+      <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
+        {past.map((run) => (
+          <li key={run.id} className="px-4 py-2.5">
+            <RunLine run={run} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+interface ResetInstructionsProps {
+  slug: string;
+  agent: BackgroundAgent;
+  onReset: (agents: BackgroundAgent[]) => void;
+  onFailure: (message: string | null) => void;
+}
+
+/** Goes back to the instructions that come with Dusk, after asking. */
+function ResetInstructions({ slug, agent, onReset, onFailure }: ResetInstructionsProps) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const reset = async () => {
+    setBusy(true);
+    onFailure(null);
+    try {
+      onReset((await api.resetBackgroundAgent(slug, agent.id, agent.version)).agents);
+    } catch (err) {
+      onFailure(messageOf(err));
+      setBusy(false);
+      setAsking(false);
+    }
+  };
+
+  if (!asking) {
+    return (
+      <button type="button" onClick={() => setAsking(true)} className={plainButton}>
+        <RotateCcw className="h-3.5 w-3.5" />
+        Use Dusk's version
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <p className="text-neutral-700 dark:text-neutral-300">Replace your instructions? They can't be recovered.</p>
+      <button type="button" autoFocus onClick={() => setAsking(false)} className={plainButton}>
+        Keep mine
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void reset()}
+        className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40"
+      >
+        {busy ? "Replacing…" : "Replace"}
+      </button>
     </div>
   );
 }

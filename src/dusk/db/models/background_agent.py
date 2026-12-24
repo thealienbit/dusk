@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from dusk.db.models.base import Base
@@ -18,10 +18,15 @@ class BackgroundAgent(Base):
     source_id: Mapped[int | None] = mapped_column(ForeignKey("project_sources.id", ondelete="SET NULL"))
     name: Mapped[str]
     description: Mapped[str]
-    instructions: Mapped[str]
+    instructions: Mapped[str]  # empty for a predefined agent the user did not edit: Dusk has them
     preset: Mapped[str]  # which agent CLI, an id from `dusk.agent_clis`
     cwd: Mapped[str]  # the folder it works in
     # Goes up with each edit, so that an edit of an older version is refused.
     version: Mapped[int]
     created_at: Mapped[str]
     updated_at: Mapped[str]
+    # Which agent that comes with Dusk it is (see `background_agents/predefined.py`), if any.
+    predefined: Mapped[str | None]
+
+
+Index("background_agents_predefined", BackgroundAgent.project_id, BackgroundAgent.predefined, unique=True)

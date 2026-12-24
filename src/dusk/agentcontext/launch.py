@@ -12,6 +12,19 @@ from dusk.agentcontext.rules import project_rules
 from dusk.common.git import run_git
 from dusk.registry import ProjectEntry
 
+# How Claude knows the tool that a background agent reports its status with
+REPORT_TOOL = "mcp__dusk__report_agent_run"
+
+REPORTING = """\
+# Reporting
+
+The user sees your status on a card in Dusk. Call `report_agent_run` of the `dusk` tools with run `{run}`:
+- `working` when you start, and when you go on after an answer.
+- `needs_you` before you ask me something or wait for me. The summary is what you need.
+- `done` when you have finished. The summary is what came of it.
+
+If you don't have this tool, leave this out and don't mention it."""
+
 
 def launch_args(
     agent: str, entry: ProjectEntry, folder: Path, source: str | None, path: Path, task: Path | None = None
@@ -35,7 +48,9 @@ def launch_args(
             if task:
                 text += f"\n# Your task\n{task.read_text(encoding='utf-8')}\n"
             path.write_text(text, encoding="utf-8")
-            return ["--append-system-prompt-file", str(path)]
+            # A run may report its status without asking the user each time
+            allowed = ["--allowedTools", REPORT_TOOL] if task else []
+            return [*allowed, "--append-system-prompt-file", str(path)]
         # Codex takes its instructions only on the command line. That replaces the user's own
         # setting, so keep their text in front.
         path.write_text(session, encoding="utf-8")
@@ -45,6 +60,11 @@ def launch_args(
         return ["-c", f"developer_instructions={json.dumps(text, ensure_ascii=False)}"]
     except Exception:
         return []  # An agent without the guide is better than no agent
+
+
+def task_text(task: str, run: str) -> str:
+    """What a background agent is told: its task, and how to report on this run."""
+    return f"{task}\n\n{REPORTING.format(run=run)}"
 
 
 def task_args(agent: str, task: Path) -> list[str]:

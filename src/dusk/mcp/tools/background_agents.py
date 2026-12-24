@@ -1,11 +1,11 @@
-"""Design a project's autonomous agents with the user. Only the user starts them."""
+"""Design a project's autonomous agents with the user, and report on a run. Only the user starts them."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 from typing import Any
 
-from dusk.background_agents import store
+from dusk.background_agents import runs, store
 from dusk.mcp.session import DuskSession
 from dusk.mcp.tools import ToolDecorator
 
@@ -59,3 +59,13 @@ def register(tool: ToolDecorator, session: DuskSession) -> None:
             folder=folder,
         )
         return {"project": entry.slug, "updated": asdict(agent)}
+
+    @tool()
+    def report_agent_run(run: str, status: str, summary: str) -> dict[str, Any]:
+        """Tell the user how your run as an autonomous agent is going. Only for a session whose
+        instructions give you a run id.
+
+        status: working, needs_you (before you ask the user something) or done. summary: one short
+        line for the agent's card, such as your question or what came of the run."""
+        runs.report_run(run, status, summary)
+        return {"run": run, "status": status}

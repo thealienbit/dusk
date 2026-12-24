@@ -17,11 +17,10 @@ export function changedSettings(before: AgentForm, after: AgentForm): Partial<Ag
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-/** What the last run is doing, in words. */
-export function describeRun({ running, started_at, ended_at }: BackgroundAgentRun): string {
-  if (running) return `Running since ${timeOf(started_at)}`;
+/** When a run started, or when it ended. */
+export function runTime({ running, started_at, ended_at }: BackgroundAgentRun): string {
   // Without an end, Dusk was killed during the run
-  return ended_at ? `Stopped ${timeOf(ended_at)}` : `Stopped. Started ${timeOf(started_at)}`;
+  return running || !ended_at ? `Started ${timeOf(started_at)}` : `Ended ${timeOf(ended_at)}`;
 }
 
 export interface FolderOption {
