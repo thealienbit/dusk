@@ -25,3 +25,8 @@ export function setupPrompt(slug: string, projectName: string): string {
     "Ask me before you move an existing .env file, stop a process, or need a secret."
   );
 }
+
+/** Asks an agent to bring the docs back in line with the code. */
+export function closeDriftPrompt(slug: string): string {
+  return `Run refresh_queue() for project "${slug}" via Dusk MCP, inspect the tracked branch changes, update drifted pages and last_validated_commit, and verify audit() is clean.`;
+}

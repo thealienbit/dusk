@@ -32,8 +32,8 @@ interface XtermPaneProps {
   autoFocus?: boolean;
   /** Whether focusing the terminal opens the on-screen keyboard. */
   softKeyboard?: boolean;
-  /** Keeps the text of a small screen from growing past this size. */
-  maxFontSize?: number;
+  /** Text size in pixels, for a screen that does not follow the setting. */
+  textSize?: number;
   onConnectionChange?: (connected: boolean) => void;
   onExit?: (exitCode: number | null) => void;
   onReady?: (handle: XtermHandle | null) => void;
@@ -44,7 +44,7 @@ export function XtermPane({
   sessionId,
   autoFocus = true,
   softKeyboard = true,
-  maxFontSize,
+  textSize,
   onConnectionChange,
   onExit,
   onReady,
@@ -52,7 +52,7 @@ export function XtermPane({
   const { settings } = useSettings();
   const { themeName } = useTheme();
   const fontFamily = settings.editor.terminal_font_family;
-  const fontSize = Math.min(settings.editor.terminal_font_size || 13, maxFontSize ?? Infinity);
+  const fontSize = textSize ?? (settings.editor.terminal_font_size || 13);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);

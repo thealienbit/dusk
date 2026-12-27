@@ -11,6 +11,7 @@ import {
 } from "../api";
 import { useSettings } from "../settings";
 import { agentProfile } from "./agentProfiles";
+import { usePromptDrafts } from "./promptDrafts";
 
 const PRESET_STORAGE_KEY = "dusk.terminal.preset";
 /** Value of the worktree dropdown's "+ New worktree…" option. */
@@ -25,14 +26,20 @@ export interface NewWorktree {
 
 const EMPTY_WORKTREE: NewWorktree = { branch: "", base: "", folder: null };
 
-/** Unsent prompts by session, kept here so leaving the agent screen does not lose them. */
-let savedDrafts: Readonly<Record<string, string>> = {};
-
 function loadStoredPreset(fallback = "agy"): string {
   try {
     return window.localStorage.getItem(PRESET_STORAGE_KEY) || fallback;
   } catch {
     return fallback;
+  }
+}
+
+/** Keeps the agent used last, or chosen in Settings, as this browser's first choice. */
+export function rememberPreset(presetId: string) {
+  try {
+    window.localStorage.setItem(PRESET_STORAGE_KEY, presetId);
+  } catch {
+    // private browsing: the saved default is used
   }
 }
 
@@ -96,7 +103,7 @@ export function useAgentSessions({
   const [savedSessions, setSavedSessions] = useState<SavedAgentSession[]>([]);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState(savedDrafts);
+  const { drafts, updateDraft } = usePromptDrafts();
 
   const repoOptions = useMemo(() => {
     const items = Object.entries(sources).map(([name, path]) => ({
@@ -266,11 +273,6 @@ export function useAgentSessions({
     [activeSession?.alive, activeSession?.preset, activeSession?.label]
   );
 
-  const updateDraft = useCallback((sessionId: string, update: (draft: string) => string) => {
-    savedDrafts = { ...savedDrafts, [sessionId]: update(savedDrafts[sessionId] ?? "") };
-    setDrafts(savedDrafts);
-  }, []);
-
   /** Add a started session, or update the one it continues, and make it the active one. */
   const showStarted = useCallback((session: TerminalSessionInfo) => {
     setSessions((prev) =>
@@ -285,11 +287,7 @@ export function useAgentSessions({
     async (presetId: string, cwdOverride?: string, nameOverride?: string): Promise<boolean> => {
       setLaunching(true);
       setError(null);
-      try {
-        window.localStorage.setItem(PRESET_STORAGE_KEY, presetId);
-      } catch {
-        // ignore
-      }
+      rememberPreset(presetId);
       const chosenName = (nameOverride !== undefined ? nameOverride : sessionName).trim();
       try {
         const res = await api.createTerminal(slug, {

@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, type DashboardData } from "../api";
+import { PhoneRecords } from "../components/phone/PhoneRecords";
+import { touchStat } from "../components/phone/styles";
+import { splitPath } from "../state/paths";
+import { usePhoneLayout } from "../state/phoneLayout";
 
 function pageHref(slug: string, path: string) {
   return `/projects/${encodeURIComponent(slug)}/page/${path
@@ -9,8 +13,10 @@ function pageHref(slug: string, path: string) {
     .join("/")}`;
 }
 
+const pageName = (path: string) => splitPath(path.replace(/\.md$/, "")).name;
+
 function StatusPill({ status }: { status?: string | null }) {
-  if (!status) return <span className="text-neutral-400">—</span>;
+  if (!status) return <span className="text-neutral-400 phone:hidden">—</span>;
   const tones: Record<string, string> = {
     active: "text-neutral-900 bg-neutral-200/80 dark:text-neutral-100 dark:bg-neutral-800",
     done: "text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/50",
@@ -30,8 +36,19 @@ function StatusPill({ status }: { status?: string | null }) {
   );
 }
 
+function Freshness({ row }: { row: DashboardData["freshness"][number] }) {
+  return row.is_stale ? (
+    <span className="font-medium text-amber-600 phone:text-[13px] dark:text-amber-400">
+      Stale ({row.age_days}d / {row.ttl_days}d)
+    </span>
+  ) : (
+    <span className="text-emerald-600 phone:text-[13px] dark:text-emerald-400">Fresh</span>
+  );
+}
+
 export function DashboardView() {
   const { slug = "" } = useParams();
+  const phone = usePhoneLayout();
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,34 +85,34 @@ export function DashboardView() {
   const stats = project.stats;
 
   return (
-    <div className="space-y-10">
-      <header className="border-b border-neutral-200 pb-6 dark:border-neutral-800">
-        <h1 className="text-2xl font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">
+    <div className="space-y-10 phone:space-y-7">
+      <header className="border-b border-neutral-200 pb-6 phone:border-0 phone:pb-0 dark:border-neutral-800">
+        <h1 className="text-2xl font-semibold tracking-tight text-neutral-950 phone:hidden dark:text-neutral-50">
           {project.name}
         </h1>
-        <p className="mt-1 font-mono text-xs text-neutral-500">{project.vault_path}</p>
+        <p className="mt-1 font-mono text-xs text-neutral-500 phone:hidden">{project.vault_path}</p>
 
         {stats && (
-          <div className="mt-6 grid grid-cols-2 gap-6 sm:grid-cols-5">
-            <div>
+          <div className="mt-6 grid grid-cols-2 gap-6 sm:grid-cols-5 phone:mt-0 phone:grid-cols-3 phone:gap-2">
+            <div className={touchStat}>
               <div className="text-[11px] font-medium tracking-wide text-neutral-400 uppercase">Pages</div>
               <div className="mt-1 text-xl font-semibold text-neutral-950 dark:text-neutral-50">
                 {stats.total_pages}
               </div>
             </div>
-            <div>
+            <div className={touchStat}>
               <div className="text-[11px] font-medium tracking-wide text-neutral-400 uppercase">Active Epics</div>
               <div className="mt-1 text-xl font-semibold text-neutral-950 dark:text-neutral-50">
                 {stats.active_epics}
               </div>
             </div>
-            <div>
+            <div className={touchStat}>
               <div className="text-[11px] font-medium tracking-wide text-neutral-400 uppercase">Active Tasks</div>
               <div className="mt-1 text-xl font-semibold text-neutral-950 dark:text-neutral-50">
                 {stats.active_tasks}
               </div>
             </div>
-            <div>
+            <div className={touchStat}>
               <div className="text-[11px] font-medium tracking-wide text-neutral-400 uppercase">Stale Docs</div>
               <div
                 className={`mt-1 text-xl font-semibold ${
@@ -107,7 +124,7 @@ export function DashboardView() {
                 {stats.stale_pages}
               </div>
             </div>
-            <div>
+            <div className={touchStat}>
               <div className="text-[11px] font-medium tracking-wide text-neutral-400 uppercase">Broken Links</div>
               <div
                 className={`mt-1 text-xl font-semibold ${
@@ -123,8 +140,8 @@ export function DashboardView() {
         )}
       </header>
 
-      {/* Linked Source Repositories */}
-      <section>
+      {/* Linked Source Repositories. On a phone, the More tab shows them. */}
+      <section className="phone:hidden">
         <div className="mb-3 flex items-baseline justify-between">
           <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
             Source Repositories
@@ -169,6 +186,16 @@ export function DashboardView() {
         </div>
         {epics.length === 0 ? (
           <p className="text-sm text-neutral-400">No epics in work/ yet.</p>
+        ) : phone ? (
+          <PhoneRecords
+            records={epics.map((row) => ({
+              key: row.path,
+              to: pageHref(slug, row.path),
+              title: pageName(row.path),
+              badge: <StatusPill status={row.status} />,
+              detail: row.updated && `Updated ${row.updated}`,
+            }))}
+          />
         ) : (
           <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
             <table className="w-full border-collapse text-left text-sm">
@@ -214,6 +241,16 @@ export function DashboardView() {
         </div>
         {tasks.length === 0 ? (
           <p className="text-sm text-neutral-400">No open tasks.</p>
+        ) : phone ? (
+          <PhoneRecords
+            records={tasks.map((row) => ({
+              key: row.path,
+              to: pageHref(slug, row.path),
+              title: pageName(row.path),
+              badge: <StatusPill status={row.status} />,
+              detail: [row.epic || "_tasks", row.priority].filter(Boolean).join(" · "),
+            }))}
+          />
         ) : (
           <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
             <table className="w-full border-collapse text-left text-sm">
@@ -261,6 +298,18 @@ export function DashboardView() {
         </div>
         {freshness.length === 0 ? (
           <p className="text-sm text-neutral-400">No source-backed system or reference pages yet.</p>
+        ) : phone ? (
+          <PhoneRecords
+            records={freshness.map((row) => ({
+              key: row.path,
+              to: pageHref(slug, row.path),
+              title: pageName(row.path),
+              badge: <Freshness row={row} />,
+              detail: `${splitPath(row.path).folder} · ${
+                row.last_validated_commit ? `checked at ${row.last_validated_commit}` : "unvalidated"
+              }`,
+            }))}
+          />
         ) : (
           <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
             <table className="w-full border-collapse text-left text-sm">
@@ -294,13 +343,7 @@ export function DashboardView() {
                       {row.updated || "—"}
                     </td>
                     <td className="px-3.5 py-2.5 text-xs">
-                      {row.is_stale ? (
-                        <span className="font-medium text-amber-600 dark:text-amber-400">
-                          Stale ({row.age_days}d / {row.ttl_days}d)
-                        </span>
-                      ) : (
-                        <span className="text-emerald-600 dark:text-emerald-400">Fresh</span>
-                      )}
+                      <Freshness row={row} />
                     </td>
                   </tr>
                 ))}
@@ -319,41 +362,53 @@ export function DashboardView() {
             </h2>
             <span className="text-xs text-neutral-400">{decisions.length}</span>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-neutral-200 bg-neutral-50/70 text-[11px] font-medium tracking-wide text-neutral-500 uppercase dark:border-neutral-800 dark:bg-neutral-900/50">
-                  <th className="px-3.5 py-2">Decision</th>
-                  <th className="px-3.5 py-2">Status</th>
-                  <th className="px-3.5 py-2">Repo</th>
-                  <th className="px-3.5 py-2">Created</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
-                {decisions.map((row) => (
-                  <tr key={row.path} className="hover:bg-neutral-50 dark:hover:bg-neutral-900/40">
-                    <td className="px-3.5 py-2.5 font-medium">
-                      <Link
-                        to={pageHref(slug, row.path)}
-                        className="text-neutral-900 underline-offset-2 hover:underline dark:text-neutral-100"
-                      >
-                        {row.path.replace(/^decisions\//, "").replace(/\.md$/, "")}
-                      </Link>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <StatusPill status={row.status} />
-                    </td>
-                    <td className="px-3.5 py-2.5 font-mono text-xs text-neutral-500">
-                      {row.source_repo || "—"}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-mono text-xs text-neutral-500">
-                      {row.created || "—"}
-                    </td>
+          {phone ? (
+            <PhoneRecords
+              records={decisions.map((row) => ({
+                key: row.path,
+                to: pageHref(slug, row.path),
+                title: pageName(row.path),
+                badge: <StatusPill status={row.status} />,
+                detail: [row.source_repo, row.created].filter(Boolean).join(" · "),
+              }))}
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-neutral-200 bg-neutral-50/70 text-[11px] font-medium tracking-wide text-neutral-500 uppercase dark:border-neutral-800 dark:bg-neutral-900/50">
+                    <th className="px-3.5 py-2">Decision</th>
+                    <th className="px-3.5 py-2">Status</th>
+                    <th className="px-3.5 py-2">Repo</th>
+                    <th className="px-3.5 py-2">Created</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
+                  {decisions.map((row) => (
+                    <tr key={row.path} className="hover:bg-neutral-50 dark:hover:bg-neutral-900/40">
+                      <td className="px-3.5 py-2.5 font-medium">
+                        <Link
+                          to={pageHref(slug, row.path)}
+                          className="text-neutral-900 underline-offset-2 hover:underline dark:text-neutral-100"
+                        >
+                          {row.path.replace(/^decisions\//, "").replace(/\.md$/, "")}
+                        </Link>
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <StatusPill status={row.status} />
+                      </td>
+                      <td className="px-3.5 py-2.5 font-mono text-xs text-neutral-500">
+                        {row.source_repo || "—"}
+                      </td>
+                      <td className="px-3.5 py-2.5 font-mono text-xs text-neutral-500">
+                        {row.created || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )}
     </div>

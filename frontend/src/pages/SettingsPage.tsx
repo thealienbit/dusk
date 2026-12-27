@@ -19,7 +19,10 @@ import {
   type NeovimConfigMode,
   type TerminalPreset,
 } from "../api";
+import { PhoneSettings } from "../components/phone/PhoneSettings";
 import { useSettings } from "../settings";
+import { rememberPreset } from "../state/agentSessions";
+import { usePhoneLayout } from "../state/phoneLayout";
 import { useTheme, type ThemeName } from "../theme";
 
 const CODE_EDITORS: Array<{
@@ -111,6 +114,10 @@ function EditorStatus({
 }
 
 export function SettingsPage() {
+  return usePhoneLayout() ? <PhoneSettings /> : <FullSettings />;
+}
+
+function FullSettings() {
   const navigate = useNavigate();
   const { theme, themeName, setTheme, toggle } = useTheme();
   const { settings, neovim, vscode, duskHome, version, saveSettings } = useSettings();
@@ -168,11 +175,7 @@ export function SettingsPage() {
     setError(null);
     try {
       await saveSettings(draft);
-      try {
-        window.localStorage.setItem("dusk.terminal.preset", draft.defaults.agent_preset);
-      } catch {
-        // ignore
-      }
+      rememberPreset(draft.defaults.agent_preset);
       setSavedToast(true);
       window.setTimeout(() => setSavedToast(false), 1800);
     } catch (err) {

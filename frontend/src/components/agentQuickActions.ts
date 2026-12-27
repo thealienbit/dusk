@@ -1,5 +1,5 @@
 import { Bot, PenTool, Rocket, ShieldCheck, Sparkles, type LucideIcon } from "lucide-react";
-import { designAgentPrompt, setupPrompt } from "../state/agentPrompts";
+import { closeDriftPrompt, designAgentPrompt, setupPrompt } from "../state/agentPrompts";
 
 export interface QuickAction {
   id: string;
@@ -27,7 +27,7 @@ export function agentQuickActions(slug: string, projectName: string): QuickActio
       id: "drift",
       label: "Audit & close drift",
       icon: ShieldCheck,
-      prompt: `Run refresh_queue() for project "${slug}" via Dusk MCP, inspect the tracked branch changes, update drifted pages and last_validated_commit, and verify audit() is clean.`,
+      prompt: closeDriftPrompt(slug),
     },
     {
       id: "diagram",

@@ -40,7 +40,7 @@ export interface EditedFile {
 
 interface RuntimeWorkspaceOptions {
   slug: string;
-  /** Poll runtime status only while the Runtime panel is in use. */
+  /** Poll runtime status only while something on screen shows it. */
   enabled: boolean;
 }
 

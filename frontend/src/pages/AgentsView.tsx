@@ -14,54 +14,39 @@ import { ArrowLeft, Pencil, Play, Plus, RotateCcw, Square, Trash2 } from "lucide
 import {
   api,
   ApiError,
-  type AgentRunStatus,
   type BackgroundAgent,
-  type BackgroundAgentRun,
   type TerminalPreset,
 } from "../api";
 import { AgentIcon } from "../components/AgentIcon";
+import { PastRuns, RunLine, StatusBadge } from "../components/AgentRuns";
+import { PhoneAutonomousAgent } from "../components/phone/PhoneAutonomousAgent";
+import { phoneIconButton, touchButton, touchField } from "../components/phone/styles";
+import { PhoneHeaderActions } from "../components/shell/TopBar";
 import { designAgentPrompt } from "../state/agentPrompts";
 import {
   agentForm,
   changedSettings,
   folderOptions,
-  runTime,
   type AgentForm,
   type FolderOption,
 } from "../state/backgroundAgents";
+import { usePhoneLayout, useShowMessage } from "../state/phoneLayout";
 import { useProjectHistory } from "./ProjectLayout";
 
 const XtermPane = lazy(() => import("../components/XtermPane"));
 
 const mainButton =
-  "inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover";
+  `inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover ${touchButton}`;
 const plainButton =
-  "inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-950 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-50";
+  `inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-950 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-50 ${touchButton}`;
 const deleteButton =
   "inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400";
 const inputClass =
-  "w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100";
+  `w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 ${touchField}`;
 const titleClass = "text-xl font-semibold tracking-tight text-neutral-950 dark:text-neutral-50";
 
 /** Agents are saved by another process, so the page has to ask for changes. */
 const REFRESH_MS = 2000;
-
-const STATUS: Record<AgentRunStatus, { label: string; className: string }> = {
-  running: { label: "Running", className: "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300" },
-  working: { label: "Working", className: "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300" },
-  needs_you: {
-    label: "Needs you",
-    className: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
-  },
-  done: {
-    label: "Done",
-    className: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300",
-  },
-  stopped: {
-    label: "Stopped",
-    className: "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
-  },
-};
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -132,12 +117,18 @@ function AgentList({ slug }: { slug: string }) {
   const { agents, error } = useAgents(slug);
   const clis = useAgentClis();
   const { askAgent } = useProjectHistory();
+  const designAgent = () => askAgent(designAgentPrompt(slug), "Inserted Design an agent prompt");
 
   if (!agents && !error) return <p className="text-sm text-neutral-400">Loading…</p>;
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-200 pb-5 dark:border-neutral-800">
+    <div className="space-y-6 phone:space-y-3">
+      <PhoneHeaderActions>
+        <button type="button" onClick={designAgent} aria-label="New agent" className={phoneIconButton}>
+          <Plus className="h-5 w-5" />
+        </button>
+      </PhoneHeaderActions>
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-200 pb-5 phone:hidden dark:border-neutral-800">
         <div className="min-w-0 flex-1">
           <h1 className={titleClass}>Autonomous agents</h1>
           <p className="mt-1 text-sm text-neutral-500">
@@ -146,7 +137,7 @@ function AgentList({ slug }: { slug: string }) {
         </div>
         <button
           type="button"
-          onClick={() => askAgent(designAgentPrompt(slug), "Inserted Design an agent prompt")}
+          onClick={designAgent}
           className={mainButton}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -162,20 +153,20 @@ function AgentList({ slug }: { slug: string }) {
             <li key={agent.id}>
               <Link
                 to={`${agentsHref(slug)}/${agent.id}`}
-                className="block h-full rounded-lg border border-neutral-200 px-4 py-3.5 transition hover:border-neutral-400 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff9e64] dark:border-neutral-800 dark:hover:border-neutral-600"
+                className="block h-full rounded-lg border border-neutral-200 px-4 py-3.5 transition phone:rounded-xl hover:border-neutral-400 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ff9e64] dark:border-neutral-800 dark:hover:border-neutral-600"
               >
                 <span className="flex items-center justify-between gap-3">
-                  <span className="truncate text-sm font-medium text-neutral-950 dark:text-neutral-50">
+                  <span className="truncate text-sm font-medium text-neutral-950 phone:text-base dark:text-neutral-50">
                     {agent.name}
                   </span>
                   {agent.run && <StatusBadge status={agent.run.status} />}
                 </span>
                 {agent.description && (
-                  <span className="mt-0.5 line-clamp-2 text-xs text-neutral-500">{agent.description}</span>
+                  <span className="mt-0.5 line-clamp-2 text-xs text-neutral-500 phone:text-sm">{agent.description}</span>
                 )}
                 <AgentPlace agent={agent} clis={clis} />
                 {agent.run?.summary && (
-                  <span className="mt-2 line-clamp-2 text-xs text-neutral-800 dark:text-neutral-200">
+                  <span className="mt-2 line-clamp-2 text-xs text-neutral-800 phone:text-sm dark:text-neutral-200">
                     {agent.run.summary}
                   </span>
                 )}
@@ -188,16 +179,11 @@ function AgentList({ slug }: { slug: string }) {
   );
 }
 
-function StatusBadge({ status }: { status: AgentRunStatus }) {
-  const { label, className } = STATUS[status];
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${className}`}>{label}</span>;
-}
-
 /** Which CLI runs the agent, and in which folder. */
 function AgentPlace({ agent, clis }: { agent: BackgroundAgent; clis: TerminalPreset[] }) {
   const label = labelOf(clis, agent.cli);
   return (
-    <span className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-600 dark:text-neutral-400">
+    <span className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-600 phone:text-[13px] dark:text-neutral-400">
       <span className="inline-flex items-center gap-1.5">
         <AgentIcon preset={agent.cli} label={label} />
         {label}
@@ -210,9 +196,11 @@ function AgentPlace({ agent, clis }: { agent: BackgroundAgent; clis: TerminalPre
   );
 }
 
-function Problem({ children }: { children: ReactNode }) {
+function Problem({ children }: { children: string }) {
+  const ref = useShowMessage<HTMLDivElement>(children);
   return (
     <div
+      ref={ref}
       role="alert"
       className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm whitespace-pre-line text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
     >
@@ -240,6 +228,15 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
   const [failure, setFailure] = useState<string | null>(null);
   const agent = agents?.find((other) => other.id === agentId);
   const run = agent?.run;
+  const phone = usePhoneLayout();
+  const { setPhoneTitle } = useProjectHistory();
+
+  const title = agent?.name;
+  const place = agent && `${labelOf(clis, agent.cli)} · ${agent.folder_label}`;
+  useEffect(() => {
+    if (title) setPhoneTitle({ title, subtitle: place });
+    return () => setPhoneTitle(null);
+  }, [title, place, setPhoneTitle]);
 
   const control = async (next: "run" | "stop" | "resume") => {
     setAction(next);
@@ -267,22 +264,43 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
     }
   };
 
-  return (
+  const problem = failure ?? error;
+  const resetInstructions = agent?.edited && (
+    <ResetInstructions slug={slug} agent={agent} onReset={show} onFailure={setFailure} />
+  );
+
+  if (phone && agent && !editing) {
+    return (
+      <PhoneAutonomousAgent
+        slug={slug}
+        agent={agent}
+        label={labelOf(clis, agent.cli)}
+        action={action}
+        failure={problem}
+        onControl={(next) => void control(next)}
+        onEdit={() => setEditing(true)}
+        onDelete={remove}
+        resetButton={resetInstructions}
+      />
+    );
+  }
+
+  const page = (
     <div className="space-y-6">
       <Link
         to={agentsHref(slug)}
-        className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
+        className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-900 phone:hidden dark:hover:text-neutral-100"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         Autonomous agents
       </Link>
 
-      {(failure ?? error) && <Problem>{failure ?? error}</Problem>}
+      {problem && <Problem>{problem}</Problem>}
       {!agents && !error && <p className="text-sm text-neutral-400">Loading…</p>}
       {agents && !agent && <p className="text-sm text-neutral-500">This agent no longer exists.</p>}
 
       {agent && (
-        <header className="border-b border-neutral-200 pb-5 dark:border-neutral-800">
+        <header className="border-b border-neutral-200 pb-5 phone:hidden dark:border-neutral-800">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
               <h1 className={`${titleClass} break-words`}>{agent.name}</h1>
@@ -366,7 +384,7 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
         </header>
       )}
 
-      {run && (
+      {run && !phone && (
         <section>
           <div role="status" className="mb-2">
             <RunLine run={run} />
@@ -387,7 +405,7 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
         <section>
           <div className="mb-2 flex min-h-7 flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Instructions</h2>
-            {agent.edited && <ResetInstructions slug={slug} agent={agent} onReset={show} onFailure={setFailure} />}
+            {resetInstructions}
           </div>
           <pre className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-4 py-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-neutral-800 dark:border-neutral-800 dark:bg-neutral-900/50 dark:text-neutral-200">
             {agent.instructions}
@@ -414,55 +432,8 @@ function AgentPage({ slug, agentId }: { slug: string; agentId: number }) {
       )}
     </div>
   );
-}
-
-/** A run in one line: its status, when it was, and what the agent said about it. */
-function RunLine({ run }: { run: BackgroundAgentRun }) {
-  return (
-    <span className="flex items-baseline gap-2.5 text-xs">
-      <StatusBadge status={run.status} />
-      <span className="shrink-0 text-neutral-500">{runTime(run)}</span>
-      <span className="min-w-0 break-words text-neutral-800 dark:text-neutral-200">{run.summary}</span>
-    </span>
-  );
-}
-
-interface PastRunsProps {
-  slug: string;
-  agentId: number;
-  latest: BackgroundAgentRun;
-}
-
-/** The runs before the last one. */
-function PastRuns({ slug, agentId, latest }: PastRunsProps) {
-  const [runs, setRuns] = useState<BackgroundAgentRun[]>([]);
-  useEffect(() => {
-    let active = true;
-    api
-      .backgroundAgentRuns(slug, agentId)
-      .then((res) => {
-        if (active) setRuns(res.runs);
-      })
-      .catch(() => {}); // the rest of the page still works
-    return () => {
-      active = false;
-    };
-  }, [slug, agentId, latest.id]);
-
-  const past = runs.filter((run) => run.id !== latest.id);
-  if (past.length === 0) return null;
-  return (
-    <section>
-      <h2 className="mb-2 text-sm font-semibold text-neutral-900 dark:text-neutral-100">Past runs</h2>
-      <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
-        {past.map((run) => (
-          <li key={run.id} className="px-4 py-2.5">
-            <RunLine run={run} />
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+  // On a phone, a run fills this page, so the page scrolls its other parts itself
+  return phone ? <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">{page}</div> : page;
 }
 
 interface ResetInstructionsProps {
@@ -498,7 +469,7 @@ function ResetInstructions({ slug, agent, onReset, onFailure }: ResetInstruction
     );
   }
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs">
+    <div className="flex flex-wrap items-center gap-2 text-xs phone:text-sm">
       <p className="text-neutral-700 dark:text-neutral-300">Replace your instructions? They can't be recovered.</p>
       <button type="button" autoFocus onClick={() => setAsking(false)} className={plainButton}>
         Keep mine
@@ -507,7 +478,7 @@ function ResetInstructions({ slug, agent, onReset, onFailure }: ResetInstruction
         type="button"
         disabled={busy}
         onClick={() => void reset()}
-        className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40"
+        className={`rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-40 ${touchButton}`}
       >
         {busy ? "Replacing…" : "Replace"}
       </button>
@@ -682,7 +653,7 @@ function EditAgent({ slug, agent, clis, onSaved, onClose }: EditAgentProps) {
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block space-y-1.5">
-      <span className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
+      <span className="block text-xs font-medium text-neutral-700 phone:text-sm dark:text-neutral-300">{label}</span>
       {children}
     </label>
   );

@@ -12,17 +12,27 @@ import {
 } from "../api";
 import { ApproveServerDialog, ServerSettings } from "../components/ApproveServerDialog";
 import { FileEditorDialog } from "../components/FileEditorDialog";
+import { PhoneSheet } from "../components/phone/PhoneSheet";
+import {
+  phoneIconButton,
+  touchButton,
+  touchCheck,
+  touchCheckbox,
+  touchField,
+} from "../components/phone/styles";
+import { PhoneHeaderActions } from "../components/shell/TopBar";
 import { explainStatus, exposedSecrets, parsePairs } from "../state/mcpServers";
+import { usePhoneLayout } from "../state/phoneLayout";
 
 const mainButton =
-  "inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover";
+  `inline-flex items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover ${touchButton}`;
 const plainButton =
-  "inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-950 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-50";
+  `inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-600 transition hover:border-neutral-300 hover:text-neutral-950 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:text-neutral-50 ${touchButton}`;
 const removeButton =
-  "inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400";
+  `inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400 ${touchButton}`;
 const inputClass =
-  "w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100";
-const labelClass = "block text-xs font-medium text-neutral-700 dark:text-neutral-300";
+  `w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 ${touchField}`;
+const labelClass = "block text-xs font-medium text-neutral-700 phone:text-sm dark:text-neutral-300";
 
 const STATUS: Record<McpStatus, { label: string; className: string }> = {
   ready: {
@@ -77,6 +87,8 @@ function McpServersPage({ slug }: { slug: string }) {
   const [outcomes, setOutcomes] = useState<Record<string, Outcome | undefined>>({});
   const [reviewing, setReviewing] = useState<{ server: McpServer; notice?: string } | null>(null);
   const [editing, setEditing] = useState<EditableText | null>(null);
+  const phone = usePhoneLayout();
+  const [addSheetOpen, setAddSheetOpen] = useState(false);
 
   // Answers to changes are newer than a list that was asked for before them
   const changesRef = useRef(0);
@@ -173,9 +185,30 @@ function McpServersPage({ slug }: { slug: string }) {
   const servers = data?.servers ?? [];
   const problem = error ?? data?.error;
 
+  const addServer = (
+    <AddServer
+      onAdd={async (server) => {
+        const result = await api.addMcpServer(slug, server);
+        setOutcome(server.name);
+        show(result);
+        setAddSheetOpen(false);
+      }}
+    />
+  );
+
   return (
-    <div className="space-y-8">
-      <header className="border-b border-neutral-200 pb-5 dark:border-neutral-800">
+    <div className="space-y-8 phone:space-y-6">
+      <PhoneHeaderActions>
+        <button
+          type="button"
+          onClick={() => setAddSheetOpen(true)}
+          aria-label="Add a server"
+          className={phoneIconButton}
+        >
+          <Plus className="h-5 w-5" />
+        </button>
+      </PhoneHeaderActions>
+      <header className="border-b border-neutral-200 pb-5 phone:hidden dark:border-neutral-800">
         <h1 className="text-xl font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">MCP servers</h1>
         <p className="mt-1 text-sm text-neutral-500">
           Tools for every agent that works in this project, such as an issue tracker or a database. Agents get
@@ -213,7 +246,7 @@ function McpServersPage({ slug }: { slug: string }) {
         {servers.length === 0 ? (
           !problem && (
             <div className="rounded-xl border border-dashed border-neutral-300 px-6 py-10 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-              This project has no MCP servers yet. Add one below.
+              This project has no MCP servers yet.{phone ? " Add one with +." : " Add one below."}
             </div>
           )
         ) : (
@@ -253,13 +286,12 @@ function McpServersPage({ slug }: { slug: string }) {
         )}
       </section>
 
-      <AddServer
-        onAdd={async (server) => {
-          const result = await api.addMcpServer(slug, server);
-          setOutcome(server.name);
-          show(result);
-        }}
-      />
+      {!phone && addServer}
+      {phone && addSheetOpen && (
+        <PhoneSheet label="Add a server" onClose={() => setAddSheetOpen(false)}>
+          <div className="px-4">{addServer}</div>
+        </PhoneSheet>
+      )}
 
       {reviewing && (
         <ApproveServerDialog
@@ -325,20 +357,20 @@ function ServerRow({
   }
 
   return (
-    <li className="px-4 py-3.5">
+    <li className="px-4 py-3.5 phone:px-3.5">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <button
           type="button"
           disabled={invalid}
           aria-expanded={open}
           onClick={() => setOpen((current) => !current)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 flex-1 items-center gap-3 text-left phone:min-h-11 phone:basis-full"
         >
           <Plug className="h-4 w-4 shrink-0 text-neutral-400" />
           <span className="min-w-0">
             <span className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm font-medium text-neutral-950 dark:text-neutral-50">{name}</span>
-              <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${STATUS[status].className}`}>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium phone:text-xs ${STATUS[status].className}`}>
                 {STATUS[status].label}
               </span>
               {tools.length > 0 && (
@@ -356,7 +388,7 @@ function ServerRow({
           </span>
         </button>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 phone:w-full phone:flex-wrap phone:*:flex-1">
           {invalid && (
             <button type="button" onClick={onEdit} className={mainButton}>
               Edit mcp.yaml
@@ -395,7 +427,7 @@ function ServerRow({
         </div>
       </div>
 
-      <div className="ml-7 space-y-3 text-xs [&>*]:mt-2.5">
+      <div className="ml-7 space-y-3 text-xs phone:ml-0 phone:text-sm [&>*]:mt-2.5">
         {explainStatus(server) && !busy && (
           <p className="text-neutral-600 dark:text-neutral-400">{explainStatus(server)}</p>
         )}
@@ -418,7 +450,7 @@ function ServerRow({
                 setRemoving(false);
                 onRemove();
               }}
-              className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700"
+              className={`rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700 ${touchButton}`}
             >
               Remove
             </button>
@@ -488,7 +520,7 @@ function SecretField({ name, saved, busy, onSave }: SecretFieldProps) {
   };
   return (
     <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-2">
-      <label className="w-72 max-w-full space-y-1">
+      <label className="w-72 max-w-full space-y-1 phone:w-auto phone:min-w-0 phone:flex-1">
         <span className="block font-mono text-neutral-700 dark:text-neutral-300">{name}</span>
         <input
           type="password"
@@ -542,12 +574,15 @@ function AddServer({ onAdd }: { onAdd: (server: NewMcpServer) => Promise<void> }
       <h2 className="mb-3 text-sm font-semibold text-neutral-900 dark:text-neutral-100">Add a server</h2>
       <form
         onSubmit={(e) => void submit(e)}
-        className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-5 dark:border-neutral-800 dark:bg-neutral-900/40"
+        className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-5 phone:border-0 phone:bg-transparent phone:p-0 dark:border-neutral-800 dark:bg-neutral-900/40"
       >
-        <fieldset className="flex flex-wrap gap-4 text-xs text-neutral-700 dark:text-neutral-300">
+        <fieldset className="flex flex-wrap gap-4 text-xs text-neutral-700 phone:gap-0 dark:text-neutral-300">
           <legend className="sr-only">How Dusk reaches it</legend>
           {(["url", "command"] as const).map((option) => (
-            <label key={option} className="flex cursor-pointer items-center gap-2 select-none">
+            <label
+              key={option}
+              className={`flex cursor-pointer items-center gap-2 select-none phone:w-full ${touchCheck}`}
+            >
               <input
                 type="radio"
                 name="mcp-kind"
@@ -557,7 +592,7 @@ function AddServer({ onAdd }: { onAdd: (server: NewMcpServer) => Promise<void> }
                   setTarget("");
                   setPairs("");
                 }}
-                className="accent-neutral-900 dark:accent-neutral-200"
+                className={`accent-neutral-900 dark:accent-neutral-200 ${touchCheckbox}`}
               />
               {option === "url" ? "Connect to an address" : "Run a command on this computer"}
             </label>
@@ -605,7 +640,7 @@ function AddServer({ onAdd }: { onAdd: (server: NewMcpServer) => Promise<void> }
           />
         </label>
         <p
-          className={`text-xs ${exposed.length ? "text-amber-800 dark:text-amber-300" : "text-neutral-500 dark:text-neutral-400"}`}
+          className={`text-xs phone:text-[13px] ${exposed.length ? "text-amber-800 dark:text-amber-300" : "text-neutral-500 dark:text-neutral-400"}`}
         >
           {exposed.length > 0 && `${exposed.join(" and ")} looks like a secret, and this file is shared through git. `}
           Write a secret as <code className="font-mono">{"${NAME}"}</code>. Dusk then asks for its value and keeps it
@@ -616,7 +651,11 @@ function AddServer({ onAdd }: { onAdd: (server: NewMcpServer) => Promise<void> }
           <p className="text-xs text-neutral-500 dark:text-neutral-400">
             Nothing runs or connects until you approve it.
           </p>
-          <button type="submit" disabled={adding || !name.trim() || !target.trim()} className={mainButton}>
+          <button
+            type="submit"
+            disabled={adding || !name.trim() || !target.trim()}
+            className={`${mainButton} phone:w-full`}
+          >
             <Plus className="h-3.5 w-3.5" />
             {adding ? "Adding…" : "Add server"}
           </button>

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Copy, FileKey2, GitBranch, RefreshCw, RotateCw, Square } from "lucide-react";
-import { api, type RuntimeServiceRow } from "../../api";
 import { subscribeDuskCommands } from "../../keybindings";
-import { notStartedNotice } from "../../state/replaceExternal";
+import { useRuntimeActions } from "../../state/runtimeActions";
 import { useRuntimeWorkspace } from "../../state/runtimeWorkspace";
 import { panelHeader, panelIconButton, panelSelect, treeRow } from "./panelStyles";
 
@@ -25,8 +24,8 @@ interface RuntimePanelProps {
 /** Side panel content for Runtime mode: services, infrastructure and shared envs. */
 export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProps) {
   const runtime = useRuntimeWorkspace();
-  const { slug, status, selectedLog, setSelectedLog, busyKey, runAction, runReplacing, filter } =
-    runtime;
+  const { status, selectedLog, setSelectedLog, busyKey, filter } = runtime;
+  const actions = useRuntimeActions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [copiedEnv, setCopiedEnv] = useState<string | null>(null);
 
@@ -67,18 +66,6 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
       }
     });
   }, [focused, services, infra, cursor, selectedLog, setSelectedLog, onOpenLog]);
-
-  const switchWorktree = (svc: RuntimeServiceRow, worktree: string, group = false) =>
-    void runReplacing({
-      key: `switch:${svc.name}`,
-      command: "switch",
-      service: svc.name,
-      includeGroup: group,
-      run: async (replace) => {
-        const res = await api.runtimeSwitch(slug, svc.name, { worktree, include_group: group, replace });
-        return { status: res.status, notice: notStartedNotice(res.switched) };
-      },
-    });
 
   const copyEnvPath = (name: string, path: string) => {
     navigator.clipboard?.writeText(path).catch(() => {});
@@ -162,17 +149,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                       <button
                         type="button"
                         disabled={busyKey !== null}
-                        onClick={() =>
-                          void runReplacing({
-                            key: `restart:${svc.name}`,
-                            command: "restart",
-                            service: svc.name,
-                            run: async (replace) => {
-                              const res = await api.runtimeRestart(slug, svc.name, replace);
-                              return { status: res.status, notice: notStartedNotice([res.start]) };
-                            },
-                          })
-                        }
+                        onClick={() => actions.restart(svc.name)}
                         title={`Restart ${svc.name}`}
                         aria-label={`Restart ${svc.name}`}
                         className={rowButton}
@@ -182,9 +159,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                       <button
                         type="button"
                         disabled={busyKey !== null || svc.state === "DOWN"}
-                        onClick={() =>
-                          void runAction(`stop:${svc.name}`, () => api.runtimeStop(slug, svc.name))
-                        }
+                        onClick={() => actions.stop(svc.name)}
                         title={`Stop ${svc.name}`}
                         aria-label={`Stop ${svc.name}`}
                         className={rowButton}
@@ -210,7 +185,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                         <select
                           value={svc.worktree || worktrees[0].path}
                           disabled={busyKey !== null}
-                          onChange={(e) => switchWorktree(svc, e.target.value)}
+                          onChange={(e) => actions.switchWorktree(svc.name, e.target.value)}
                           aria-label={`Worktree for ${svc.name}`}
                           className={`${panelSelect} !py-0.5 font-mono text-[11px]`}
                         >
@@ -229,7 +204,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                         <button
                           type="button"
                           disabled={busyKey !== null}
-                          onClick={() => switchWorktree(svc, svc.worktree!, true)}
+                          onClick={() => actions.switchWorktree(svc.name, svc.worktree!, true)}
                           title={`Move the whole '${svc.switch_group}' group to this worktree`}
                           className="shrink-0 rounded px-1 py-0.5 font-mono text-[10px] text-neutral-500 transition hover:bg-neutral-200/80 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
                         >
@@ -281,7 +256,7 @@ export function RuntimePanel({ focused, showError, onOpenLog }: RuntimePanelProp
                 <button
                   type="button"
                   disabled={busyKey !== null}
-                  onClick={() => void runAction("init-env", () => api.runtimeEnvsInit(slug))}
+                  onClick={actions.createMissingEnvs}
                   className="rounded px-1.5 py-0.5 text-[10.5px] tracking-normal text-neutral-600 normal-case transition hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
                 >
                   Create missing

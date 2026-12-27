@@ -26,3 +26,23 @@ export const phoneMainButton =
 
 export const phoneButton =
   "inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-4 text-[15px] font-medium text-neutral-900 active:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:active:bg-neutral-800";
+
+/** A native choice list, with room at the left for an icon. */
+export const phoneSelect =
+  "h-12 w-full appearance-none truncate rounded-xl border border-neutral-200 bg-white pr-10 pl-10 text-base disabled:opacity-50 dark:border-neutral-800 dark:bg-neutral-950";
+
+export const phoneCard =
+  "block rounded-xl border border-neutral-200 bg-white px-3.5 py-3 dark:border-neutral-800 dark:bg-neutral-900";
+
+/** The bar with a screen's main buttons, above the tabs. */
+export const phoneFooterBar =
+  "flex shrink-0 gap-2 border-t border-neutral-200 bg-white px-3 py-2 dark:border-neutral-800 dark:bg-neutral-950";
+
+/** Make a desktop button, field or number large enough for a phone. The desktop does not change. */
+export const touchButton =
+  "phone:min-h-11 phone:justify-center phone:rounded-xl phone:px-4 phone:text-[15px]";
+export const touchField = "phone:min-h-12 phone:rounded-xl phone:px-3.5";
+export const touchCheck = "phone:min-h-11 phone:gap-3 phone:text-[15px]";
+export const touchCheckbox = "phone:h-5 phone:w-5 phone:shrink-0";
+export const touchStat =
+  "phone:rounded-xl phone:border phone:border-neutral-200 phone:px-3 phone:py-2.5 phone:dark:border-neutral-800";

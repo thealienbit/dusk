@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /** Windows narrower than this get the phone layout, such as an iPad app in Split View. */
 const PHONE_MAX_WIDTH = 767;
@@ -75,4 +75,26 @@ export function useVisibleArea(enabled: boolean): VisibleArea | null {
     };
   }, [enabled]);
   return area;
+}
+
+/**
+ * Makes a dialog fill the free part of a phone's screen. The browser places a dialog in the whole
+ * window, so the on-screen keyboard would cover its buttons.
+ */
+export function usePhoneDialogArea(): { top: number; height: number } | undefined {
+  const area = useVisibleArea(usePhoneLayout());
+  return area ? { top: area.top, height: area.height } : undefined;
+}
+
+/**
+ * Scrolls to a message on a phone, where the button that led to it can be a screen away. Goes on
+ * the element that shows the message.
+ */
+export function useShowMessage<T extends HTMLElement>(message: string | null) {
+  const ref = useRef<T | null>(null);
+  const phone = usePhoneLayout();
+  useEffect(() => {
+    if (phone && message) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [phone, message]);
+  return ref;
 }

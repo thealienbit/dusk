@@ -21,12 +21,15 @@ export interface TopBarSlots {
   actions: HTMLElement | null;
   /** The right end of the header on a phone, which has no top bar. */
   phoneHeader: HTMLElement | null;
+  /** The bar above the tabs on a phone. */
+  phoneFooter: HTMLElement | null;
 }
 
 export const TopBarSlotsContext = createContext<TopBarSlots>({
   location: null,
   actions: null,
   phoneHeader: null,
+  phoneFooter: null,
 });
 
 /** Renders a page's current location (file path, log name) into the shared top bar. */
@@ -45,6 +48,12 @@ export function TopBarActions({ children }: { children: ReactNode }) {
 export function PhoneHeaderActions({ children }: { children: ReactNode }) {
   const { phoneHeader } = useContext(TopBarSlotsContext);
   return phoneHeader ? createPortal(children, phoneHeader) : null;
+}
+
+/** Renders a page's main buttons into the bar above a phone's tabs, where they stay in reach. */
+export function PhoneFooterActions({ children }: { children: ReactNode }) {
+  const { phoneFooter } = useContext(TopBarSlotsContext);
+  return phoneFooter ? createPortal(children, phoneFooter) : null;
 }
 
 const iconButton =

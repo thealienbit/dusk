@@ -8,7 +8,9 @@ import {
   type SourceDetail,
   type WorktreeInfo,
 } from "../api";
+import { touchButton, touchCheck, touchCheckbox, touchField } from "../components/phone/styles";
 import { RepoPathPicker } from "../components/RepoPathPicker";
+import { useShowMessage } from "../state/phoneLayout";
 import { useProjectHistory } from "./ProjectLayout";
 
 function suggestNameFromPath(rawPath: string): string {
@@ -38,6 +40,7 @@ export function SourcesView() {
   const [picking, setPicking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const formErrorRef = useShowMessage<HTMLParagraphElement>(formError);
   const [removing, setRemoving] = useState<string | null>(null);
   const [branchDrafts, setBranchDrafts] = useState<Record<string, string>>({});
   const [savingBranch, setSavingBranch] = useState<string | null>(null);
@@ -189,8 +192,8 @@ export function SourcesView() {
     ]);
 
   return (
-    <div className="space-y-8">
-      <header className="border-b border-neutral-200 pb-5 dark:border-neutral-800">
+    <div className="space-y-8 phone:space-y-6">
+      <header className="border-b border-neutral-200 pb-5 phone:hidden dark:border-neutral-800">
         <h1 className="text-xl font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">
           Source Repositories
         </h1>
@@ -205,7 +208,7 @@ export function SourcesView() {
 
       {/* Current sources */}
       <section>
-        <div className="mb-3 flex items-baseline justify-between">
+        <div className="mb-3 flex items-baseline justify-between phone:hidden">
           <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
             Linked Repositories
           </h2>
@@ -225,7 +228,7 @@ export function SourcesView() {
               const worktrees = worktreesByRepo[name] || [];
               return (
                 <div key={name} className="px-4 py-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 phone:flex-col phone:flex-nowrap phone:items-stretch phone:gap-3">
                     <div className="flex min-w-0 flex-1 items-center gap-3">
                       <FolderGit2 className="h-4 w-4 shrink-0 text-neutral-400" />
                       <div className="min-w-0">
@@ -239,16 +242,18 @@ export function SourcesView() {
                             </span>
                           )}
                         </div>
-                        <div className="truncate font-mono text-xs text-neutral-500">
+                        <div className="truncate font-mono text-xs text-neutral-500 phone:[overflow-wrap:anywhere] phone:whitespace-normal">
                           {detail.path}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <div className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 dark:border-neutral-800 dark:bg-neutral-950">
+                    <div className="flex shrink-0 items-center gap-2 phone:flex-wrap">
+                      <div
+                        className={`inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 phone:basis-full dark:border-neutral-800 dark:bg-neutral-950 ${touchField}`}
+                      >
                         <GitBranch className="h-3.5 w-3.5 text-neutral-400" />
-                        <span className="font-mono text-[11px] text-neutral-400">
+                        <span className="font-mono text-[11px] text-neutral-400 phone:text-[15px]">
                           {detail.remote}/
                         </span>
                         <input
@@ -264,7 +269,7 @@ export function SourcesView() {
                             }
                           }}
                           aria-label={`Tracked branch for ${name}`}
-                          className="w-24 bg-transparent font-mono text-xs text-neutral-900 focus:outline-none dark:text-neutral-100"
+                          className="w-24 bg-transparent font-mono text-xs text-neutral-900 focus:outline-none phone:w-full phone:min-w-0 phone:flex-1 phone:self-stretch dark:text-neutral-100"
                         />
                       </div>
 
@@ -273,7 +278,7 @@ export function SourcesView() {
                           type="button"
                           onClick={() => void handleSaveBranch(name)}
                           disabled={savingBranch === name}
-                          className="rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950"
+                          className={`rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 phone:flex-1 dark:bg-solid dark:text-neutral-950 ${touchButton}`}
                         >
                           {savingBranch === name ? "Saving…" : "Save"}
                         </button>
@@ -290,7 +295,7 @@ export function SourcesView() {
                         onClick={() => void handleRemove(name)}
                         disabled={removing === name}
                         title={`Remove ${name}`}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400"
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs text-neutral-500 transition hover:border-rose-300 hover:text-rose-600 disabled:opacity-40 phone:flex-1 dark:border-neutral-800 dark:text-neutral-400 dark:hover:border-rose-900 dark:hover:text-rose-400 ${touchButton}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         {removing === name ? "Removing…" : "Remove"}
@@ -299,7 +304,7 @@ export function SourcesView() {
                   </div>
 
                   {worktrees.length > 1 && (
-                    <div className="mt-3 ml-7 space-y-1 border-l border-neutral-200 pl-3 dark:border-neutral-800">
+                    <div className="mt-3 ml-7 space-y-1 border-l border-neutral-200 pl-3 phone:hidden dark:border-neutral-800">
                       {worktrees.map((wt) => (
                         <div
                           key={wt.path}
@@ -335,11 +340,11 @@ export function SourcesView() {
         </h2>
         <form
           onSubmit={handleAdd}
-          className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-5 dark:border-neutral-800 dark:bg-neutral-900/40"
+          className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-5 phone:border-0 phone:bg-transparent phone:p-0 dark:border-neutral-800 dark:bg-neutral-900/40"
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
             <div className="sm:col-span-6">
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+              <label className="block text-xs font-medium text-neutral-700 phone:text-sm dark:text-neutral-300">
                 Local repository folder
               </label>
               <div className="mt-1.5">
@@ -362,7 +367,7 @@ export function SourcesView() {
             </div>
 
             <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+              <label className="block text-xs font-medium text-neutral-700 phone:text-sm dark:text-neutral-300">
                 Source name
               </label>
               <input
@@ -373,12 +378,12 @@ export function SourcesView() {
                   setRepoName(e.target.value);
                 }}
                 placeholder="my-service"
-                className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                className={`mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 ${touchField}`}
               />
             </div>
 
             <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+              <label className="block text-xs font-medium text-neutral-700 phone:text-sm dark:text-neutral-300">
                 Tracked branch
               </label>
               <input
@@ -386,18 +391,20 @@ export function SourcesView() {
                 value={repoBranch}
                 onChange={(e) => setRepoBranch(e.target.value)}
                 placeholder="main"
-                className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                className={`mt-1.5 w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 ${touchField}`}
               />
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 select-none dark:text-neutral-400">
+            <label
+              className={`flex cursor-pointer items-center gap-2 text-xs text-neutral-600 select-none dark:text-neutral-400 ${touchCheck}`}
+            >
               <input
                 type="checkbox"
                 checked={addArea}
                 onChange={(e) => setAddArea(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-700 dark:accent-neutral-100"
+                className={`h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900 dark:border-neutral-700 dark:accent-neutral-100 ${touchCheckbox}`}
               />
               <span>
                 Also add <code className="font-mono">systems/{repoName || "<name>"}/</code> area
@@ -407,7 +414,7 @@ export function SourcesView() {
             <button
               type="submit"
               disabled={submitting || !repoPath.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
+              className={`inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-40 phone:w-full dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover ${touchButton}`}
             >
               <Plus className="h-3.5 w-3.5" />
               {submitting ? "Adding…" : "Add Repository"}
@@ -415,7 +422,9 @@ export function SourcesView() {
           </div>
 
           {formError && (
-            <p className="text-xs text-rose-600 dark:text-rose-400">{formError}</p>
+            <p ref={formErrorRef} className="text-xs text-rose-600 phone:text-sm dark:text-rose-400">
+              {formError}
+            </p>
           )}
         </form>
       </section>

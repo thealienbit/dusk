@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { confirmLabel, type ReplaceQuestion } from "../state/replaceExternal";
+import { touchButton, touchCheck, touchCheckbox } from "./phone/styles";
 
 const VERB = { restart: "restart", switch: "switch worktree" } as const;
 
@@ -54,10 +55,10 @@ export function ReplaceExternalDialog({ question, onAnswer }: ReplaceExternalDia
       className="m-auto w-full max-w-xl rounded-xl border border-neutral-200 bg-white p-0 text-neutral-900 shadow-2xl backdrop:bg-black/55 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
     >
       <div className="border-b border-neutral-200 px-4 py-3 dark:border-neutral-800">
-        <h3 id="replace-external-title" className="text-sm font-semibold">
+        <h3 id="replace-external-title" className="text-sm font-semibold phone:text-base">
           Dusk didn't start {single ? "this process" : "these processes"}
         </h3>
-        <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+        <p className="mt-0.5 text-xs text-neutral-500 phone:text-sm dark:text-neutral-400">
           {subtitle}
         </p>
       </div>
@@ -65,7 +66,7 @@ export function ReplaceExternalDialog({ question, onAnswer }: ReplaceExternalDia
       <ul className="max-h-[50vh] space-y-3 overflow-y-auto px-4 py-3">
         {rows.map((row) => (
           <li key={row.service}>
-            <p className="text-xs">
+            <p className="text-xs phone:text-sm">
               {row.port ? (
                 <>
                   Port <span className="font-mono">{row.port}</span> is needed by{" "}
@@ -85,12 +86,12 @@ export function ReplaceExternalDialog({ question, onAnswer }: ReplaceExternalDia
               ))}
             </ul>
             {choosable && (
-              <label className="mt-1.5 flex w-fit cursor-pointer items-center gap-2 text-xs select-none">
+              <label className={`mt-1.5 flex w-fit cursor-pointer items-center gap-2 text-xs select-none ${touchCheck}`}>
                 <input
                   type="checkbox"
                   checked={agreed.has(row.service)}
                   onChange={() => toggle(row.service)}
-                  className="h-3.5 w-3.5 accent-rose-600"
+                  className={`h-3.5 w-3.5 accent-rose-600 ${touchCheckbox}`}
                 />
                 Stop {row.processes.length === 1 ? "it" : "them"} and start {row.service}
               </label>
@@ -104,14 +105,14 @@ export function ReplaceExternalDialog({ question, onAnswer }: ReplaceExternalDia
           type="button"
           ref={cancelRef}
           onClick={() => onAnswer(null)}
-          className="rounded-md border border-neutral-200 px-3 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-800"
+          className={`rounded-md border border-neutral-200 px-3 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-800 ${touchButton}`}
         >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirm}
-          className={`rounded-md px-3.5 py-1.5 text-xs font-medium ${
+          className={`rounded-md px-3.5 py-1.5 text-xs font-medium ${touchButton} ${
             agreed.size > 0 || !choosable
               ? "bg-rose-600 text-white hover:bg-rose-700"
               : "bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-solid dark:text-neutral-950"

@@ -21,7 +21,9 @@ import { PhoneBrowse } from "../components/phone/PhoneBrowse";
 import { PhoneHeader } from "../components/phone/PhoneHeader";
 import { PhoneMore } from "../components/phone/PhoneMore";
 import { PhonePicker } from "../components/phone/PhonePicker";
+import { PhoneRuntime } from "../components/phone/PhoneRuntime";
 import { PhoneTabBar } from "../components/phone/PhoneTabBar";
+import { phoneFooterBar } from "../components/phone/styles";
 import { CodePickers } from "../components/shell/CodePickers";
 import type { ProjectMode } from "../components/shell/ModeSwitch";
 import { PROJECT_PAGES } from "../components/shell/ProjectMenu";
@@ -114,6 +116,14 @@ export interface ProjectOutletContext {
   setActivePane: (pane: ActivePane) => void;
   /** Opens the agent panel with a prompt filled in, once there is an agent to take it. */
   askAgent: (text: string, toast: string) => void;
+  projectName: string;
+  /** For a page about one thing: shows that thing's name in the header of a phone. */
+  setPhoneTitle: (title: PhoneTitle | null) => void;
+}
+
+export interface PhoneTitle {
+  title: string;
+  subtitle?: string;
 }
 
 export function useProjectHistory(): ProjectOutletContext {
@@ -189,10 +199,17 @@ export function ProjectLayout() {
   const [locationSlot, setLocationSlot] = useState<HTMLElement | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
   const [phoneHeaderSlot, setPhoneHeaderSlot] = useState<HTMLElement | null>(null);
+  const [phoneFooterSlot, setPhoneFooterSlot] = useState<HTMLElement | null>(null);
   const topBarSlots = useMemo(
-    () => ({ location: locationSlot, actions: actionsSlot, phoneHeader: phoneHeaderSlot }),
-    [locationSlot, actionsSlot, phoneHeaderSlot]
+    () => ({
+      location: locationSlot,
+      actions: actionsSlot,
+      phoneHeader: phoneHeaderSlot,
+      phoneFooter: phoneFooterSlot,
+    }),
+    [locationSlot, actionsSlot, phoneHeaderSlot, phoneFooterSlot]
   );
+  const [pageTitle, setPageTitle] = useState<PhoneTitle | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -337,9 +354,12 @@ export function ProjectLayout() {
     return match ? match[1].split("/").map(decodeURIComponent).join("/") : null;
   }, [location.pathname]);
 
-  const isFullBleedMain = Boolean(activeDrawing) || isCodeView || isRuntimeView;
-
   const projectBase = `/projects/${encodeURIComponent(slug)}`;
+  // On a phone, the terminal of an autonomous agent fills its page
+  const isPhoneAgentPage = phone && location.pathname.startsWith(`${projectBase}/agents/`);
+  const isFullBleedMain =
+    Boolean(activeDrawing) || isCodeView || isRuntimeView || isPhoneAgentPage;
+
   const projectPage = PROJECT_PAGES.find((page) =>
     `${location.pathname}/`.startsWith(`${projectBase}/${page.path}/`)
   );
@@ -422,7 +442,10 @@ export function ProjectLayout() {
     isExternalEditor,
     onOpenFile: showCodePage,
   });
-  const runtime = useRuntimeWorkspaceState({ slug, enabled: mode === "runtime" });
+  const runtime = useRuntimeWorkspaceState({
+    slug,
+    enabled: mode === "runtime" || (phone && screen.view === "more"),
+  });
 
   // The side panel's width and collapsed state are kept on the server for every address
   // Dusk is opened on; this browser keeps a copy only to draw the first frame. A change made
@@ -1262,6 +1285,8 @@ export function ProjectLayout() {
       activePane,
       setActivePane,
       askAgent,
+      projectName,
+      setPhoneTitle: setPageTitle,
     }),
     [
       previousPage,
@@ -1271,6 +1296,7 @@ export function ProjectLayout() {
       sources,
       activePane,
       askAgent,
+      projectName,
     ]
   );
 
@@ -1439,6 +1465,10 @@ export function ProjectLayout() {
         onRequestDone={clearAgentRequest}
       />
     );
+  } else if (phone && screen.view === "browse" && screen.mode === "runtime") {
+    phoneContent = (
+      <PhoneRuntime projectName={projectName} onBack={goBack} onOpenLog={showRuntimePage} />
+    );
   } else if (phone && screen.view === "browse") {
     phoneContent = (
       <PhoneBrowse
@@ -1459,12 +1489,14 @@ export function ProjectLayout() {
         projectName={projectName}
         base={projectBase}
         sourceCount={sourceCount}
+        servicesUp={runtime.status?.services.filter((svc) => svc.state === "up").length ?? 0}
         onSwitchProject={() => dispatchDuskCommand({ type: "palette:open", kind: "projects" })}
       />
     );
   }
 
-  const phoneTitle = (): { title: string; subtitle?: string } => {
+  const phoneTitle = (): PhoneTitle => {
+    if (pageTitle) return pageTitle;
     if (activePagePath) {
       const { name, folder } = splitPath(activePagePath.replace(/\.md$/, ""));
       return { title: name, subtitle: folder };
@@ -1484,17 +1516,17 @@ export function ProjectLayout() {
       return { title: drawingName(activeDrawing), subtitle: splitPath(activeDrawing).folder };
     }
     if (isDiagramsView) return { title: "All drawings" };
-    if (isRuntimeView) return { title: runtime.selectedLog || "Log" };
-    return projectPage ? { title: projectPage.label } : { title: "Search", subtitle: projectName };
+    if (isRuntimeView) return { title: runtime.selectedLog || "Log", subtitle: "Runtime log" };
+    return { title: projectPage?.label ?? "Search", subtitle: projectName };
   };
 
   // Their room goes to what the user types in, the Start button, or, on a phone held sideways, to
-  // the terminal, code or drawing
+  // a terminal, code, a log or a drawing
   const isHeldSideways = visibleArea !== null && visibleArea.height < 450;
   const hidesPhoneTabs =
     visibleArea?.keyboardOpen ||
     projectPath === "agent/new" ||
-    (isHeldSideways && (projectPath === "agent/session" || isCodeView || activeDrawing !== null));
+    (isHeldSideways && (projectPath === "agent/session" || isFullBleedMain));
 
   const fillsMain = isFullBleedMain || phoneContent !== null;
 
@@ -1614,6 +1646,9 @@ export function ProjectLayout() {
               )}
             </div>
 
+            {phone && (
+              <div ref={setPhoneFooterSlot} className={`${phoneFooterBar} empty:hidden`} />
+            )}
             {phone && !hidesPhoneTabs && (
               <PhoneTabBar
                 current={screen.tab}
