@@ -10,6 +10,8 @@ export interface PromptKey {
 export interface PromptContext {
   text: string;
   handoffChars: string;
+  /** False on phones, where Enter adds a line and only the Send button sends. */
+  enterSends: boolean;
   /** Whether the agent's program asked for application cursor keys. */
   applicationCursorKeys: boolean;
 }
@@ -43,6 +45,7 @@ export function promptKeyAction(key: PromptKey, context: PromptContext): PromptA
     return empty ? { type: "handoff", data: "\t" } : { type: "ignore" };
   }
   if (key.key === "Enter" && !key.shiftKey && !key.altKey) {
+    if (!context.enterSends) return EDIT;
     // Never pass an empty Enter on: it could approve a permission prompt by accident
     return context.text.trim() ? { type: "submit" } : { type: "ignore" };
   }

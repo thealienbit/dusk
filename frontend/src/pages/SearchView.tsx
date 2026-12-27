@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, type SearchData } from "../api";
+import { PhoneSearch } from "../components/phone/PhoneSearch";
+import { usePhoneLayout } from "../state/phoneLayout";
 
 function pageHref(slug: string, path: string) {
   return `/projects/${encodeURIComponent(slug)}/page/${path
@@ -13,6 +15,7 @@ export function SearchView() {
   const { slug = "" } = useParams();
   const [params] = useSearchParams();
   const q = params.get("q") || "";
+  const phone = usePhoneLayout();
 
   const [data, setData] = useState<SearchData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +40,18 @@ export function SearchView() {
       active = false;
     };
   }, [slug, q]);
+
+  if (phone) {
+    return (
+      <PhoneSearch
+        key={q}
+        query={q}
+        data={data}
+        error={error}
+        hrefFor={(path) => pageHref(slug, path)}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">

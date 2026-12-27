@@ -1,8 +1,19 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LayoutGrid, PenTool, Plus } from "lucide-react";
+import { ChevronRight, LayoutGrid, PenTool, Plus } from "lucide-react";
 import { api, type TreeNode } from "../../api";
 import { diagramsHref, drawingName, drawingsIn } from "../../state/drawings";
+import { usePhoneLayout } from "../../state/phoneLayout";
+import { PhoneSheet } from "../phone/PhoneSheet";
+import {
+  phoneGroup,
+  phoneIconButton,
+  phoneInput,
+  phoneMainButton,
+  phoneRow,
+  phoneRowIcon,
+} from "../phone/styles";
+import { PhoneHeaderActions } from "../shell/TopBar";
 
 interface DiagramsPanelProps {
   slug: string;
@@ -16,6 +27,7 @@ interface DiagramsPanelProps {
 /** Diagrams mode's side panel: the project's drawings, and a way to start a new one. */
 export function DiagramsPanel({ slug, tree, activePath, filter, onCreated }: DiagramsPanelProps) {
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
   const drawings = useMemo(() => {
     const query = filter.trim().toLowerCase();
     return drawingsIn(tree).filter((path) => !query || path.toLowerCase().includes(query));
@@ -39,6 +51,65 @@ export function DiagramsPanel({ slug, tree, activePath, filter, onCreated }: Dia
       setError(err instanceof Error ? err.message : "Could not create the drawing");
     }
   };
+
+  const emptyText = filter.trim() ? "No drawing matches." : "No drawings yet.";
+
+  if (phone) {
+    return (
+      <>
+        <PhoneHeaderActions>
+          <button
+            type="button"
+            onClick={() => setCreating(true)}
+            aria-label="New drawing"
+            className={phoneIconButton}
+          >
+            <Plus className="h-5 w-5" />
+          </button>
+        </PhoneHeaderActions>
+        <div className="min-h-0 flex-1 overflow-y-auto pt-1.5 pb-6" aria-label="Drawings">
+          {drawings.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-neutral-500">{emptyText}</p>
+          ) : (
+            <div className={phoneGroup}>
+              {drawings.map((path) => (
+                <Link key={path} to={diagramsHref(slug, path)} className={phoneRow}>
+                  <PenTool className={phoneRowIcon} />
+                  <span className="min-w-0 flex-1 truncate">{drawingName(path)}</span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-neutral-400" />
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+        {creating && (
+          <PhoneSheet label="New drawing" onClose={() => setCreating(false)}>
+            <form onSubmit={create} className="space-y-3 px-3">
+              <input
+                autoFocus
+                type="text"
+                enterKeyHint="done"
+                autoCapitalize="off"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Drawing name"
+                aria-label="New drawing name"
+                className={phoneInput}
+              />
+              {error && <p className="px-1 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+              <button
+                type="submit"
+                disabled={!name.trim()}
+                className={`${phoneMainButton} h-12 w-full`}
+              >
+                Create drawing
+              </button>
+            </form>
+          </PhoneSheet>
+        )}
+      </>
+    );
+  }
 
   const row =
     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-neutral-200/60 dark:hover:bg-neutral-800";
@@ -83,7 +154,7 @@ export function DiagramsPanel({ slug, tree, activePath, filter, onCreated }: Dia
       </Link>
       {drawings.length === 0 && (
         <p className="px-2 py-2 text-xs text-neutral-400">
-          {filter.trim() ? "No drawing matches." : "No drawings yet."}
+          {emptyText}
         </p>
       )}
       {drawings.map((path) => (

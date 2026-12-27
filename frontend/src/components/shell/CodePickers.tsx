@@ -28,14 +28,14 @@ function PickerButton({
       aria-haspopup="dialog"
       aria-label={label}
       title={title}
-      className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2 text-xs text-neutral-800 transition hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-neutral-700 ${
+      className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-2 text-xs text-neutral-800 transition hover:border-neutral-300 phone:h-10 phone:rounded-xl phone:px-3 phone:text-[15px] dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-neutral-700 ${
         // A narrow window shortens the branch, never the repository
         kind === "repos" ? "shrink-0" : "min-w-20"
       }`}
     >
       {icon}
       {children}
-      <ChevronDown className="h-3 w-3 shrink-0 text-neutral-400" />
+      <ChevronDown className="h-3 w-3 shrink-0 text-neutral-400 phone:h-4 phone:w-4" />
     </button>
   );
 }
@@ -53,7 +53,7 @@ export function CodePickers() {
           title="Switch repository (Space g r)"
           icon={<FolderGit2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />}
         >
-          <span className="max-w-24 truncate lg:max-w-40 font-medium">{selectedRepo}</span>
+          <span className="max-w-24 truncate lg:max-w-40 phone:max-w-28 font-medium">{selectedRepo}</span>
         </PickerButton>
       )}
       {selectedWorktreeInfo && (
@@ -71,7 +71,7 @@ export function CodePickers() {
             )
           }
         >
-          <span className="max-w-32 truncate xl:max-w-56 font-mono text-[11px]">
+          <span className="max-w-32 truncate xl:max-w-56 font-mono text-[11px] phone:max-w-none phone:text-[13px]">
             {branchLabel(selectedWorktreeInfo)}
           </span>
         </PickerButton>

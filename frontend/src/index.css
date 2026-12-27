@@ -2,6 +2,9 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The phone layout, where rows and buttons need room for a finger */
+@custom-variant phone (&:where([data-phone] *));
+
 @theme {
   /* Filled buttons and selected items in the dark themes, with neutral-950 text on them */
   --color-solid: #f5f5f5;
@@ -11,6 +14,19 @@
 @layer base {
   html {
     color-scheme: light;
+  }
+
+  /* Indents of the file lists: each level, and where folders and files start */
+  :root {
+    --tree-step: 14px;
+    --tree-folder: 6px;
+    --tree-file: 24px;
+  }
+
+  [data-phone] {
+    --tree-step: 18px;
+    --tree-folder: 10px;
+    --tree-file: 38px;
   }
 
   /* Both dark themes redefine Tailwind's grey scale: text at the low numbers, surfaces at the
@@ -91,6 +107,31 @@
   .dark *::-webkit-scrollbar-thumb:hover {
     background-color: rgba(163, 163, 163, 0.42);
   }
+}
+
+/* iPhones zoom the page in when a field with smaller text gets focus */
+[data-phone] :is(input, select, textarea) {
+  font-size: 16px;
+}
+
+/* Pulling a list or the terminal down must not reload the page */
+html:has([data-phone]) {
+  overscroll-behavior: none;
+}
+
+/* A long path wraps and a wide table scrolls, so a docs page always fits a phone */
+[data-phone] .dusk-prose {
+  overflow-wrap: anywhere;
+}
+[data-phone] .dusk-prose table {
+  display: block;
+  overflow-x: auto;
+}
+[data-phone] .dusk-prose :is(th, td) {
+  min-width: 7.5rem;
+}
+[data-phone] .dusk-prose pre code {
+  overflow-wrap: normal;
 }
 
 /* Editorial prose styling for rendered vault Markdown */

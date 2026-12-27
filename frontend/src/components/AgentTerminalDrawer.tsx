@@ -8,42 +8,33 @@ import {
   useState,
 } from "react";
 import {
-  Bot,
   FileText,
   FolderGit2,
   GitBranch,
   History,
   Maximize2,
   Minimize2,
-  PenTool,
   Pencil,
   Play,
   Plus,
   RefreshCw,
-  Rocket,
   RotateCw,
-  ShieldCheck,
-  Sparkles,
   Terminal as TerminalIcon,
   Trash2,
   X,
 } from "lucide-react";
-import {
-  api,
-  type ProjectState,
-  type SavedAgentSession,
-  type SourceBranches,
-  type TerminalPreset,
-  type TerminalSessionInfo,
-  type WorktreeDefaultInfo,
-  type WorktreeInfo,
-} from "../api";
+import { api, type SavedAgentSession } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
-import { useSettings } from "../settings";
-import { agentProfile } from "../state/agentProfiles";
-import { designAgentPrompt, setupPrompt } from "../state/agentPrompts";
+import {
+  NEW_WORKTREE,
+  formatRelativeTime,
+  formatWorktreeOption,
+  useAgentSessions,
+} from "../state/agentSessions";
 import { appendToDraft } from "../state/promptRules";
 import { AgentIcon } from "./AgentIcon";
+import { agentQuickActions } from "./agentQuickActions";
+import { NewWorktreeFields } from "./NewWorktreeFields";
 import { PromptBox, type PromptBoxHandle, type TerminalConnection } from "./PromptBox";
 import type { XtermHandle } from "./XtermPane";
 
@@ -72,14 +63,8 @@ interface AgentTerminalDrawerProps {
 }
 
 const WIDTH_STORAGE_KEY = "dusk.terminal.width";
-const PRESET_STORAGE_KEY = "dusk.terminal.preset";
-/** Value of the worktree dropdown's "+ New worktree…" option. */
-const NEW_WORKTREE = "__new__";
 const DEFAULT_WIDTH = 560;
 const MIN_WIDTH = 380;
-
-/** Unsent prompts by session, kept here so closing the drawer does not lose them. */
-let savedDrafts: Readonly<Record<string, string>> = {};
 
 function clampWidth(width: number): number {
   const max = Math.max(MIN_WIDTH + 80, window.innerWidth - 320);
@@ -158,152 +143,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushAgentPanelState(true);
 });
 
-function loadStoredPreset(fallback = "agy"): string {
-  try {
-    return window.localStorage.getItem(PRESET_STORAGE_KEY) || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function formatWorktreeOption(wt: WorktreeInfo): string {
-  const branch = wt.branch || (wt.detached ? `detached @ ${wt.head || "?"}` : wt.name);
-  const tag = wt.is_main ? "main" : wt.name;
-  const running = wt.is_runtime_active ? " · running" : "";
-  return `${branch} (${tag})${running}`;
-}
-
-interface NewWorktree {
-  branch: string;
-  base: string;
-  /** Null until edited, so it keeps following the branch name. */
-  folder: string | null;
-}
-
-const EMPTY_WORKTREE: NewWorktree = { branch: "", base: "", folder: null };
-
-function defaultWorktreeFolder(repoPath: string, branch: string): string {
-  const repoFolder = repoPath.split("/").filter(Boolean).pop() || "repo";
-  return `../${repoFolder}-${branch.trim().replaceAll("/", "-")}`;
-}
-
-function NewWorktreeFields({
-  value,
-  repoPath,
-  branches,
-  onChange,
-  onSubmit,
-  onCancel,
-}: {
-  value: NewWorktree;
-  repoPath: string;
-  branches: SourceBranches | null;
-  onChange: (value: NewWorktree) => void;
-  onSubmit?: () => void;
-  onCancel?: () => void;
-}) {
-  const branch = value.branch.trim();
-  const exists =
-    branch !== "" &&
-    Boolean(
-      branches?.local.includes(branch) ||
-        branches?.remote.includes(`${branches.remote_name}/${branch}`)
-    );
-  const label = "w-16 shrink-0 text-[11px] text-neutral-500 dark:text-neutral-400";
-  const field =
-    "min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-2 py-1 font-mono text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-400 focus:outline-none disabled:opacity-60 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500";
-
-  return (
-    <div
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && onSubmit) {
-          e.preventDefault();
-          onSubmit();
-        } else if (e.key === "Escape" && onCancel) {
-          e.preventDefault();
-          onCancel();
-        }
-      }}
-      className="space-y-1.5 rounded-md border border-neutral-200 p-2 dark:border-neutral-800"
-    >
-      <label className="flex items-center gap-2">
-        <span className={label}>Branch</span>
-        <input
-          autoFocus
-          type="text"
-          value={value.branch}
-          onChange={(e) => onChange({ ...value, branch: e.target.value })}
-          placeholder="feat/login-fix"
-          spellCheck={false}
-          autoCapitalize="off"
-          className={field}
-        />
-      </label>
-      <label className="flex items-center gap-2">
-        <span className={label}>Start from</span>
-        {exists ? (
-          <span className="py-1 text-xs text-neutral-500 dark:text-neutral-400">
-            Branch exists, it will be checked out
-          </span>
-        ) : (
-          <select
-            value={value.base || branches?.default || ""}
-            onChange={(e) => onChange({ ...value, base: e.target.value })}
-            disabled={!branches}
-            className={field}
-          >
-            {branches && branches.local.length > 0 && (
-              <optgroup label="Local">
-                {branches.local.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {branches && branches.remote.length > 0 && (
-              <optgroup label="Remote (as of your last fetch)">
-                {branches.remote.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-        )}
-      </label>
-      <label className="flex items-center gap-2">
-        <span className={label}>Folder</span>
-        <input
-          type="text"
-          value={value.folder ?? (branch ? defaultWorktreeFolder(repoPath, branch) : "")}
-          onChange={(e) => onChange({ ...value, folder: e.target.value || null })}
-          placeholder={defaultWorktreeFolder(repoPath, "<branch>")}
-          title={`Relative to ${repoPath}`}
-          spellCheck={false}
-          autoCapitalize="off"
-          className={field}
-        />
-      </label>
-    </div>
-  );
-}
-
-function formatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay}d ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 export function AgentTerminalDrawer({
   slug,
   projectName,
@@ -317,29 +156,54 @@ export function AgentTerminalDrawer({
   request = null,
   onRequestDone,
 }: AgentTerminalDrawerProps) {
-  const { settings } = useSettings();
-  const defaultAgentPreset = settings.defaults.agent_preset || "agy";
-  const [presets, setPresets] = useState<TerminalPreset[]>([]);
-  const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
-  const [sessionsLoaded, setSessionsLoaded] = useState(false);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [selectedPreset, setSelectedPreset] = useState<string>(() =>
-    loadStoredPreset(defaultAgentPreset)
-  );
-  const [selectedRepo, setSelectedRepo] = useState<string>("");
-  const [selectedWorktree, setSelectedWorktree] = useState<string>("");
-  const [worktreesByRepo, setWorktreesByRepo] = useState<Record<string, WorktreeInfo[]>>({});
-  const [worktreeDefaults, setWorktreeDefaults] = useState<Record<string, WorktreeDefaultInfo>>({});
-  const [newWorktree, setNewWorktree] = useState<NewWorktree>(EMPTY_WORKTREE);
-  const [branches, setBranches] = useState<SourceBranches | null>(null);
-  const [sessionName, setSessionName] = useState("");
-  const [savedSessions, setSavedSessions] = useState<SavedAgentSession[]>([]);
+  const {
+    presets,
+    sessions,
+    sessionsLoaded,
+    activeId,
+    setActiveId,
+    activeSession,
+    promptProfile,
+    drafts,
+    updateDraft,
+    savedSessions,
+    refreshHistory,
+    error,
+    selectedPreset,
+    setSelectedPreset,
+    repoOptions,
+    selectedRepo,
+    setSelectedRepo,
+    activeRepoWorktrees,
+    refreshWorktrees,
+    selectedWorktree,
+    setSelectedWorktree,
+    canCreateWorktree,
+    creatingWorktree,
+    newWorktree,
+    setNewWorktree,
+    branches,
+    sessionName,
+    setSessionName,
+    canLaunch,
+    launching,
+    launchSelected,
+    resumeSavedSession,
+    deleteSavedSession,
+    renameSession,
+    closeSession,
+    restartSession,
+    handleExit,
+  } = useAgentSessions({
+    slug,
+    sources,
+    onSessionCountChange,
+    showsActive: true,
+    historyScope: "folder",
+  });
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabName, setEditingTabName] = useState("");
   const [launcherOpen, setLauncherOpen] = useState(false);
-  const [launching, setLaunching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
   const [width, setWidth] = useState<number>(
     () => cachedAgentPanelState()?.width ?? loadStoredWidth()
   );
@@ -347,7 +211,6 @@ export function AgentTerminalDrawer({
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<XtermHandle | null>(null);
   const promptRef = useRef<PromptBoxHandle | null>(null);
-  const [drafts, setDrafts] = useState(savedDrafts);
   // Sessions last used through the agent's own input instead of the prompt box
   const [agentInputIds, setAgentInputIds] = useState<ReadonlySet<string>>(new Set());
   const [connection, setConnection] = useState<TerminalConnection>("connecting");
@@ -355,147 +218,24 @@ export function AgentTerminalDrawer({
   const drawerRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement | null>(null);
 
-  const repoOptions = useMemo(() => {
-    const items = Object.entries(sources).map(([name, path]) => ({
-      value: name,
-      label: name,
-      hint: path,
-    }));
-    items.push({ value: "vault", label: "vault", hint: "Dusk docs vault" });
-    return items;
-  }, [sources]);
-
-  const refreshWorktrees = useCallback(() => {
-    if (!slug) return;
-    api
-      .projectWorktrees(slug)
-      .then((res) => {
-        setWorktreesByRepo(res.repos || {});
-        setWorktreeDefaults(res.defaults || {});
-      })
-      .catch(() => {
-        // ignore
-      });
-  }, [slug]);
-
   useEffect(() => {
+    if (!launcherOpen) return;
     refreshWorktrees();
-  }, [refreshWorktrees, sources]);
-
-  useEffect(() => {
-    if (launcherOpen) refreshWorktrees();
-  }, [launcherOpen, refreshWorktrees]);
-
-  useEffect(() => {
-    if (!selectedRepo || !repoOptions.some((o) => o.value === selectedRepo)) {
-      setSelectedRepo(repoOptions[0]?.value || "vault");
-    }
-  }, [repoOptions, selectedRepo]);
-
-  const activeRepoWorktrees = useMemo(
-    () => (selectedRepo && selectedRepo !== "vault" ? worktreesByRepo[selectedRepo] || [] : []),
-    [selectedRepo, worktreesByRepo]
-  );
-
-  useEffect(() => {
-    if (selectedRepo === "vault" || activeRepoWorktrees.length === 0) {
-      setSelectedWorktree("");
-      return;
-    }
-    const preferred =
-      worktreeDefaults[selectedRepo]?.path ||
-      activeRepoWorktrees.find((w) => w.is_default)?.path ||
-      activeRepoWorktrees[0].path;
-    if (selectedWorktree === NEW_WORKTREE) return;
-    if (!selectedWorktree || !activeRepoWorktrees.some((w) => w.path === selectedWorktree)) {
-      setSelectedWorktree(preferred);
-    }
-  }, [selectedRepo, activeRepoWorktrees, worktreeDefaults, selectedWorktree]);
-
-  const creatingWorktree = selectedWorktree === NEW_WORKTREE;
-  // Folders that aren't git repositories are listed without a commit.
-  const canCreateWorktree = activeRepoWorktrees.some((w) => w.head);
-  const canLaunch = !launching && (!creatingWorktree || newWorktree.branch.trim() !== "");
-
-  useEffect(() => {
-    setNewWorktree(EMPTY_WORKTREE);
-    setBranches(null);
-    if (!creatingWorktree || selectedRepo === "vault") return;
-    let active = true;
-    api
-      .sourceBranches(slug, selectedRepo)
-      .then((res) => {
-        if (active) setBranches(res);
-      })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [creatingWorktree, selectedRepo, slug]);
-
-  const resolvedLaunchCwd = useMemo(() => {
-    if (selectedRepo === "vault") return "vault";
-    if (selectedWorktree === NEW_WORKTREE) return undefined;
-    return selectedWorktree || selectedRepo || undefined;
-  }, [selectedRepo, selectedWorktree]);
-
-  const refreshHistory = useCallback(() => {
-    if (!slug || !resolvedLaunchCwd) {
-      setSavedSessions([]);
-      return;
-    }
-    api
-      .terminalHistory(slug, resolvedLaunchCwd)
-      .then((res) => setSavedSessions(res.sessions || []))
-      .catch(() => setSavedSessions([]));
-  }, [slug, resolvedLaunchCwd]);
-
-  useEffect(() => {
     refreshHistory();
-  }, [refreshHistory, sessions.length, launcherOpen]);
+  }, [launcherOpen, refreshWorktrees, refreshHistory]);
 
-  useEffect(() => {
-    onSessionCountChange?.(sessions.filter((s) => s.alive).length);
-  }, [sessions, onSessionCountChange]);
+  const launch = async (presetId: string) => {
+    if (await launchSelected(presetId)) setLauncherOpen(false);
+  };
 
-  useEffect(() => {
-    let active = true;
-    tabStateSlugRef.current = null;
-    setSessionsLoaded(false);
-    Promise.all([
-      api.terminalPresets(),
-      api.listTerminals(slug),
-      api
-        .projectState(slug)
-        .catch((): ProjectState => ({ mode: null, active_agent_session: null })),
-    ])
-      .then(([presetRes, listRes, projectState]) => {
-        if (!active) return;
-        setPresets(presetRes.presets);
-        const preferred = loadStoredPreset(defaultAgentPreset);
-        const found = presetRes.presets.find((p) => p.id === preferred && p.available);
-        const fallback = presetRes.presets.find((p) => p.available);
-        if (found) setSelectedPreset(found.id);
-        else if (fallback) setSelectedPreset(fallback.id);
+  const resume = async (record: SavedAgentSession) => {
+    if (await resumeSavedSession(record)) setLauncherOpen(false);
+  };
 
-        setSessions(listRes.sessions);
-        // Reopen the tab that was active, else the newest one
-        const remembered = projectState.active_agent_session;
-        const last = listRes.sessions[listRes.sessions.length - 1];
-        const match = remembered ? listRes.sessions.find((s) => s.record_id === remembered) : undefined;
-        setActiveId((match ?? last)?.id ?? null);
-        tabStateSlugRef.current = slug;
-        setSessionsLoaded(true);
-      })
-      .catch((err: Error) => {
-        if (active) setError(err.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [slug]);
+  const commitTabRename = (sessionId: string) => {
+    setEditingTabId(null);
+    void renameSession(sessionId, editingTabName);
+  };
 
   // Drag-to-resize on the left edge
   useEffect(() => {
@@ -523,36 +263,13 @@ export function AgentTerminalDrawer({
     saveAgentPanelState({ width });
   }, [width, dragging, maximized]);
 
-  // Remember the active tab for this project once its saved choice has been applied.
-  // Tabs are remembered by their saved session, since tab ids change when Dusk restarts.
-  const tabStateSlugRef = useRef<string | null>(null);
-  const activeRecord = sessions.find((s) => s.id === activeId)?.record_id ?? null;
-  useEffect(() => {
-    if (tabStateSlugRef.current !== slug) return;
-    api.saveProjectState(slug, { active_agent_session: activeRecord }).catch(() => {});
-  }, [slug, activeRecord]);
-
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeId, sessions.length]);
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeId) || null,
-    [sessions, activeId]
-  );
-  const promptProfile = useMemo(
-    () =>
-      activeSession?.alive ? agentProfile(activeSession.preset, activeSession.label) : null,
-    [activeSession?.alive, activeSession?.preset, activeSession?.label]
-  );
   const usesAgentInput = Boolean(activeId && agentInputIds.has(activeId));
 
   useEffect(() => setConnection("connecting"), [activeId, reconnects]);
-
-  const updateDraft = useCallback((sessionId: string, update: (draft: string) => string) => {
-    savedDrafts = { ...savedDrafts, [sessionId]: update(savedDrafts[sessionId] ?? "") };
-    setDrafts(savedDrafts);
-  }, []);
 
   const setUsesAgentInput = useCallback((sessionId: string, value: boolean) => {
     setAgentInputIds((prev) => {
@@ -562,215 +279,6 @@ export function AgentTerminalDrawer({
       else next.delete(sessionId);
       return next;
     });
-  }, []);
-
-  const launchTerminal = useCallback(
-    async (presetId: string, cwdOverride?: string, nameOverride?: string) => {
-      setLaunching(true);
-      setError(null);
-      try {
-        window.localStorage.setItem(PRESET_STORAGE_KEY, presetId);
-      } catch {
-        // ignore
-      }
-      const chosenName = (nameOverride !== undefined ? nameOverride : sessionName).trim();
-      try {
-        const res = await api.createTerminal(slug, {
-          preset: presetId,
-          cwd: cwdOverride || resolvedLaunchCwd || undefined,
-          name: chosenName || undefined,
-        });
-        setSessions((prev) =>
-          prev.some((s) => s.id === res.session.id)
-            ? prev.map((s) => (s.id === res.session.id ? res.session : s))
-            : [...prev, res.session]
-        );
-        setActiveId(res.session.id);
-        setSelectedPreset(presetId);
-        setSessionName("");
-        setLauncherOpen(false);
-        refreshHistory();
-      } catch (err) {
-        setError((err as Error).message);
-      } finally {
-        setLaunching(false);
-      }
-    },
-    [slug, resolvedLaunchCwd, sessionName, refreshHistory]
-  );
-
-  /** Launch in the selected folder, creating the new worktree first if one was asked for. */
-  const launchSelected = useCallback(
-    async (presetId: string) => {
-      if (!canLaunch) return;
-      if (!creatingWorktree) {
-        await launchTerminal(presetId, resolvedLaunchCwd);
-        return;
-      }
-      setLaunching(true);
-      setError(null);
-      let created: WorktreeInfo;
-      try {
-        const res = await api.createWorktree(slug, selectedRepo, {
-          branch: newWorktree.branch.trim(),
-          base: newWorktree.base || branches?.default || undefined,
-          folder: newWorktree.folder || undefined,
-        });
-        created = res.worktree;
-      } catch (err) {
-        setError((err as Error).message);
-        setLaunching(false);
-        return;
-      }
-      // Select it before launching, so a failed launch can be retried in the same worktree.
-      setWorktreesByRepo((prev) => ({
-        ...prev,
-        [selectedRepo]: [...(prev[selectedRepo] || []), created],
-      }));
-      setSelectedWorktree(created.path);
-      await launchTerminal(presetId, created.path);
-    },
-    [
-      canLaunch,
-      creatingWorktree,
-      launchTerminal,
-      resolvedLaunchCwd,
-      slug,
-      selectedRepo,
-      newWorktree,
-      branches,
-    ]
-  );
-
-  // A tab left open when Dusk last stopped resumes its conversation once it is selected,
-  // so a restart does not start every agent at once.
-  const resumingRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!activeSession?.dormant || !activeSession.record_id) return;
-    if (resumingRef.current === activeSession.id) return;
-    const dormantId = activeSession.id;
-    resumingRef.current = dormantId;
-    setError(null);
-    api
-      .createTerminal(slug, { resume_record_id: activeSession.record_id })
-      .then((res) => {
-        setSessions((prev) =>
-          prev
-            .filter((s) => s.id !== res.session.id)
-            .map((s) => (s.id === dormantId ? res.session : s))
-        );
-        setActiveId((current) => (current === dormantId ? res.session.id : current));
-      })
-      .catch((err: Error) => setError(err.message))
-      .finally(() => {
-        if (resumingRef.current === dormantId) resumingRef.current = null;
-      });
-  }, [slug, activeSession]);
-
-  const resumeSavedSession = useCallback(
-    async (record: SavedAgentSession) => {
-      if (record.active_terminal_id && sessions.some((s) => s.id === record.active_terminal_id)) {
-        setActiveId(record.active_terminal_id);
-        setLauncherOpen(false);
-        return;
-      }
-      setLaunching(true);
-      setError(null);
-      try {
-        const res = await api.createTerminal(slug, {
-          resume_record_id: record.id,
-        });
-        setSessions((prev) =>
-          prev.some((s) => s.id === res.session.id)
-            ? prev.map((s) => (s.id === res.session.id ? res.session : s))
-            : [...prev, res.session]
-        );
-        setActiveId(res.session.id);
-        setLauncherOpen(false);
-        refreshHistory();
-      } catch (err) {
-        setError((err as Error).message);
-      } finally {
-        setLaunching(false);
-      }
-    },
-    [slug, sessions, refreshHistory]
-  );
-
-  const handleDeleteSavedSession = useCallback(
-    async (recordId: string) => {
-      try {
-        await api.deleteTerminalHistory(slug, recordId);
-        setSavedSessions((prev) => prev.filter((r) => r.id !== recordId));
-      } catch {
-        // ignore
-      }
-    },
-    [slug]
-  );
-
-  const commitTabRename = useCallback(
-    async (sessionId: string) => {
-      const nextName = editingTabName.trim();
-      setEditingTabId(null);
-      try {
-        const res = await api.renameTerminal(slug, sessionId, nextName);
-        setSessions((prev) => prev.map((s) => (s.id === sessionId ? res.session : s)));
-        refreshHistory();
-      } catch {
-        // ignore
-      }
-    },
-    [slug, editingTabName, refreshHistory]
-  );
-
-  const closeSession = useCallback(
-    async (sessionId: string) => {
-      try {
-        await api.deleteTerminal(slug, sessionId);
-      } catch {
-        // ignore if already gone
-      }
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.id !== sessionId);
-        if (activeId === sessionId) {
-          setActiveId(next.length > 0 ? next[next.length - 1].id : null);
-        }
-        return next;
-      });
-    },
-    [slug, activeId]
-  );
-
-  const restartSession = useCallback(
-    async (session: TerminalSessionInfo) => {
-      await closeSession(session.id);
-      if (session.record_id) {
-        setLaunching(true);
-        setError(null);
-        try {
-          const res = await api.createTerminal(slug, {
-            resume_record_id: session.record_id,
-          });
-          setSessions((prev) => [...prev, res.session]);
-          setActiveId(res.session.id);
-          refreshHistory();
-          return;
-        } catch (err) {
-          setError((err as Error).message);
-        } finally {
-          setLaunching(false);
-        }
-      }
-      await launchTerminal(session.preset, session.cwd, session.name || "");
-    },
-    [closeSession, launchTerminal, slug, refreshHistory]
-  );
-
-  const handleExit = useCallback((sessionId: string, exitCode: number | null) => {
-    setSessions((prev) =>
-      prev.map((s) => (s.id === sessionId ? { ...s, alive: false, exit_code: exitCode } : s))
-    );
   }, []);
 
   /** Put text where the user writes to the agent: the prompt box if there is one. */
@@ -896,38 +404,7 @@ export function AgentTerminalDrawer({
   ]);
 
   const quickActions = useMemo(() => {
-    const actions = [
-      {
-        id: "setup",
-        label: "Setup Dusk",
-        icon: Rocket,
-        prompt: setupPrompt(slug, projectName),
-      },
-      {
-        id: "bootstrap",
-        label: "Bootstrap docs",
-        icon: Sparkles,
-        prompt: `Use Dusk MCP (select_project "${slug}") to inspect the source repository and bootstrap the initial systems/, reference/, and decisions/ docs for "${projectName}", then run audit().`,
-      },
-      {
-        id: "drift",
-        label: "Audit & close drift",
-        icon: ShieldCheck,
-        prompt: `Run refresh_queue() for project "${slug}" via Dusk MCP, inspect the tracked branch changes, update drifted pages and last_validated_commit, and verify audit() is clean.`,
-      },
-      {
-        id: "diagram",
-        label: "Generate diagram",
-        icon: PenTool,
-        prompt: `Use Dusk MCP diagram tools for project "${slug}" to build an Excalidraw architecture diagram, validate it with diagram_check(), and confirm it renders cleanly.`,
-      },
-      {
-        id: "design-agent",
-        label: "Design an agent",
-        icon: Bot,
-        prompt: designAgentPrompt(slug),
-      },
-    ];
+    const actions = agentQuickActions(slug, projectName);
     if (activePagePath && !activePagePath.endsWith(".excalidraw.md")) {
       actions.push({
         id: "page",
@@ -1025,11 +502,11 @@ export function AgentTerminalDrawer({
                           value={editingTabName}
                           onChange={(e) => setEditingTabName(e.target.value)}
                           onClick={(e) => e.stopPropagation()}
-                          onBlur={() => void commitTabRename(s.id)}
+                          onBlur={() => commitTabRename(s.id)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {
                               e.preventDefault();
-                              void commitTabRename(s.id);
+                              commitTabRename(s.id);
                             } else if (e.key === "Escape") {
                               e.preventDefault();
                               setEditingTabId(null);
@@ -1134,7 +611,7 @@ export function AgentTerminalDrawer({
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  void launchSelected(selectedPreset);
+                  void launch(selectedPreset);
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   setLauncherOpen(false);
@@ -1146,7 +623,7 @@ export function AgentTerminalDrawer({
             <button
               type="button"
               disabled={!canLaunch}
-              onClick={() => void launchSelected(selectedPreset)}
+              onClick={() => void launch(selectedPreset)}
               className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-solid dark:text-neutral-950 dark:hover:bg-solid-hover"
             >
               {launching ? "Starting…" : creatingWorktree ? "Create & launch" : "Launch"}
@@ -1222,7 +699,7 @@ export function AgentTerminalDrawer({
               repoPath={sources[selectedRepo] || ""}
               branches={branches}
               onChange={setNewWorktree}
-              onSubmit={() => void launchSelected(selectedPreset)}
+              onSubmit={() => void launch(selectedPreset)}
               onCancel={() => setLauncherOpen(false)}
             />
           )}
@@ -1247,7 +724,7 @@ export function AgentTerminalDrawer({
                       <button
                         type="button"
                         disabled={launching}
-                        onClick={() => void resumeSavedSession(rec)}
+                        onClick={() => void resume(rec)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         title={
                           rec.cli_session_id
@@ -1280,7 +757,7 @@ export function AgentTerminalDrawer({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleDeleteSavedSession(rec.id)}
+                        onClick={() => void deleteSavedSession(rec.id)}
                         title="Remove from saved history"
                         className="rounded p-1 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-100 hover:text-rose-600 hover:!opacity-100 dark:hover:bg-neutral-800 dark:hover:text-rose-400"
                       >
@@ -1480,7 +957,7 @@ export function AgentTerminalDrawer({
                         <button
                           type="button"
                           disabled={launching}
-                          onClick={() => void resumeSavedSession(rec)}
+                          onClick={() => void resume(rec)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           <Play className="h-3.5 w-3.5 shrink-0 text-neutral-400 group-hover:text-neutral-900 dark:group-hover:text-neutral-100" />
@@ -1501,7 +978,7 @@ export function AgentTerminalDrawer({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteSavedSession(rec.id)}
+                          onClick={() => void deleteSavedSession(rec.id)}
                           title="Remove from saved history"
                           className="rounded p-1 text-neutral-400 opacity-0 transition group-hover:opacity-70 hover:bg-neutral-100 hover:text-rose-600 hover:!opacity-100 dark:hover:bg-neutral-800 dark:hover:text-rose-400"
                         >
@@ -1523,7 +1000,7 @@ export function AgentTerminalDrawer({
                       key={preset.id}
                       type="button"
                       disabled={!preset.available || !canLaunch}
-                      onClick={() => void launchSelected(preset.id)}
+                      onClick={() => void launch(preset.id)}
                       className="flex items-center justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2 text-left transition hover:border-neutral-400 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-neutral-800 dark:bg-neutral-900/70 dark:hover:border-neutral-600 dark:hover:bg-neutral-900"
                     >
                       <div className="min-w-0">

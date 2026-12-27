@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { dispatchDuskCommand, matchTerminalEscapeKey } from "../keybindings";
 import { useSettings } from "../settings";
 import { TERMINAL_THEMES, oscColor } from "../state/terminalThemes";
+import { attachTouchScroll } from "../state/terminalTouch";
 import { useTheme } from "../theme";
 
 /** "unknown": the connection dropped before the server confirmed, so it may have been sent. */
@@ -29,6 +30,10 @@ interface XtermPaneProps {
   sessionId: string;
   /** Take keyboard focus once connected. */
   autoFocus?: boolean;
+  /** Whether focusing the terminal opens the on-screen keyboard. */
+  softKeyboard?: boolean;
+  /** Keeps the text of a small screen from growing past this size. */
+  maxFontSize?: number;
   onConnectionChange?: (connected: boolean) => void;
   onExit?: (exitCode: number | null) => void;
   onReady?: (handle: XtermHandle | null) => void;
@@ -38,6 +43,8 @@ export function XtermPane({
   slug,
   sessionId,
   autoFocus = true,
+  softKeyboard = true,
+  maxFontSize,
   onConnectionChange,
   onExit,
   onReady,
@@ -45,7 +52,7 @@ export function XtermPane({
   const { settings } = useSettings();
   const { themeName } = useTheme();
   const fontFamily = settings.editor.terminal_font_family;
-  const fontSize = settings.editor.terminal_font_size;
+  const fontSize = Math.min(settings.editor.terminal_font_size || 13, maxFontSize ?? Infinity);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -71,7 +78,7 @@ export function XtermPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: fontSizeRef.current || 13,
+      fontSize: fontSizeRef.current,
       lineHeight: 1.35,
       fontWeight: "400",
       fontWeightBold: "600",
@@ -94,6 +101,7 @@ export function XtermPane({
     term.loadAddon(linksAddon);
     term.open(container);
     termRef.current = term;
+    const detachTouchScroll = attachTouchScroll(container, term);
 
     // Allow Cmd/Ctrl+J and Alt+h/l/z/n/1..9 escape-hatch shortcuts to control Dusk
     // panes & tabs cleanly while keeping Ctrl+b, Esc, and all other CLI keys untouched.
@@ -271,6 +279,7 @@ export function XtermPane({
       window.clearTimeout(initTimer);
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      detachTouchScroll();
       fitFnRef.current = null;
       onReadyRef.current?.(null);
       dataDisposable.dispose();
@@ -290,6 +299,11 @@ export function XtermPane({
   }, [slug, sessionId]);
 
   useEffect(() => {
+    const input = termRef.current?.textarea;
+    if (input) input.inputMode = softKeyboard ? "text" : "none";
+  }, [slug, sessionId, softKeyboard]);
+
+  useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = TERMINAL_THEMES[themeName];
     }
@@ -299,7 +313,7 @@ export function XtermPane({
     const term = termRef.current;
     if (!term) return;
     if (fontFamily) term.options.fontFamily = fontFamily;
-    if (fontSize) term.options.fontSize = fontSize;
+    term.options.fontSize = fontSize;
     fitFnRef.current?.();
   }, [fontFamily, fontSize]);
 
@@ -307,7 +321,7 @@ export function XtermPane({
     <div
       ref={containerRef}
       onMouseDown={() => termRef.current?.focus()}
-      className="h-full w-full overflow-hidden bg-white px-2 py-2 dark:bg-neutral-950"
+      className="h-full w-full touch-pinch-zoom overflow-hidden bg-white px-2 py-2 dark:bg-neutral-950"
     />
   );
 }

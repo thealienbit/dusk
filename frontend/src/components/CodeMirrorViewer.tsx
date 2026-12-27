@@ -20,7 +20,7 @@ import {
 } from "@codemirror/language";
 import { defaultKeymap } from "@codemirror/commands";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { MergeView, unifiedMergeView } from "@codemirror/merge";
+import { MergeView, getChunks, unifiedMergeView } from "@codemirror/merge";
 import { tags as t } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
 import { python } from "@codemirror/lang-python";
@@ -62,6 +62,8 @@ interface CodeMirrorViewerProps {
   lineChanges?: FileLineChanges | null;
   sideBySide?: boolean;
   wordWrap?: boolean;
+  /** For small screens: narrower gutters, and text no larger than fits about 45 characters. */
+  compact?: boolean;
   onReady?: (handle: CodeViewerHandle | null) => void;
 }
 
@@ -303,6 +305,18 @@ export function buildBaseTheme(theme: "light" | "dark", fontFamily: string, font
   );
 }
 
+const COMPACT_FONT_SIZE = 12;
+/**
+ * With the default limit of 500, a large file with many changes is shown as deleted and added again.
+ * The timeout, in milliseconds, keeps a slow device responsive.
+ */
+const DIFF_CONFIG = { scanLimit: 5000, timeout: 1000 };
+const COMPACT_THEME = EditorView.theme({
+  ".cm-line": { padding: "0 10px 0 6px" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 8px", minWidth: "0" },
+  ".cm-collapsedLines": { fontSize: "13px", padding: "10px 12px" },
+});
+
 class GitBarMarker extends GutterMarker {
   readonly cls: string;
   readonly title: string;
@@ -415,11 +429,13 @@ export function CodeMirrorViewer({
   lineChanges,
   sideBySide = true,
   wordWrap = false,
+  compact = false,
   onReady,
 }: CodeMirrorViewerProps) {
   const { settings } = useSettings();
   const fontFamily = settings.editor.terminal_font_family;
-  const fontSize = settings.editor.terminal_font_size;
+  const savedFontSize = settings.editor.terminal_font_size;
+  const fontSize = compact ? Math.min(savedFontSize || 13, COMPACT_FONT_SIZE) : savedFontSize;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onReadyRef = useRef(onReady);
@@ -440,8 +456,11 @@ export function CodeMirrorViewer({
       keymap.of([...searchKeymap, ...foldKeymap, ...defaultKeymap]),
       getLanguageExtension(language, filePath),
       syntaxHighlighting(theme === "dark" ? DARK_HIGHLIGHT : LIGHT_HIGHLIGHT),
+      compact ? COMPACT_THEME : [], // the first theme wins
       buildBaseTheme(theme, fontFamily, fontSize),
     ];
+    // Folding needs a precise pointer, and its gutter takes room from the code
+    const folding = compact ? [] : foldGutter();
 
     if (wordWrap) {
       baseExtensions.push(EditorView.lineWrapping);
@@ -452,12 +471,13 @@ export function CodeMirrorViewer({
     let hunkCursor = -1;
 
     if (mode === "diff" && sideBySide) {
-      const sideExts: Extension[] = [lineNumbers(), foldGutter(), ...baseExtensions];
+      const sideExts: Extension[] = [lineNumbers(), folding, ...baseExtensions];
       mergeView = new MergeView({
         a: { doc: original, extensions: sideExts },
         b: { doc: modified, extensions: sideExts },
         parent,
         collapseUnchanged: { margin: 3, minSize: 4 },
+        diffConfig: DIFF_CONFIG,
         highlightChanges: true,
         gutter: true,
       });
@@ -499,7 +519,7 @@ export function CodeMirrorViewer({
         doc: modified,
         extensions: [
           lineNumbers(),
-          foldGutter(),
+          folding,
           ...baseExtensions,
           unifiedMergeView({
             original,
@@ -507,6 +527,7 @@ export function CodeMirrorViewer({
             gutter: true,
             mergeControls: false,
             collapseUnchanged: { margin: 3, minSize: 4 },
+            diffConfig: DIFF_CONFIG,
           }),
         ],
         parent,
@@ -535,8 +556,19 @@ export function CodeMirrorViewer({
             });
           }
         },
-        goToDiff: () => {
-          // Unified diff scrolling handled cleanly via j/k/Ctrl+d/u
+        goToDiff: (dir) => {
+          const chunks = singleView && getChunks(singleView.state)?.chunks;
+          if (!singleView || !chunks || chunks.length === 0) return;
+          const total = chunks.length;
+          hunkCursor =
+            dir === "next"
+              ? (hunkCursor + 1) % total
+              : (hunkCursor - 1 + total) % total;
+          // Lines deleted at the end of the file start past the last character
+          const from = Math.min(chunks[hunkCursor].fromB, singleView.state.doc.length);
+          singleView.dispatch({
+            effects: EditorView.scrollIntoView(from, { y: "center" }),
+          });
         },
       });
     } else {
@@ -546,7 +578,7 @@ export function CodeMirrorViewer({
       );
       singleView = new EditorView({
         doc: code,
-        extensions: [lineNumbers(), ...gitExts, foldGutter(), ...baseExtensions],
+        extensions: [lineNumbers(), ...gitExts, folding, ...baseExtensions],
         parent,
       });
 
@@ -605,6 +637,7 @@ export function CodeMirrorViewer({
     lineChanges,
     sideBySide,
     wordWrap,
+    compact,
     fontFamily,
     fontSize,
   ]);

@@ -16,6 +16,13 @@ const OPEN_DELAY_MS = 80;
 // Long enough to cross the gap between the icon and the panel.
 const CLOSE_DELAY_MS = 180;
 
+/** The page's frontmatter as text, without the empty fields. */
+export function pageMetadata(page: PageData): [key: string, value: string][] {
+  return Object.entries(page.frontmatter || {})
+    .filter(([, v]) => v !== "" && v !== null && !(Array.isArray(v) && v.length === 0))
+    .map(([key, v]) => [key, Array.isArray(v) ? v.join(", ") : String(v)]);
+}
+
 interface PageInfoProps {
   page: PageData;
   hrefFor: (path: string) => string;
@@ -84,9 +91,7 @@ export function PageInfo({ page, hrefFor }: PageInfoProps) {
     };
   }, [open, close]);
 
-  const metadata = Object.entries(page.frontmatter || {}).filter(
-    ([, v]) => v !== "" && v !== null && !(Array.isArray(v) && v.length === 0)
-  );
+  const metadata = pageMetadata(page);
   const unresolved = page.unresolved_links.length;
   const label = unresolved > 0 ? `Page info, ${unresolved} unresolved links` : "Page info";
 
@@ -151,7 +156,7 @@ export function PageInfo({ page, hrefFor }: PageInfoProps) {
                   <div key={key} className="contents">
                     <dt className="text-neutral-500 dark:text-neutral-400">{key}</dt>
                     <dd className="font-mono text-[11px] leading-4 break-words text-neutral-800 dark:text-neutral-200">
-                      {Array.isArray(value) ? value.join(", ") : String(value)}
+                      {value}
                     </dd>
                   </div>
                 ))}

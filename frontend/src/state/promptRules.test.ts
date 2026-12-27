@@ -4,7 +4,7 @@ import { appendToDraft, promptKeyAction, promptToSubmit, type PromptKey } from "
 function press(key: string, text = "", mods: Partial<PromptKey> = {}, applicationCursorKeys = false) {
   return promptKeyAction(
     { key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, ...mods },
-    { text, handoffChars: "/?!", applicationCursorKeys }
+    { text, handoffChars: "/?!", enterSends: true, applicationCursorKeys }
   );
 }
 
@@ -35,6 +35,18 @@ describe("promptKeyAction", () => {
     expect(press("Enter", "hello", { shiftKey: true })).toEqual(EDIT);
     expect(press("Enter")).toEqual({ type: "ignore" });
     expect(press("Enter", " \n ")).toEqual({ type: "ignore" });
+  });
+
+  it("adds a line with Enter on a phone", () => {
+    const enter = { key: "Enter", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    for (const text of ["hello", ""]) {
+      expect(
+        promptKeyAction(
+          { ...enter, isComposing: false },
+          { text, handoffChars: "", enterSends: false, applicationCursorKeys: false }
+        )
+      ).toEqual(EDIT);
+    }
   });
 
   it("sends Esc and Shift+Tab without leaving the box", () => {

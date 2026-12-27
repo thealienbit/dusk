@@ -1,15 +1,30 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Check, Columns2, Copy, FileCode2, FolderGit2, RotateCw, Rows2, WrapText } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Columns2,
+  Copy,
+  FileCode2,
+  FolderGit2,
+  RotateCw,
+  Rows2,
+  WrapText,
+} from "lucide-react";
 import { api, type RepoDiffData, type RepoFileData, type TerminalSessionInfo } from "../api";
 import type { CodeViewerHandle } from "../components/CodeMirrorViewer";
 import { EditorError } from "../components/EditorError";
 import type { XtermHandle } from "../components/XtermPane";
 import { statusBadge } from "../components/panels/CodePanel";
-import { TopBarActions, TopBarLocation } from "../components/shell/TopBar";
+import { PhoneAskButton } from "../components/phone/PhoneAskButton";
+import { PhoneSegments } from "../components/phone/PhoneSegments";
+import { phoneButton, phoneIconButton } from "../components/phone/styles";
+import { PhoneHeaderActions, TopBarActions, TopBarLocation } from "../components/shell/TopBar";
 import { subscribeDuskCommands } from "../keybindings";
 import { useSettings } from "../settings";
-import { useCodeWorkspace } from "../state/codeWorkspace";
+import { useCodeWorkspace, type CodeViewMode } from "../state/codeWorkspace";
+import { usePhoneLayout } from "../state/phoneLayout";
 import { useTheme } from "../theme";
 import { useProjectHistory } from "./ProjectLayout";
 
@@ -32,6 +47,7 @@ export function SourceCodeView() {
   const { slug = "" } = useParams();
   const { settings, loading: settingsLoading } = useSettings();
   const code = useCodeWorkspace();
+  const phone = usePhoneLayout();
 
   if (code.repoNames.length === 0) {
     return (
@@ -54,6 +70,7 @@ export function SourceCodeView() {
   }
 
   if (settingsLoading || !code.ready) return <Notice>Loading…</Notice>;
+  if (phone) return <FileView slug={slug} />;
   switch (settings.editor.code_editor) {
     case "neovim":
       return <NeovimView slug={slug} />;
@@ -235,6 +252,7 @@ function NeovimView({ slug }: { slug: string }) {
 /** Read-only file and diff viewer. */
 function FileView({ slug }: { slug: string }) {
   const { theme } = useTheme();
+  const phone = usePhoneLayout();
   const { activePane } = useProjectHistory();
   const {
     selectedRepo,
@@ -249,8 +267,10 @@ function FileView({ slug }: { slug: string }) {
     repoTick,
   } = useCodeWorkspace();
 
-  const [sideBySide, setSideBySide] = useState(true);
-  const [wordWrap, setWordWrap] = useState(false);
+  const [splitDiff, setSplitDiff] = useState(true);
+  const sideBySide = splitDiff && !phone;
+  // Scrolling every long line sideways is tiresome on a phone
+  const [wordWrap, setWordWrap] = useState(phone);
   const [fileData, setFileData] = useState<RepoFileData | null>(null);
   const [diffData, setDiffData] = useState<RepoDiffData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -297,7 +317,7 @@ function FileView({ slug }: { slug: string }) {
   useEffect(
     () =>
       subscribeDuskCommands((cmd) => {
-        if (cmd.type === "code:toggle-diff-layout") setSideBySide((s) => !s);
+        if (cmd.type === "code:toggle-diff-layout") setSplitDiff((s) => !s);
         else if (cmd.type === "code:diff-nav") viewerRef.current?.goToDiff(cmd.dir);
         else if (activePane !== "main") return;
         else if (cmd.type === "scroll:lines") viewerRef.current?.scrollLines(cmd.delta);
@@ -311,6 +331,7 @@ function FileView({ slug }: { slug: string }) {
   );
 
   if (!activePath) {
+    if (phone) return <Notice>No file open. Go back to choose one.</Notice>;
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
         <CodeLocation />
@@ -333,11 +354,15 @@ function FileView({ slug }: { slug: string }) {
   const data = isDiff ? diffData : fileData;
   const language = data?.language || "plaintext";
   const lines = isDiff ? undefined : fileData?.line_changes;
+  const hasLineChanges = Boolean(
+    lines && lines.added.length + lines.modified.length + lines.deleted.length > 0
+  );
+  const canDiff = Boolean(changesData?.is_git_repo && (activeChange || isDiff));
 
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
+  const topBar = (
+    <>
       <CodeLocation>
-        {lines && lines.added.length + lines.modified.length + lines.deleted.length > 0 && (
+        {lines && hasLineChanges && (
           <span
             title={`Changed lines vs ${lines.base_label || diffBase}`}
             className="hidden shrink-0 space-x-1 font-mono text-[10.5px] lg:inline"
@@ -357,7 +382,7 @@ function FileView({ slug }: { slug: string }) {
 
       <TopBarActions>
         <span className="hidden text-[11px] text-neutral-400 xl:inline">{language} · read-only</span>
-        {changesData?.is_git_repo && (activeChange || isDiff) && (
+        {canDiff && (
           <div className="inline-flex h-6 items-center rounded-md bg-neutral-200/70 p-0.5 text-[11px] dark:bg-neutral-900">
             {(["code", "diff"] as const).map((id) => (
               <button
@@ -379,7 +404,7 @@ function FileView({ slug }: { slug: string }) {
         {isDiff && (
           <button
             type="button"
-            onClick={() => setSideBySide((s) => !s)}
+            onClick={() => setSplitDiff((s) => !s)}
             title={sideBySide ? "Switch to inline diff" : "Switch to split diff"}
             className={barButton}
           >
@@ -400,6 +425,41 @@ function FileView({ slug }: { slug: string }) {
           <WrapText className="h-3.5 w-3.5" />
         </button>
       </TopBarActions>
+    </>
+  );
+
+  const phoneBar = (
+    <>
+      <PhoneHeaderActions>
+        <button
+          type="button"
+          onClick={() => setWordWrap((w) => !w)}
+          aria-label="Word wrap"
+          aria-pressed={wordWrap}
+          className={`${phoneIconButton} ${wordWrap ? "bg-neutral-200/70 dark:bg-neutral-800" : ""}`}
+        >
+          <WrapText className="h-5 w-5" />
+        </button>
+      </PhoneHeaderActions>
+      {canDiff && (
+        <div className="flex shrink-0 border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
+          <PhoneSegments<CodeViewMode>
+            label="Show"
+            options={[
+              { id: "code", label: "File" },
+              { id: "diff", label: "Diff" },
+            ]}
+            value={viewMode}
+            onChange={setViewMode}
+          />
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-neutral-950">
+      {phone ? phoneBar : topBar}
 
       {error ? (
         <div className="m-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
@@ -424,11 +484,38 @@ function FileView({ slug }: { slug: string }) {
               lineChanges={fileData?.line_changes}
               sideBySide={sideBySide}
               wordWrap={wordWrap}
+              compact={phone}
               onReady={(handle) => {
                 viewerRef.current = handle;
               }}
             />
           </Suspense>
+        </div>
+      )}
+
+      {phone && (
+        <div className="flex shrink-0 gap-2 border-t border-neutral-200 px-3 py-2 dark:border-neutral-800">
+          {(isDiff || hasLineChanges) && (
+            <>
+              <button
+                type="button"
+                onClick={() => viewerRef.current?.goToDiff("prev")}
+                aria-label="Previous change"
+                className={`${phoneButton} w-12 px-0`}
+              >
+                <ArrowUp className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => viewerRef.current?.goToDiff("next")}
+                aria-label="Next change"
+                className={`${phoneButton} w-12 px-0`}
+              >
+                <ArrowDown className="h-5 w-5" />
+              </button>
+            </>
+          )}
+          <PhoneAskButton path={activePath} label="Ask agent about this file" wide />
         </div>
       )}
     </div>

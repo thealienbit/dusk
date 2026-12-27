@@ -3,9 +3,12 @@ import { Navigate, useParams } from "react-router-dom";
 import { ApiError, type PageData } from "../api";
 import { MarkdownView } from "../components/MarkdownView";
 import { PageInfo } from "../components/PageInfo";
-import { TopBarLocation } from "../components/shell/TopBar";
+import { PhoneAskButton } from "../components/phone/PhoneAskButton";
+import { PhonePageInfo } from "../components/phone/PhonePageInfo";
+import { PhoneHeaderActions, TopBarLocation } from "../components/shell/TopBar";
 import { diagramsHref, isDrawingPath } from "../state/drawings";
 import { pageCache } from "../state/pageCache";
+import { usePhoneLayout } from "../state/phoneLayout";
 import { useProjectHistory } from "./ProjectLayout";
 
 function pageHref(slug: string, path: string) {
@@ -25,6 +28,7 @@ export function PageView() {
 
 function DocPage({ slug, path }: { slug: string; path: string }) {
   const { refreshTick } = useProjectHistory();
+  const phone = usePhoneLayout();
 
   const [page, setPage] = useState<PageData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,11 +69,19 @@ function DocPage({ slug, path }: { slug: string; path: string }) {
     return <p className="text-sm text-neutral-400">Loading…</p>;
   }
 
+  const hrefFor = (target: string) => pageHref(slug, target);
   return (
     <>
-      <TopBarLocation>
-        <PageInfo key={page.path} page={page} hrefFor={(target) => pageHref(slug, target)} />
-      </TopBarLocation>
+      {phone ? (
+        <PhoneHeaderActions>
+          <PhoneAskButton path={page.path} label="Ask agent about this page" />
+          <PhonePageInfo key={page.path} page={page} hrefFor={hrefFor} />
+        </PhoneHeaderActions>
+      ) : (
+        <TopBarLocation>
+          <PageInfo key={page.path} page={page} hrefFor={hrefFor} />
+        </TopBarLocation>
+      )}
       <article className="mx-auto max-w-[800px] min-w-0">
         <MarkdownView slug={slug} content={page.content || ""} linkMap={page.link_map || {}} />
       </article>

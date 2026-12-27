@@ -19,9 +19,15 @@ import { ProjectMenu } from "./ProjectMenu";
 export interface TopBarSlots {
   location: HTMLElement | null;
   actions: HTMLElement | null;
+  /** The right end of the header on a phone, which has no top bar. */
+  phoneHeader: HTMLElement | null;
 }
 
-export const TopBarSlotsContext = createContext<TopBarSlots>({ location: null, actions: null });
+export const TopBarSlotsContext = createContext<TopBarSlots>({
+  location: null,
+  actions: null,
+  phoneHeader: null,
+});
 
 /** Renders a page's current location (file path, log name) into the shared top bar. */
 export function TopBarLocation({ children }: { children: ReactNode }) {
@@ -33,6 +39,12 @@ export function TopBarLocation({ children }: { children: ReactNode }) {
 export function TopBarActions({ children }: { children: ReactNode }) {
   const { actions } = useContext(TopBarSlotsContext);
   return actions ? createPortal(children, actions) : null;
+}
+
+/** Renders a page's or list's own buttons into the header of a phone screen. */
+export function PhoneHeaderActions({ children }: { children: ReactNode }) {
+  const { phoneHeader } = useContext(TopBarSlotsContext);
+  return phoneHeader ? createPortal(children, phoneHeader) : null;
 }
 
 const iconButton =

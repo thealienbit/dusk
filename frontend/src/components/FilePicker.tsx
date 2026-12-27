@@ -5,11 +5,13 @@ interface FilePickerProps {
   files: string[];
   selected: number;
   loading: boolean;
+  /** Rows large enough to tap. */
+  large?: boolean;
   onSelect: (path: string) => void;
 }
 
 /** Files matching the "@" being typed. The prompt box keeps focus and handles the keys. */
-export function FilePicker({ files, selected, loading, onSelect }: FilePickerProps) {
+export function FilePicker({ files, selected, loading, large = false, onSelect }: FilePickerProps) {
   const listRef = useRef<HTMLUListElement | null>(null);
 
   useEffect(() => {
@@ -43,7 +45,7 @@ export function FilePicker({ files, selected, loading, onSelect }: FilePickerPro
               onSelect(path);
             }}
             title={path}
-            className={`flex cursor-pointer items-center gap-2 px-2.5 py-1 text-xs ${
+            className={`flex cursor-pointer items-center gap-2 px-2.5 ${large ? "min-h-11 text-[15px]" : "py-1 text-xs"} ${
               index === selected
                 ? "bg-neutral-100 dark:bg-neutral-800"
                 : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
@@ -53,7 +55,9 @@ export function FilePicker({ files, selected, loading, onSelect }: FilePickerPro
             <span className="shrink-0 text-neutral-900 dark:text-neutral-100">
               {path.slice(nameStart)}
             </span>
-            <span className="truncate font-mono text-[10px] text-neutral-400">
+            <span
+              className={`truncate font-mono text-neutral-400 ${large ? "text-xs" : "text-[10px]"}`}
+            >
               {path.slice(0, nameStart)}
             </span>
           </li>

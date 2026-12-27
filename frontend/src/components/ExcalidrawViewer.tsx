@@ -1,8 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
-import { Check, Maximize2, Minimize2, Save } from "lucide-react";
+import { Check, Maximize2, Minimize2, Pencil, Save, Scan } from "lucide-react";
 import { api, type ExcalidrawScene } from "../api";
+import { usePhoneLayout } from "../state/phoneLayout";
 import { useTheme } from "../theme";
-import { TopBarActions } from "./shell/TopBar";
+import { phoneButton, phoneIconButton } from "./phone/styles";
+import { PhoneHeaderActions, TopBarActions } from "./shell/TopBar";
 
 const ExcalidrawEditor = lazy(() => import("./ExcalidrawEditor"));
 
@@ -16,6 +18,11 @@ type SaveState = "saved" | "dirty" | "saving" | "error";
 
 export function ExcalidrawViewer({ slug, path, scene }: ExcalidrawViewerProps) {
   const { theme } = useTheme();
+  const phone = usePhoneLayout();
+  // On a phone a drawing opens for looking, because a finger moves the page and draws alike
+  const [editing, setEditing] = useState(false);
+  const viewOnly = phone && !editing;
+  const fitRef = useRef<(() => void) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -82,24 +89,58 @@ export function ExcalidrawViewer({ slug, path, scene }: ExcalidrawViewerProps) {
 
   const title = path.split("/").slice(-1)[0].replace(/\.excalidraw\.md$/, "");
 
+  const saveStatus = (
+    <span className="text-xs text-neutral-500">
+      {saveState === "saving" && "Saving…"}
+      {saveState === "dirty" && "Unsaved"}
+      {saveState === "saved" && (
+        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+          <Check className="h-3 w-3" /> Saved
+        </span>
+      )}
+      {saveState === "error" && (
+        <span className="text-rose-600 dark:text-rose-400" title={saveError || undefined}>
+          Save failed
+        </span>
+      )}
+    </span>
+  );
+
+  const phoneActions =
+    canSave &&
+    (editing ? (
+      <>
+        {saveStatus}
+        <button
+          type="button"
+          onClick={() => {
+            setEditing(false);
+            if (saveState === "dirty" || saveState === "error") void performSave();
+          }}
+          className={`${phoneButton} ml-2 px-3`}
+        >
+          Done
+        </button>
+      </>
+    ) : (
+      <>
+        {saveState !== "saved" && saveStatus}
+        <button
+          type="button"
+          onClick={() => setEditing(true)}
+          aria-label="Edit drawing"
+          className={phoneIconButton}
+        >
+          <Pencil className="h-5 w-5" />
+        </button>
+      </>
+    ));
+
   const actions = (
     <>
       {canSave && (
         <>
-          <span className="text-xs text-neutral-500">
-            {saveState === "saving" && "Saving…"}
-            {saveState === "dirty" && "Unsaved"}
-            {saveState === "saved" && (
-              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <Check className="h-3 w-3" /> Saved
-              </span>
-            )}
-            {saveState === "error" && (
-              <span className="text-rose-600 dark:text-rose-400" title={saveError || undefined}>
-                Save failed
-              </span>
-            )}
-          </span>
+          {saveStatus}
 
           <button
             type="button"
@@ -147,11 +188,18 @@ export function ExcalidrawViewer({ slug, path, scene }: ExcalidrawViewerProps) {
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         </div>
       ) : (
-        <TopBarActions>{actions}</TopBarActions>
+        <>
+          <TopBarActions>{!phone && actions}</TopBarActions>
+          <PhoneHeaderActions>{phoneActions}</PhoneHeaderActions>
+        </>
       )}
 
       {/* Real embedded Excalidraw canvas */}
-      <div className="relative flex-1 overflow-hidden">
+      <div
+        className={`relative flex-1 overflow-hidden ${
+          viewOnly ? "[&_.App-bottom-bar]:hidden!" : ""
+        }`}
+      >
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-sm text-neutral-400">
@@ -163,9 +211,29 @@ export function ExcalidrawViewer({ slug, path, scene }: ExcalidrawViewerProps) {
             key={path}
             scene={scene}
             theme={theme}
+            viewOnly={viewOnly}
+            fitOnOpen={phone}
+            onReady={(fit) => {
+              fitRef.current = fit;
+            }}
             onSceneDirty={handleSceneDirty}
           />
         </Suspense>
+        {viewOnly && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-center justify-between p-3 pl-4">
+            <span className="text-[13px] text-neutral-500 dark:text-neutral-400">
+              Pinch to zoom, drag to move
+            </span>
+            <button
+              type="button"
+              onClick={() => fitRef.current?.()}
+              aria-label="Fit the drawing to the screen"
+              className={`${phoneButton} pointer-events-auto w-11 px-0 shadow-md`}
+            >
+              <Scan className="h-5 w-5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

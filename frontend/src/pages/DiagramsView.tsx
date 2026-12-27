@@ -3,7 +3,8 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowUpRight, Plus } from "lucide-react";
 import { api } from "../api";
 import { DrawingView } from "../components/DrawingView";
-import { TopBarLocation } from "../components/shell/TopBar";
+import { PhoneAskButton } from "../components/phone/PhoneAskButton";
+import { PhoneHeaderActions, TopBarLocation } from "../components/shell/TopBar";
 import { diagramsHref, drawingName } from "../state/drawings";
 import { useProjectHistory } from "./ProjectLayout";
 
@@ -93,6 +94,9 @@ export function DiagramsView() {
             {drawing}
           </span>
         </TopBarLocation>
+        <PhoneHeaderActions>
+          <PhoneAskButton path={drawing} label="Ask agent about this drawing" />
+        </PhoneHeaderActions>
         <DrawingView slug={slug} path={drawing} />
       </>
     );

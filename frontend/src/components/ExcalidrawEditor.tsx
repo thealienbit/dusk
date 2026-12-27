@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { Excalidraw } from "@excalidraw/excalidraw";
+import { Excalidraw, getCommonBounds } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import type { ExcalidrawScene } from "../api";
+import { fitDrawing } from "../state/drawingFit";
 
 interface ExcalidrawEditorProps {
   scene: ExcalidrawScene;
   theme: "light" | "dark";
+  /** Only look at the drawing: dragging moves it, and nothing counts as a change. */
+  viewOnly?: boolean;
+  /** Start with the whole drawing in view. */
+  fitOnOpen?: boolean;
+  /** Receives a function that brings the whole drawing into view. */
+  onReady?: (fit: () => void) => void;
   onSceneDirty: (getSnapshot: () => ExcalidrawScene) => void;
 }
 
@@ -18,6 +25,9 @@ function elementsSignature(elements: readonly Record<string, unknown>[]): string
 export default function ExcalidrawEditor({
   scene,
   theme,
+  viewOnly = false,
+  fitOnOpen = false,
+  onReady,
   onSceneDirty,
 }: ExcalidrawEditorProps) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -26,6 +36,7 @@ export default function ExcalidrawEditor({
     elementsSignature((scene.elements || []) as unknown as Record<string, unknown>[])
   );
   const mountedRef = useRef(false);
+  const fittedRef = useRef(!fitOnOpen);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -71,11 +82,25 @@ export default function ExcalidrawEditor({
     };
   }, [scene]);
 
+  const fit = useCallback(() => {
+    const exApi = apiRef.current;
+    const elements = exApi?.getSceneElements() ?? [];
+    if (elements.length === 0) return;
+    const { width, height } = exApi.getAppState();
+    const { zoom, scrollX, scrollY } = fitDrawing(getCommonBounds(elements), width, height);
+    exApi.updateScene({ appState: { scrollX, scrollY, zoom: { value: zoom } } });
+  }, []);
+
   const handleChange = useCallback(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (elements: readonly any[]) => {
+      // The first call comes once the drawing has loaded
+      if (!fittedRef.current) {
+        fittedRef.current = true;
+        fit();
+      }
       const sig = elementsSignature(elements);
-      if (!mountedRef.current) {
+      if (!mountedRef.current || viewOnly) {
         lastSigRef.current = sig;
         return;
       }
@@ -84,7 +109,7 @@ export default function ExcalidrawEditor({
         onSceneDirty(buildSnapshot);
       }
     },
-    [onSceneDirty, buildSnapshot]
+    [onSceneDirty, buildSnapshot, viewOnly, fit]
   );
 
   return (
@@ -92,7 +117,9 @@ export default function ExcalidrawEditor({
       <Excalidraw
         excalidrawAPI={(api) => {
           apiRef.current = api;
+          onReady?.(fit);
         }}
+        viewModeEnabled={viewOnly}
         initialData={initialData}
         theme={theme}
         onChange={handleChange}

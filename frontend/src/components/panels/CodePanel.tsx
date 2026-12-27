@@ -11,8 +11,17 @@ import {
 } from "lucide-react";
 import type { RepoTreeEntry } from "../../api";
 import { subscribeDuskCommands } from "../../keybindings";
-import { useCodeWorkspace, type CodeWorkspace } from "../../state/codeWorkspace";
-import { TREE_INDENT, panelIconButton, treeRow } from "./panelStyles";
+import {
+  useCodeWorkspace,
+  type CodePanelTab,
+  type CodeWorkspace,
+  type DiffBase,
+} from "../../state/codeWorkspace";
+import { splitPath } from "../../state/paths";
+import { usePhoneLayout } from "../../state/phoneLayout";
+import { PhoneSegments } from "../phone/PhoneSegments";
+import { phoneIconButton } from "../phone/styles";
+import { panelIconButton, treeIcon, treeIndent, treeRow } from "./panelStyles";
 
 export function statusBadge(status: string): { label: string; cls: string; nameCls: string } {
   switch (status) {
@@ -48,13 +57,6 @@ export function statusBadge(status: string): { label: string; cls: string; nameC
         nameCls: "",
       };
   }
-}
-
-function splitPath(path: string): { name: string; dir: string } {
-  const idx = path.lastIndexOf("/");
-  return idx === -1
-    ? { name: path, dir: "" }
-    : { name: path.slice(idx + 1), dir: path.slice(0, idx) };
 }
 
 interface PanelRow {
@@ -105,18 +107,18 @@ function FolderNodes({
                   code.toggleDir(entry.path);
                 }}
                 aria-expanded={open}
-                style={{ paddingLeft: `${depth * TREE_INDENT + 6}px` }}
+                style={treeIndent(depth, "folder")}
                 className={treeRow({ cursor: cursor === entry.path })}
               >
                 {open ? (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                  <ChevronDown className={`${treeIcon} text-neutral-400`} />
                 ) : (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                  <ChevronRight className={`${treeIcon} text-neutral-400`} />
                 )}
                 {open ? (
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                  <FolderOpen className={`${treeIcon} text-neutral-500 dark:text-neutral-400`} />
                 ) : (
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                  <Folder className={`${treeIcon} text-neutral-500 dark:text-neutral-400`} />
                 )}
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 {code.loadingDirs.has(entry.path) ? (
@@ -145,15 +147,15 @@ function FolderNodes({
               onClick={() => code.openFile(entry.path)}
               aria-current={active ? "true" : undefined}
               title={entry.path}
-              style={{ paddingLeft: `${depth * TREE_INDENT + 24}px` }}
+              style={treeIndent(depth, "file")}
               className={treeRow({ active, cursor: cursor === entry.path })}
             >
-              <FileCode2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <FileCode2 className={`${treeIcon} text-neutral-400`} />
               <span className={`min-w-0 flex-1 truncate ${!active && badge ? badge.nameCls : ""}`}>
                 {entry.name}
               </span>
               {badge && (
-                <span className={`font-mono text-[10.5px] font-semibold ${badge.cls}`}>
+                <span className={`font-mono text-[10.5px] font-semibold phone:text-[13px] ${badge.cls}`}>
                   {badge.label}
                 </span>
               )}
@@ -181,7 +183,7 @@ function FileRow({
   meta?: ReactNode;
   onOpen: () => void;
 }) {
-  const { name, dir } = splitPath(path);
+  const { name, folder } = splitPath(path);
   const active = code.activePath === path;
   const badge = status ? statusBadge(status) : null;
   return (
@@ -194,18 +196,18 @@ function FileRow({
         title={path}
         className={`${treeRow({ active, cursor: cursor === path })} pl-2`}
       >
-        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+        <FileCode2 className={`${treeIcon} text-neutral-400`} />
         <span className="min-w-0 flex-1">
           <span className={`block truncate ${!active && badge ? badge.nameCls : ""}`}>{name}</span>
-          {dir && (
-            <span className="block truncate font-mono text-[10px] font-normal text-neutral-400">
-              {dir}
+          {folder && (
+            <span className="block truncate font-mono text-[10px] font-normal text-neutral-400 phone:text-[13px]">
+              {folder}
             </span>
           )}
         </span>
         {meta}
         {badge && (
-          <span className={`w-3 shrink-0 text-right font-mono text-[10.5px] font-semibold ${badge.cls}`}>
+          <span className={`w-3 shrink-0 text-right font-mono text-[10.5px] font-semibold phone:text-[13px] ${badge.cls}`}>
             {badge.label}
           </span>
         )}
@@ -214,7 +216,8 @@ function FileRow({
   );
 }
 
-const emptyText = "px-2 py-6 text-center text-xs leading-relaxed text-neutral-400";
+const emptyText =
+  "px-2 py-6 text-center text-xs leading-relaxed text-neutral-400 phone:text-sm";
 
 interface CodePanelProps {
   slug: string;
@@ -224,6 +227,7 @@ interface CodePanelProps {
 /** Side panel content for Code mode with CodeMirror: Explorer and Changes. */
 export function CodePanel({ slug, focused }: CodePanelProps) {
   const code = useCodeWorkspace();
+  const phone = usePhoneLayout();
   const {
     tab,
     filter,
@@ -317,13 +321,31 @@ export function CodePanel({ slug, focused }: CodePanelProps) {
         : "text-neutral-500 hover:bg-neutral-200/40 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/50 dark:hover:text-neutral-100"
     }`;
 
+  const iconButton = phone ? `${phoneIconButton} !text-neutral-400` : panelIconButton;
+  const iconSize = phone ? "h-5 w-5" : "h-3.5 w-3.5";
+  const count = changeCount > 0 && (
+    <span className="font-mono text-[10px] text-sky-700 phone:text-[13px] dark:text-sky-300">
+      {changeCount}
+    </span>
+  );
+
   return (
     <>
-      <div className="flex h-9 shrink-0 items-center gap-0.5 px-2">
+      <div className="flex h-9 shrink-0 items-center gap-0.5 px-2 phone:h-auto phone:py-2 phone:pr-1 phone:pl-3">
         {searching ? (
-          <span className="flex-1 px-1 text-[11.5px] text-neutral-500 dark:text-neutral-400">
+          <span className="flex-1 px-1 text-[11.5px] text-neutral-500 phone:text-[13px] dark:text-neutral-400">
             {searchResults ? `${searchResults.length} matching files` : "Searching…"}
           </span>
+        ) : phone ? (
+          <PhoneSegments<CodePanelTab>
+            label="Show"
+            options={[
+              { id: "files", label: "Files" },
+              { id: "changes", label: <>Changes {count}</> },
+            ]}
+            value={tab}
+            onChange={code.setTab}
+          />
         ) : (
           <div className="flex flex-1 items-center gap-0.5">
             <button
@@ -342,11 +364,7 @@ export function CodePanel({ slug, focused }: CodePanelProps) {
               className={tabClass(tab === "changes")}
             >
               Changes
-              {changeCount > 0 && (
-                <span className="font-mono text-[10px] text-sky-700 dark:text-sky-300">
-                  {changeCount}
-                </span>
-              )}
+              {count}
             </button>
           </div>
         )}
@@ -356,9 +374,9 @@ export function CodePanel({ slug, focused }: CodePanelProps) {
             onClick={code.collapseAll}
             title="Collapse all folders"
             aria-label="Collapse all folders"
-            className={panelIconButton}
+            className={iconButton}
           >
-            <ChevronsDownUp className="h-3.5 w-3.5" />
+            <ChevronsDownUp className={iconSize} />
           </button>
         )}
         <button
@@ -366,31 +384,46 @@ export function CodePanel({ slug, focused }: CodePanelProps) {
           onClick={code.refresh}
           title="Refresh repository"
           aria-label="Refresh repository"
-          className={panelIconButton}
+          className={iconButton}
         >
-          <RefreshCw className="h-3.5 w-3.5" />
+          <RefreshCw className={iconSize} />
         </button>
       </div>
 
       {!searching && tab === "changes" && changesData?.is_git_repo && (
-        <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-2 font-mono text-[10px]">
-          <div className="inline-flex min-w-0 gap-0.5 rounded-md bg-neutral-200/70 p-0.5 dark:bg-neutral-900">
-            {(["HEAD", "tracked"] as const).map((base) => (
-              <button
-                key={base}
-                type="button"
-                onClick={() => code.setDiffBase(base)}
-                aria-pressed={code.diffBase === base}
-                className={`truncate rounded px-1.5 py-0.5 transition ${
-                  code.diffBase === base
-                    ? "bg-white text-neutral-950 shadow-2xs dark:bg-neutral-800 dark:text-neutral-50"
-                    : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
-                }`}
+        <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-2 font-mono text-[10px] phone:px-4 phone:pb-0 phone:text-[13px]">
+          {phone ? (
+            <label className="relative flex h-11 min-w-0 items-center gap-1 font-sans text-neutral-500 dark:text-neutral-400">
+              <span className="shrink-0 text-[15px]">Compared to</span>
+              <select
+                value={code.diffBase}
+                onChange={(e) => code.setDiffBase(e.target.value as DiffBase)}
+                className="h-11 min-w-0 appearance-none truncate bg-transparent pr-6 font-medium text-neutral-900 focus:outline-none dark:text-neutral-100"
               >
-                vs {base === "HEAD" ? "HEAD" : changesData.tracked_branch || "main"}
-              </button>
-            ))}
-          </div>
+                <option value="HEAD">HEAD</option>
+                <option value="tracked">{changesData.tracked_branch || "main"}</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-0 h-4 w-4" />
+            </label>
+          ) : (
+            <div className="inline-flex min-w-0 gap-0.5 rounded-md bg-neutral-200/70 p-0.5 dark:bg-neutral-900">
+              {(["HEAD", "tracked"] as const).map((base) => (
+                <button
+                  key={base}
+                  type="button"
+                  onClick={() => code.setDiffBase(base)}
+                  aria-pressed={code.diffBase === base}
+                  className={`truncate rounded px-1.5 py-0.5 transition ${
+                    code.diffBase === base
+                      ? "bg-white text-neutral-950 shadow-2xs dark:bg-neutral-800 dark:text-neutral-50"
+                      : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
+                  }`}
+                >
+                  vs {base === "HEAD" ? "HEAD" : changesData.tracked_branch || "main"}
+                </button>
+              ))}
+            </div>
+          )}
           {changeCount > 0 && (
             <span className="shrink-0">
               <span className="text-emerald-600 dark:text-emerald-400">
@@ -446,7 +479,7 @@ export function CodePanel({ slug, focused }: CodePanelProps) {
                 status={item.status}
                 onOpen={() => openFile(item.path, "diff")}
                 meta={
-                  <span className="shrink-0 space-x-1 font-mono text-[10px] font-normal">
+                  <span className="shrink-0 space-x-1 font-mono text-[10px] font-normal phone:text-[13px]">
                     {item.additions > 0 && (
                       <span className="text-emerald-600 dark:text-emerald-400">
                         +{item.additions}

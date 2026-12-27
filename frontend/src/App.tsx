@@ -34,6 +34,10 @@ export default function App() {
         <Route path="agents/:agentId" element={<AgentView />} />
         <Route path="diagrams/*" element={<DiagramsView />} />
         <Route path="search" element={<SearchView />} />
+        {/* Phone screens, which the layout draws. A wide window opens the matching view instead. */}
+        <Route path="agent/*" element={null} />
+        <Route path="browse/:mode" element={null} />
+        <Route path="more" element={null} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

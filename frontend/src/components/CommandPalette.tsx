@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, FileText, FolderGit2, GitBranch, Layers, Search } from "lucide-react";
+import {
+  FileCode2,
+  FileText,
+  FolderGit2,
+  GitBranch,
+  Layers,
+  Search,
+  type LucideIcon,
+} from "lucide-react";
 
 export interface PaletteItem {
   id: string;
@@ -7,6 +15,8 @@ export interface PaletteItem {
   subtitle?: string;
   badge?: string;
   icon?: "file" | "code" | "project" | "worktree" | "repo";
+  /** What is open now. Phones mark it in the list. */
+  current?: boolean;
   onSelect: () => void;
 }
 
@@ -19,19 +29,30 @@ interface CommandPaletteProps {
   onClose: () => void;
 }
 
-function renderIcon(kind?: PaletteItem["icon"]) {
+export function paletteIcon(kind?: PaletteItem["icon"]): LucideIcon {
   switch (kind) {
     case "code":
-      return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />;
+      return FileCode2;
     case "project":
-      return <Layers className="h-3.5 w-3.5 shrink-0 text-neutral-400" />;
+      return Layers;
     case "worktree":
-      return <GitBranch className="h-3.5 w-3.5 shrink-0 text-neutral-400" />;
+      return GitBranch;
     case "repo":
-      return <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-neutral-400" />;
+      return FolderGit2;
     default:
-      return <FileText className="h-3.5 w-3.5 shrink-0 text-neutral-400" />;
+      return FileText;
   }
+}
+
+/** The items that contain every word of the query. */
+export function matchPaletteItems(items: PaletteItem[], query: string): PaletteItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  const parts = q.split(/\s+/);
+  return items.filter((item) => {
+    const hay = `${item.title} ${item.subtitle || ""} ${item.badge || ""}`.toLowerCase();
+    return parts.every((p) => hay.includes(p));
+  });
 }
 
 export function CommandPalette({
@@ -55,16 +76,10 @@ export function CommandPalette({
     onQueryChange?.(query);
   }, [query, onQueryChange]);
 
-  const filtered = useMemo(() => {
-    if (onQueryChange) return items;
-    const q = query.trim().toLowerCase();
-    if (!q) return items;
-    const parts = q.split(/\s+/);
-    return items.filter((item) => {
-      const hay = `${item.title} ${item.subtitle || ""} ${item.badge || ""}`.toLowerCase();
-      return parts.every((p) => hay.includes(p));
-    });
-  }, [items, query, onQueryChange]);
+  const filtered = useMemo(
+    () => (onQueryChange ? items : matchPaletteItems(items, query)),
+    [items, query, onQueryChange]
+  );
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -138,6 +153,7 @@ export function CommandPalette({
           ) : (
             filtered.map((item, idx) => {
               const selected = idx === selectedIdx;
+              const Icon = paletteIcon(item.icon);
               return (
                 <li key={item.id} data-selected={selected ? "true" : undefined}>
                   <button
@@ -153,7 +169,7 @@ export function CommandPalette({
                         : "text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-900"
                     }`}
                   >
-                    {renderIcon(item.icon)}
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium">{item.title}</div>
                       {item.subtitle && (

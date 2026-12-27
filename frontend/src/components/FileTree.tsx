@@ -11,7 +11,7 @@ import {
 import type { TreeNode } from "../api";
 import { subscribeDuskCommands } from "../keybindings";
 import { usePagePreload } from "../state/pagePreload";
-import { TREE_INDENT, treeRow } from "./panels/panelStyles";
+import { treeIcon, treeIndent, treeRow } from "./panels/panelStyles";
 
 interface FileTreeProps {
   nodes: TreeNode[];
@@ -202,20 +202,20 @@ export function FileTree({
                 toggleFolder(node.path);
               }}
               aria-expanded={open}
-              style={{ paddingLeft: `${depth * TREE_INDENT + 6}px` }}
+              style={treeIndent(depth, "folder")}
               className={`${treeRow({ cursor: isCursor })} ${
                 hasActiveDescendant ? "!text-neutral-950 dark:!text-neutral-100" : ""
               }`}
             >
               {open ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                <ChevronDown className={`${treeIcon} text-neutral-400`} />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                <ChevronRight className={`${treeIcon} text-neutral-400`} />
               )}
               {open ? (
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                <FolderOpen className={`${treeIcon} text-neutral-500 dark:text-neutral-400`} />
               ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                <Folder className={`${treeIcon} text-neutral-500 dark:text-neutral-400`} />
               )}
               <span className="truncate">{node.name}</span>
             </button>
@@ -242,13 +242,13 @@ export function FileTree({
             onMouseLeave={() => preload.hover(null)}
             title={node.path}
             aria-current={isActive ? "page" : undefined}
-            style={{ paddingLeft: `${depth * TREE_INDENT + 24}px` }}
+            style={treeIndent(depth, "file")}
             className={treeRow({ active: isActive, cursor: isCursor })}
           >
             {node.kind === "excalidraw" ? (
-              <PenTool className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <PenTool className={`${treeIcon} text-neutral-400`} />
             ) : (
-              <FileText className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <FileText className={`${treeIcon} text-neutral-400`} />
             )}
             <span className="truncate">{label}</span>
           </Link>
